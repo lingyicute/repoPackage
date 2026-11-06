@@ -1,0 +1,17 @@
+{
+  "name": "yibonbon",
+  "version": "1.0.0",
+  "description": "寻糖 YiBonbon — a Material You logic puzzle: one candy per colour, row and column, none touching.",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "author": "lingyicute <li@92li.uk>",
+  "scripts": {
+    "test": "node --test tests/core.test.cjs",
+    "test:ui": "node tests/ui.spec.cjs",
+    "font": "python3 scripts/subset_font.py",
+    "serve": "python3 -m http.server 8000"
+  },
+  "devDependencies": {
+    "playwright": "^1.50.0"
+  }
+}

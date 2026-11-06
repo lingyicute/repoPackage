@@ -1,0 +1,173 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+// 直接加载发布的单文件代码（不额外暴露调试 API）：去掉 init() 调用，在 IIFE 结尾导出核心函数。
+const scripts = [...fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)];
+let script = scripts[scripts.length - 1][1];
+script = script.replace(/\binit\(\);\s*\}\)\(\);\s*$/, 'globalThis.core = { MODES, ORDER, genLevel, initState, tryMove, undoMove, isSolved, isDeadlocked, Solver, firstPush, verifyLevel, nbTable, countDone, lowerBound };\n})();');
+assert.ok(script.includes('globalThis.core'), '没有找到 init() 结尾，测试无法导出核心函数');
+const context = vm.createContext({ performance, document: { querySelector: () => null }, localStorage: { getItem: () => null }, navigator: {} });
+vm.runInContext(script, context);
+const core = context.core;
+
+function solve(L, s, cap = 300000) {
+  const sv = core.Solver(L, s, cap);
+  while (sv.run(1000) === 'run');
+  return sv;
+}
+
+test('每个难度的箱子数量符合设定，且互不相同', () => {
+  assert.deepEqual(Array.from(core.ORDER, k => core.MODES[k].k), [2, 3, 5, 7]);
+});
+
+test('难度递增：棋盘越来越大，困难/专家比简单/中等明显更大更难', () => {
+  assert.deepEqual(Array.from(core.ORDER, k => core.MODES[k].n), [7, 7, 7, 8]);
+  const avgLB = mode => {
+    let sum = 0;
+    for (let seed = 1; seed <= 20; seed++) sum += core.genLevel(mode, seed * 6007).lb;
+    return sum / 20;
+  };
+  const lb = Object.fromEntries(core.ORDER.map(k => [k, avgLB(k)]));
+  for (let i = 1; i < core.ORDER.length; i++) assert.ok(lb[core.ORDER[i]] > lb[core.ORDER[i - 1]], `难度没有递增：${JSON.stringify(lb)}`);
+  assert.ok(lb.hard >= 3.5 * 5 && lb.expert >= 3.5 * 7, `困难/专家的推动下界太低：${JSON.stringify(lb)}`);
+});
+
+test('生成的每一关都有解：按记录的解真的能推完（4 种难度 × 60 个种子）', () => {
+  for (const mode of core.ORDER) {
+    for (let seed = 1; seed <= 60; seed++) {
+      const L = core.genLevel(mode, seed * 7919);
+      assert.ok(L, `${mode}#${seed} 生成失败`);
+      assert.equal(L.boxes.length, core.MODES[mode].k);
+      assert.equal(new Set(L.boxes).size, L.boxes.length, '箱子重叠');
+      assert.equal(new Set(L.goals).size, L.goals.length, '目标重叠');
+      for (const b of L.boxes) assert.ok(!L.walls[b], '箱子在墙里');
+      assert.ok(!L.walls[L.player] && !L.boxes.includes(L.player), '玩家位置非法');
+      assert.ok(core.verifyLevel(L), `${mode}#${seed} 的记录解无法通关`);
+      assert.ok(L.sol.length >= 4, '关卡太简单');
+    }
+  }
+});
+
+test('同一个种子生成同一张地图', () => {
+  const a = core.genLevel('hard', 12345), b = core.genLevel('hard', 12345);
+  assert.deepEqual(Array.from(a.walls), Array.from(b.walls));
+  assert.deepEqual(a.boxes, b.boxes);
+  assert.equal(a.player, b.player);
+});
+
+test('沿着解走的每一个中间局面都不会被误判为死局', () => {
+  for (const mode of core.ORDER) {
+    for (let seed = 1; seed <= 25; seed++) {
+      const L = core.genLevel(mode, seed * 104729);
+      const s = core.initState(L);
+      assert.ok(!core.isDeadlocked(L, s), `${mode}#${seed} 开局被误判死局`);
+      for (const d of L.sol) {
+        core.tryMove(L, s, d);
+        assert.ok(!core.isDeadlocked(L, s), `${mode}#${seed} 解的中途被误判死局`);
+      }
+      assert.ok(core.isSolved(L, s));
+    }
+  }
+});
+
+test('撤销能精确还原状态', () => {
+  const L = core.genLevel('medium', 2024), s = core.initState(L);
+  const snap = JSON.stringify([s.p, s.pos, Array.from(s.occ)]);
+  const hist = [];
+  for (const d of L.sol.slice(0, 40)) { const r = core.tryMove(L, s, d); if (r) hist.push(r); }
+  while (hist.length) core.undoMove(s, hist.pop());
+  assert.equal(JSON.stringify([s.p, s.pos, Array.from(s.occ)]), snap);
+});
+
+test('求解器：简单/中等关卡能解出并通关', () => {
+  for (const mode of ['easy', 'medium']) {
+    for (let seed = 1; seed <= 12; seed++) {
+      const L = core.genLevel(mode, seed * 31337), s = core.initState(L);
+      const sv = solve(L, s);
+      assert.equal(sv.status, 'done', `${mode}#${seed} 求解失败`);
+      // 把求解器的“推”逐个执行：先走到推的位置，再推
+      const st = core.initState(L);
+      const nb = core.nbTable(L.n);
+      for (const mv of sv.path) {
+        const stand = nb[(mv.d + 2) & 3][mv.from];
+        const prev = new Int16Array(L.n * L.n).fill(-2), dir = new Int8Array(L.n * L.n), q = [st.p];
+        prev[st.p] = -1;
+        for (let h = 0; h < q.length; h++) for (let d = 0; d < 4; d++) {
+          const u = nb[d][q[h]];
+          if (u >= 0 && !L.walls[u] && st.occ[u] < 0 && prev[u] === -2) { prev[u] = q[h]; dir[u] = d; q.push(u); }
+        }
+        assert.notEqual(prev[stand], -2, '求解器给出了到达不了的推动');
+        const walk = []; for (let v = stand; prev[v] >= 0; v = prev[v]) walk.push(dir[v]);
+        for (const d of walk.reverse()) assert.ok(core.tryMove(L, st, d));
+        assert.ok(core.tryMove(L, st, mv.d).push);
+      }
+      assert.ok(core.isSolved(L, st));
+    }
+  }
+});
+
+test('开局提示来自记录的解，且确实是一次推动', () => {
+  const L = core.genLevel('hard', 777), mv = core.firstPush(L);
+  assert.ok(mv && L.boxes.includes(mv.from));
+});
+
+test('死局检测：角落里的箱子', () => {
+  const L = core.genLevel('easy', 99), s = core.initState(L);
+  const n = L.n;
+  // 找一个不是目标点的死格，把一个箱子挪进去
+  let dead = -1;
+  for (let i = 0; i < n * n; i++) if (!L.walls[i] && L.dist[i] >= 999 && !L.isGoal[i] && s.occ[i] < 0) { dead = i; break; }
+  if (dead >= 0) {
+    s.occ[s.pos[0]] = -1; s.pos[0] = dead; s.occ[dead] = 0;
+    assert.ok(core.isDeadlocked(L, s));
+  }
+});
+
+test('死局检测：2×2 的箱子互相卡死；放在目标点上则不算', () => {
+  const L = core.genLevel('easy', 99), n = L.n;
+  const s = core.initState(L);
+  // 在棋盘中找一个完全空旷的 2×2，把箱子摆进去（只要有两个箱子不在目标点上，就一定卡死）
+  let spot = -1;
+  for (let y = 0; y < n - 1 && spot < 0; y++) for (let x = 0; x < n - 1; x++) {
+    const c = [y * n + x, y * n + x + 1, (y + 1) * n + x, (y + 1) * n + x + 1];
+    if (c.every(i => !L.walls[i])) { spot = y * n + x; break; }
+  }
+  assert.ok(spot >= 0);
+  const L4 = { ...L, k: 4, goals: [], isGoal: new Uint8Array(n * n), boxes: [spot, spot + 1, spot + n, spot + n + 1] };
+  L4.dist = new Int16Array(n * n).fill(0);            // 没有死格，纯靠“冻结”判断
+  const s4 = core.initState(L4);
+  assert.ok(core.isDeadlocked(L4, s4), '2×2 箱子块应该判为死局');
+  for (const b of L4.boxes) L4.isGoal[b] = 1;
+  assert.ok(!core.isDeadlocked(L4, s4), '全在目标点上不是死局');
+});
+
+test('求解器：困难/专家关卡也能解出，并且推动次数不小于下界', () => {
+  for (const mode of ['hard', 'expert']) {
+    for (let seed = 1; seed <= 4; seed++) {
+      const L = core.genLevel(mode, seed * 4243), s = core.initState(L);
+      const sv = solve(L, s, 400000);
+      assert.equal(sv.status, 'done', `${mode}#${seed} 求解失败`);
+      assert.ok(sv.path.length >= core.lowerBound(L, L.boxes), '求解器的解比下界还短，说明下界或求解器有错');
+      // 求解器走过的每个局面都不应被判为死局（即死局剪枝没有误杀）
+      const st = core.initState(L), nb = core.nbTable(L.n);
+      for (const mv of sv.path) {
+        const stand = nb[(mv.d + 2) & 3][mv.from];
+        const prev = new Int16Array(L.n * L.n).fill(-2), dir = new Int8Array(L.n * L.n), q = [st.p];
+        prev[st.p] = -1;
+        for (let h = 0; h < q.length; h++) for (let d = 0; d < 4; d++) {
+          const u = nb[d][q[h]];
+          if (u >= 0 && !L.walls[u] && st.occ[u] < 0 && prev[u] === -2) { prev[u] = q[h]; dir[u] = d; q.push(u); }
+        }
+        assert.notEqual(prev[stand], -2);
+        const walk = []; for (let v = stand; prev[v] >= 0; v = prev[v]) walk.push(dir[v]);
+        for (const d of walk.reverse()) core.tryMove(L, st, d);
+        assert.ok(core.tryMove(L, st, mv.d).push);
+        assert.ok(!core.isDeadlocked(L, st) || core.isSolved(L, st), `${mode}#${seed} 解的途中被误判死局`);
+      }
+      assert.ok(core.isSolved(L, st));
+    }
+  }
+});

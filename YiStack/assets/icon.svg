@@ -1,0 +1,8 @@
+<svg width="96" height="96" xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg" aria-label="YiStack">
+ <title>YiStack</title>
+  <rect width="96" height="96" rx="22" fill="#683B9B" id="svg_1"/>
+  <rect x="30.26" y="18.56" width="33.95" height="16.03" rx="6" fill="#FFFFFF" id="svg_2"/>
+  <rect x="19.23" y="37.27" width="32.87" height="14.71" rx="6" fill="#FFFFFF" fill-opacity="0.88" id="svg_3"/>
+  <rect x="36.05" y="54.23" width="36.1" height="14.61" rx="6" fill="#FFFFFF" fill-opacity="0.76" id="svg_4"/>
+  <rect x="16.26" y="73.33" width="64" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.5" id="svg_5"/>
+</svg>

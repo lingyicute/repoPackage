@@ -1,0 +1,9 @@
+node_modules
+# scripts/subset_font.py 生成的临时字体子集与下载的完整字体
+scripts/*.ttf
+scripts/*.woff2
+.DS_Store
+
+# Python 编译缓存
+__pycache__/
+*.pyc

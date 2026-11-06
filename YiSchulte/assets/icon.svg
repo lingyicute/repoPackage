@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="YiSchulte">
+  <title>YiSchulte</title>
+  <rect width="96" height="96" rx="22" fill="#6D5BB8"/>
+  <rect x="18" y="18" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.95"/>
+  <rect x="40" y="18" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="62" y="18" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="18" y="40" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="40" y="40" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.95"/>
+  <rect x="62" y="40" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="18" y="62" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="40" y="62" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="62" y="62" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.95"/>
+</svg>

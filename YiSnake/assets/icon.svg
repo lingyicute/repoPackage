@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="YiSnake">
+  <title>YiSnake</title>
+  <rect width="96" height="96" rx="22" fill="#1F6B4B"/>
+  <path d="M68 22H38a13 13 0 0 0 0 26h20a13 13 0 0 1 0 26H29" fill="none" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="66" cy="22" r="3.2" fill="#1F6B4B"/>
+</svg>

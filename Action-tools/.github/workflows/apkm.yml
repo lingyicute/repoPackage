@@ -1,0 +1,243 @@
+name: APKM to APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apkm_url:
+        description: "APKM 直链 (direct download URL of the .apkm file)"
+        required: true
+        type: string
+      output_name:
+        description: "输出文件名前缀 (output name prefix, 留空则为 app)"
+        required: false
+        default: "app"
+        type: string
+      sign_apk:
+        description: "合并后进行 zipalign + 签名 (否则产物为未签名 APK，无法直接安装)"
+        required: false
+        default: true
+        type: boolean
+      extract_native_libs:
+        description: "extractNativeLibs 模式 (manifest / none / true / false)"
+        required: false
+        default: "manifest"
+        type: choice
+        options:
+          - manifest
+          - none
+          - "true"
+          - "false"
+      apkeditor_version:
+        description: "APKEditor 版本 tag，如 V1.4.3 (留空则使用最新版)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apkm-to-apk-${{ github.run_number }}
+  cancel-in-progress: false
+
+jobs:
+  repack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      APKM_URL: ${{ inputs.apkm_url }}
+      OUTPUT_NAME: ${{ inputs.output_name }}
+      SIGN_APK: ${{ inputs.sign_apk }}
+      EXTRACT_NATIVE_LIBS: ${{ inputs.extract_native_libs }}
+      APKEDITOR_VERSION: ${{ inputs.apkeditor_version }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_NUMBER: ${{ github.run_number }}
+    steps:
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download APKEditor
+        run: |
+          set -euo pipefail
+          mkdir -p work && cd work
+          if [ -n "${APKEDITOR_VERSION}" ]; then
+            gh release download "${APKEDITOR_VERSION}" --repo REAndroid/APKEditor --pattern 'APKEditor-*.jar' --output APKEditor.jar
+          else
+            gh release download --repo REAndroid/APKEditor --pattern 'APKEditor-*.jar' --output APKEditor.jar
+          fi
+          # APKEditor 的 -v/-h 属于“非执行类命令”，约定退出码为 2
+          java -jar APKEditor.jar -v > apkeditor-version.txt 2>&1 || true
+          cat apkeditor-version.txt
+          if ! grep -q "APKEditor version" apkeditor-version.txt; then
+            echo "::error::APKEditor.jar 无法运行或下载不完整 (no version banner printed)"
+            exit 1
+          fi
+
+      - name: Download APKM
+        run: |
+          set -euo pipefail
+          cd work
+          curl -L --fail --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -A "Mozilla/5.0 (X11; Linux x86_64)" \
+            -o input.apkm --url "${APKM_URL}"
+          ls -lh input.apkm
+          # 校验确实是 zip 文件 (apkm 本质是 zip)
+          # 不要写成 `unzip -l ... | head`：条目多（语言分包多）时 head 先退出，
+          # unzip 收到 SIGPIPE，在 pipefail 下整步被误判为失败。
+          unzip -l input.apkm > apkm-listing.txt
+          head -n 30 apkm-listing.txt
+
+      - name: Merge splits into a single APK
+        run: |
+          set -euo pipefail
+          cd work
+          java -Xmx4g -jar APKEditor.jar m \
+            -i input.apkm \
+            -o merged.apk \
+            -extractNativeLibs "${EXTRACT_NATIVE_LIBS}" \
+            -clean-meta \
+            -f
+          ls -lh merged.apk
+
+      - name: Align and sign APK
+        if: ${{ inputs.sign_apk }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd work
+
+          BT_DIR="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          echo "Using build-tools: ${BT_DIR}"
+
+          # 有仓库 secrets 则使用自己的密钥，否则临时生成一个 debug 密钥
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ]; then
+            echo "Using keystore from repository secrets"
+            echo "${KEYSTORE_BASE64}" | base64 -d > release.keystore
+            KS_PASS="${KEYSTORE_PASSWORD}"
+            KS_ALIAS="${KEY_ALIAS}"
+            K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          else
+            echo "No keystore secrets found, generating a throwaway debug keystore"
+            KS_PASS="android"
+            KS_ALIAS="debug"
+            K_PASS="android"
+            keytool -genkeypair -v -keystore release.keystore \
+              -storepass "${KS_PASS}" -keypass "${K_PASS}" \
+              -alias "${KS_ALIAS}" -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          "${BT_DIR}/zipalign" -p -f 4 merged.apk aligned.apk
+          "${BT_DIR}/apksigner" sign \
+            --ks release.keystore \
+            --ks-pass "pass:${KS_PASS}" \
+            --ks-key-alias "${KS_ALIAS}" \
+            --key-pass "pass:${K_PASS}" \
+            --out signed.apk \
+            aligned.apk
+          "${BT_DIR}/apksigner" verify --verbose signed.apk
+          mv signed.apk final.apk
+          rm -f release.keystore aligned.apk
+
+      - name: Use unsigned APK as final
+        if: ${{ !inputs.sign_apk }}
+        run: mv work/merged.apk work/final.apk
+
+      - name: Prepare release files
+        id: prep
+        run: |
+          set -euo pipefail
+          cd work
+          # 开头的 - 会让 mv/sha256sum 把文件名当成选项；开头的 . 会变成隐藏文件，
+          # upload-artifact 默认不收，所以这两类字符一并从开头剥掉。
+          SAFE_NAME="$(printf '%s' "${OUTPUT_NAME:-app}" | tr -c 'A-Za-z0-9._-' '_' | sed 's/^[_.-]*//; s/_*$//')"
+          [ -n "${SAFE_NAME}" ] || SAFE_NAME="app"
+          FILE="${SAFE_NAME}-run${RUN_NUMBER}.apk"
+          mv final.apk "${FILE}"
+          # 校验和对「完整 APK」计算；分片后用户合并回来应与它一致
+          SHA256="$(sha256sum "${FILE}" | cut -d' ' -f1)"
+          SIZE="$(du -h "${FILE}" | cut -f1)"
+          APKEDITOR_INFO="$(head -n 1 apkeditor-version.txt || true)"
+
+          # 与 Downloader 一致：>= 2GiB 时按 2046MiB 切片，绕开 GitHub Release 单文件 2GiB 上限。
+          # Release 要上传的文件统一放在 release-files/ 里：不分片时是原文件的硬链接，
+          # 分片时是 ${FILE}.part00、${FILE}.part01 ...；完整 APK 仍留在 work/ 里供 Artifact 备份。
+          mkdir -p release-files
+          FILE_SIZE="$(stat -c%s "${FILE}")"
+          LIMIT=$((2 * 1024 * 1024 * 1024))
+          if [ "${FILE_SIZE}" -ge "${LIMIT}" ]; then
+            echo "文件大小为 ${FILE_SIZE} 字节，大于等于 2GiB，开始分割..."
+            split -b 2046M -d -a 2 "${FILE}" "release-files/${FILE}.part"
+            SPLIT=true
+          else
+            echo "文件大小为 ${FILE_SIZE} 字节，小于 2GiB，无需分割。"
+            ln "${FILE}" "release-files/${FILE}"
+            SPLIT=false
+          fi
+          ls -lh release-files
+
+          {
+            echo "Repacked from APKM by [APKEditor](https://github.com/REAndroid/APKEditor)."
+            echo
+            echo "- Source: \`${APKM_URL%%\?*}\`"
+            echo "- File: \`${FILE}\` (${SIZE})"
+            echo "- SHA-256: \`${SHA256}\`"
+            echo "- Signed: \`${SIGN_APK}\`"
+            echo "- extractNativeLibs: \`${EXTRACT_NATIVE_LIBS}\`"
+            echo "- Tool: \`${APKEDITOR_INFO}\`"
+            echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            if [ "${SPLIT}" = "true" ]; then
+              echo
+              echo "> [!Tip]"
+              echo ">"
+              echo "> APK 大于等于 2GiB，已被分割为多个 \`.part\` 文件。请下载**所有**分片后在本地合并 (merge all parts locally):"
+              echo ">"
+              echo "> - Linux/macOS: \`cat ${FILE}.part* > ${FILE}\`"
+              echo "> - Windows: \`copy /b ${FILE}.part* ${FILE}\`"
+              echo ">"
+              echo "> 合并后可用上面的 SHA-256 校验。"
+            fi
+          } > release-notes.md
+
+          echo "file=work/${FILE}" >> "$GITHUB_OUTPUT"
+          echo "name=${FILE}" >> "$GITHUB_OUTPUT"
+          echo "split=${SPLIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.prep.outputs.name }}
+          path: ${{ steps.prep.outputs.file }}
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          TAG="run-${RUN_NUMBER}"
+          # 重跑 (Re-run jobs) 时 run_number 不变，同名 Release 已存在会让 gh 报错退出；
+          # 与其他工作流一致，先删旧的再建。
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+            echo "Release ${TAG} already exists (re-run), deleting it first."
+            gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes
+          fi
+          # 上传 release-files/ 下的全部文件（未分片 = 单个 APK，分片 = 全部 .part）
+          shopt -s nullglob
+          assets=(work/release-files/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::work/release-files/ 是空的，没有任何文件可以发布"
+            exit 1
+          fi
+          gh release create "${TAG}" "${assets[@]}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "Run #${RUN_NUMBER} - ${{ steps.prep.outputs.name }}" \
+            --notes-file work/release-notes.md
+          echo "Released: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
