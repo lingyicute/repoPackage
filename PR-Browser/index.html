@@ -225,7 +225,7 @@ select.field{padding-right:8px;background:var(--surface)}
 .swatches{display:flex;gap:10px;flex-wrap:wrap}
 .sw{width:40px;height:40px;border-radius:50%;border:3px solid transparent;cursor:pointer;padding:0;outline-offset:2px}
 .sw[aria-pressed="true"]{border-color:var(--on-surface)}
-.status{font-size:13px;margin-top:10px;padding:10px 12px;border-radius:var(--r-m);background:var(--surface-chh);display:none;word-break:break-word}
+.status{font-size:13px;margin-top:10px;padding:10px 12px;border-radius:var(--r-m);background:var(--surface-chh);display:none;word-break:break-word;white-space:pre-wrap;line-height:1.5}
 .status.on{display:block}
 .status.ok{background:var(--open-c);color:var(--open)}
 .status.err{background:var(--error-c);color:var(--on-error-c)}
@@ -291,6 +291,10 @@ select.field{padding-right:8px;background:var(--surface)}
   </header>
   <div class="body">
     <h4>GitHub Token</h4>
+    <div class="bare-card" id="bareCard" style="margin-bottom:12px;padding:10px 12px;border-radius:var(--r-m);background:var(--surface-chh);font-size:12px;line-height:1.5">
+      <div style="font-weight:600;margin-bottom:2px" id="bareCardTitle">IP 裸请求检测中…</div>
+      <div id="bareCardDesc" style="color:var(--outline)">正在检测当前 IP 裸请求额度…</div>
+    </div>
     <div class="seg" id="tokenMode" role="group" aria-label="Token 来源">
       <button type="button" data-mode="builtin">内置 Token</button>
       <button type="button" data-mode="custom">我的 Token</button>
@@ -359,6 +363,16 @@ const state = {
   custom: store.get('customToken', ''),
   theme: store.get('theme', 'auto'),
   hue: +store.get('hue', 265),
+  useBare: false,
+  checkingBare: false,
+  bareQuota: {
+    searchRemaining: null,
+    searchLimit: 10,
+    searchReset: 0,
+    coreRemaining: null,
+    coreLimit: 60,
+    coreReset: 0
+  },
   user: null, items: [], seen: new Set(), total: 0, page: 0, loading: false, bg: false, sync: {mode: 'idle'}, crawl: null, rendered: false, filter: 'all', text: '', sort: 'created-desc', reqId: 0, collapsed: new Set()
 };
 if (state.mode === 'custom' && !state.custom) state.mode = 'builtin';
@@ -381,16 +395,134 @@ function snack(msg){
 function authToken(){ return state.mode === 'custom' && state.custom ? state.custom : BUILTIN_TOKEN; }
 
 /* ---- GitHub API ---- */
+let bareCheckPromise = null;
+
+async function checkBareQuota(){
+  const headers = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
+  const res = await fetch(API + '/rate_limit', {headers});
+  if (!res.ok) {
+    const err = new Error('HTTP ' + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  const data = await res.json();
+  return data.resources;
+}
+
+function initBareQuotaCheck(){
+  state.checkingBare = true;
+  syncTokenUI();
+
+  bareCheckPromise = Promise.race([
+    (async () => {
+      try {
+        const resources = await checkBareQuota();
+        const search = resources && resources.search;
+        const core = resources && resources.core;
+
+        if (search) {
+          state.bareQuota.searchRemaining = search.remaining;
+          state.bareQuota.searchLimit = search.limit;
+          state.bareQuota.searchReset = search.reset;
+        }
+        if (core) {
+          state.bareQuota.coreRemaining = core.remaining;
+          state.bareQuota.coreLimit = core.limit;
+          state.bareQuota.coreReset = core.reset;
+        }
+
+        // 打开时先查当前 IP 不带 token 裸请求是否有额度。如果有，则优先使用裸请求
+        if (search && search.remaining > 0) {
+          state.useBare = true;
+        } else {
+          state.useBare = false;
+        }
+      } catch (err) {
+        state.useBare = false;
+        state.bareQuota.searchRemaining = 0;
+      }
+    })(),
+    new Promise(resolve => setTimeout(resolve, 2500))
+  ]).finally(() => {
+    state.checkingBare = false;
+    syncTokenUI();
+  });
+
+  return bareCheckPromise;
+}
+
+function refreshBareStatusFromTime(){
+  // 60秒限流窗口重置后自动恢复尝试裸请求
+  if (!state.useBare && state.bareQuota.searchReset > 0 && (Date.now() / 1000 > state.bareQuota.searchReset)) {
+    state.useBare = true;
+    state.bareQuota.searchRemaining = state.bareQuota.searchLimit || 10;
+    syncTokenUI();
+  }
+}
+
 async function gh(path, opts = {}){
-  const tok = opts.token !== undefined ? opts.token : authToken();
+  // 确保首次打开时的裸请求配额检测已结束
+  if (bareCheckPromise && opts.token === undefined) {
+    try { await bareCheckPromise; } catch(e){}
+  }
+
+  refreshBareStatusFromTime();
+
+  const explicitToken = opts.token !== undefined;
+  // 规则：有裸请求额度时不用 token，配额用光才使用 token；若调用方显式传了 opts.token 则遵从
+  let tok = explicitToken ? opts.token : (state.useBare ? null : authToken());
+
   const headers = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
   if (tok) headers['Authorization'] = 'Bearer ' + tok;
+
   let res = await fetch(API + path, {headers});
+
+  // 如果当前是裸请求（未带 Token），但遇到限流错误（403 或 429）
+  if (!explicitToken && state.useBare && (res.status === 403 || res.status === 429)) {
+    state.useBare = false;
+    state.bareQuota.searchRemaining = 0;
+    const resetH = res.headers && res.headers.get('x-ratelimit-reset');
+    if (resetH) state.bareQuota.searchReset = parseInt(resetH, 10);
+    syncTokenUI();
+    snack('当前 IP 裸请求额度已用光，已自动切换使用 Token');
+
+    tok = authToken();
+    if (tok) {
+      headers['Authorization'] = 'Bearer ' + tok;
+      res = await fetch(API + path, {headers});
+    }
+  }
+
   // 内置 Token 失效时，回退为匿名请求
-  if (res.status === 401 && tok === BUILTIN_TOKEN && opts.token === undefined) {
+  if (res.status === 401 && tok === BUILTIN_TOKEN && !explicitToken) {
     delete headers['Authorization'];
     res = await fetch(API + path, {headers});
   }
+
+  // 同步响应头中的配额信息
+  const remHeader = res.headers && res.headers.get('x-ratelimit-remaining');
+  const resetHeader = res.headers && res.headers.get('x-ratelimit-reset');
+  const resResource = res.headers && res.headers.get('x-ratelimit-resource');
+
+  if (state.useBare && remHeader !== null) {
+    const rem = parseInt(remHeader, 10);
+    const reset = resetHeader ? parseInt(resetHeader, 10) : 0;
+    if (resResource === 'search' || path.startsWith('/search/')) {
+      state.bareQuota.searchRemaining = rem;
+      if (reset) state.bareQuota.searchReset = reset;
+      if (rem <= 0) {
+        state.useBare = false;
+        syncTokenUI();
+        snack('裸请求配额已用光，后续将使用 Token');
+      } else {
+        syncTokenUI();
+      }
+    } else if (resResource === 'core') {
+      state.bareQuota.coreRemaining = rem;
+      if (reset) state.bareQuota.coreReset = reset;
+    }
+  }
+
   let data = null;
   try { data = await res.json(); } catch(e){}
   if (!res.ok) {
@@ -677,6 +809,9 @@ async function search(user){
   setLoading(true);
   $('#out').innerHTML = '<div class="profile" style="visibility:hidden;height:96px"></div><div class="groups">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
   try {
+    if (bareCheckPromise) {
+      try { await bareCheckPromise; } catch(e){}
+    }
     // 并行获取用户资料（头像/简介），失败不影响主流程
     const profileP = gh('/users/' + encodeURIComponent(user)).then(r => r.data).catch(() => null);
     const r = await fetchRetry(id, 1, null);
@@ -704,9 +839,55 @@ function setStatus(msg, kind){
 }
 function syncTokenUI(){
   document.querySelectorAll('#tokenMode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === state.mode));
-  $('#customBox').style.display = state.mode === 'custom' ? 'block' : 'none';
-  $('#builtinHint').style.display = state.mode === 'custom' ? 'none' : 'block';
-  $('#tokenBadge').textContent = state.mode === 'custom' ? 'Token：自定义' : 'Token：内置';
+  const customBox = $('#customBox');
+  if (customBox) customBox.style.display = state.mode === 'custom' ? 'block' : 'none';
+
+  const badge = $('#tokenBadge');
+  if (badge) {
+    if (state.checkingBare) {
+      badge.textContent = '检测配额中…';
+      badge.title = '正在检测当前 IP 裸请求是否有额度';
+    } else if (state.useBare) {
+      const sRem = state.bareQuota.searchRemaining;
+      const remTxt = (sRem !== null && sRem !== undefined) ? (sRem + '/' + (state.bareQuota.searchLimit || 10)) : '';
+      badge.textContent = '裸请求' + (remTxt ? '（IP: ' + remTxt + '）' : '（免 Token）');
+      badge.title = '当前使用当前 IP 裸请求（免 Token）。额度用尽后自动使用 Token。';
+    } else {
+      const tokName = state.mode === 'custom' ? '自定义' : '内置';
+      badge.textContent = 'Token：' + tokName;
+      badge.title = '正在使用 ' + tokName + ' Token';
+    }
+  }
+
+  const tokLabel = state.mode === 'custom' ? '自定义 Token' : '内置 Token';
+  const builtinHint = $('#builtinHint');
+  if (builtinHint) {
+    if (state.useBare) {
+      const sRem = state.bareQuota.searchRemaining;
+      const remTxt = (sRem !== null && sRem !== undefined) ? ('剩余 ' + sRem + '/' + (state.bareQuota.searchLimit || 10)) : '有额度';
+      builtinHint.textContent = '当前优先使用 IP 裸请求（免 Token，' + remTxt + '）。只有裸请求配额用光了，才使用' + tokLabel + '。';
+    } else {
+      builtinHint.textContent = '当前 IP 裸请求配额已用光，正在使用' + tokLabel + '。若遇到限流，建议换成自己的 Token。';
+    }
+    builtinHint.style.display = state.mode === 'custom' ? 'none' : 'block';
+  }
+
+  const cardTitle = $('#bareCardTitle');
+  const cardDesc = $('#bareCardDesc');
+  if (cardTitle && cardDesc) {
+    if (state.checkingBare) {
+      cardTitle.innerHTML = '<span style="color:var(--outline)">●</span> 正在检测 IP 裸请求额度…';
+      cardDesc.textContent = '打开页面时先查询当前 IP 不带 Token 裸请求是否有额度。';
+    } else if (state.useBare) {
+      const sRem = state.bareQuota.searchRemaining;
+      const remTxt = (sRem !== null && sRem !== undefined) ? (sRem + '/' + (state.bareQuota.searchLimit || 10)) : '有剩余额度';
+      cardTitle.innerHTML = '<span style="color:var(--open)">●</span> IP 裸请求模式生效中（免 Token）';
+      cardDesc.textContent = '当前 IP 搜索配额：' + remTxt + '。裸请求可用时优先免 Token，额度耗尽后自动使用下方 Token。';
+    } else {
+      cardTitle.innerHTML = '<span style="color:var(--primary)">●</span> Token 请求模式（' + tokLabel + '）';
+      cardDesc.textContent = '当前 IP 裸请求配额已用光或不可用，当前所有请求均使用' + tokLabel + '。';
+    }
+  }
 }
 async function checkToken(tok){
   // 用 /rate_limit 验证 Token（不消耗额度）；有效返回额度信息
@@ -773,9 +954,46 @@ $('#clearToken').onclick = () => {
   setStatus('已清除，恢复使用内置 Token。'); syncTokenUI();
 };
 $('#rateBtn').onclick = async () => {
-  setStatus('查询中…');
-  try { setStatus(fmtRate(await checkToken(authToken())), 'ok'); }
-  catch (err) { setStatus('查询失败：' + explain(err), 'err'); }
+  setStatus('正在查询当前 IP 及 Token 额度…');
+  try {
+    const [bareRes, tokRes] = await Promise.allSettled([
+      checkBareQuota(),
+      checkToken(authToken())
+    ]);
+
+    let lines = [];
+    if (bareRes.status === 'fulfilled' && bareRes.value) {
+      const b = bareRes.value;
+      if (b.search) {
+        state.bareQuota.searchRemaining = b.search.remaining;
+        state.bareQuota.searchLimit = b.search.limit;
+        state.bareQuota.searchReset = b.search.reset;
+      }
+      if (b.core) {
+        state.bareQuota.coreRemaining = b.core.remaining;
+        state.bareQuota.coreLimit = b.core.limit;
+        state.bareQuota.coreReset = b.core.reset;
+      }
+      if (b.search && b.search.remaining > 0 && !state.useBare) {
+        state.useBare = true;
+      }
+      lines.push('【当前 IP 裸请求额度】\n' + fmtRate(b));
+    } else {
+      lines.push('【当前 IP 裸请求额度】\n查询失败或当前 IP 受限');
+    }
+
+    if (tokRes.status === 'fulfilled' && tokRes.value) {
+      const tokLabel = state.mode === 'custom' ? '我的 Token' : '内置 Token';
+      lines.push('【' + tokLabel + ' 额度】\n' + fmtRate(tokRes.value));
+    } else {
+      lines.push('【Token 额度】\n查询失败');
+    }
+
+    syncTokenUI();
+    setStatus(lines.join('\n\n'), 'ok');
+  } catch (err) {
+    setStatus('查询失败：' + explain(err), 'err');
+  }
 };
 
 $('#menuBtn').onclick = openDrawer;
@@ -796,7 +1014,8 @@ document.querySelectorAll('[data-author]').forEach(a => a.addEventListener('clic
 $('#form').addEventListener('submit', e => { e.preventDefault(); const v = $('#user').value; if (v.trim()) { document.activeElement.blur(); search(v); } });
 addEventListener('hashchange', () => { const u = decodeURIComponent(location.hash.slice(1)); if (u && u !== state.user) { $('#user').value = u; search(u); } });
 
-applyTheme(); syncTokenUI();
+applyTheme();
+initBareQuotaCheck();
 const initial = decodeURIComponent(location.hash.slice(1));
 if (initial) { $('#user').value = initial; search(initial); } else { $('#user').focus(); }
 })();
