@@ -562,10 +562,24 @@ function prStatus(it){
 const STATUS_TXT = {open:'Open', merged:'Merged', closed:'Closed', draft:'Draft'};
 function repoOf(it){ return (it.repository_url || '').replace(API + '/repos/', ''); }
 
+// 只包含 Closed（已关闭且未合并）PR 的仓库：该仓库下该用户的所有 PR 状态都是 closed
+function closedOnlyRepos(){
+  const info = new Map();
+  state.items.forEach(it => {
+    const r = repoOf(it);
+    if (prStatus(it) !== 'closed') info.set(r, false);
+    else if (!info.has(r)) info.set(r, true);
+  });
+  const set = new Set();
+  info.forEach((ok, r) => { if (ok) set.add(r); });
+  return set;
+}
 function visibleItems(){
   const q = state.text.trim().toLowerCase();
+  const onlyClosedRepos = state.filter === 'closed-only' ? closedOnlyRepos() : null;
   let arr = state.items.filter(it => {
     const s = prStatus(it);
+    if (onlyClosedRepos && !onlyClosedRepos.has(repoOf(it))) return false;
     if (state.filter === 'open' && !(s === 'open' || s === 'draft')) return false;
     if (state.filter === 'merged' && s !== 'merged') return false;
     if (state.filter === 'closed' && s !== 'closed') return false;
@@ -626,15 +640,16 @@ function renderList(){
   box.classList.toggle('no-anim', state.rendered); state.rendered = true;
   const groups = groupedItems();
   box.innerHTML = groups.length ? groups.map(groupHTML).join('') :
-    '<div class="center">' + (state.items.length ? '没有符合筛选条件的 PR。' : '该用户还没有公开的 PR。') + '</div>';
+    '<div class="center">' + (state.items.length ? (state.filter === 'closed-only' && !state.text.trim() ? '没有「只包含 Closed PR」的仓库：每个仓库都至少有一个 Open / Merged 的 PR。' : '没有符合筛选条件的 PR。') : '该用户还没有公开的 PR。') + '</div>';
   box.querySelectorAll('details.group').forEach(d => d.addEventListener('toggle', () => {
     if (d.open) state.collapsed.delete(d.dataset.repo); else state.collapsed.add(d.dataset.repo);
   }));
   const rc = $('#repoCount'); if (rc) rc.textContent = groups.length ? '共 ' + groups.length + ' 个仓库 · ' + groups.reduce((n, g) => n + g.items.length, 0) + ' 个 PR' : '';
-  const counts = {all:0, open:0, merged:0, closed:0, repo:0};
+  const counts = {all:0, open:0, merged:0, closed:0, repo:0, 'closed-only':0};
   const repos = new Set();
   state.items.forEach(it => { const s = prStatus(it); counts.all++; repos.add(repoOf(it)); if (s === 'open' || s === 'draft') counts.open++; else counts[s]++; });
   counts.repo = repos.size;
+  counts['closed-only'] = closedOnlyRepos().size;
   document.querySelectorAll('[data-cnt]').forEach(el => el.textContent = counts[el.dataset.cnt]);
   const tn = $('#totalNum'); if (tn) tn.textContent = state.total;
   const note = $('#capNote');
@@ -659,7 +674,7 @@ function renderShell(profile){
     '<div class="sync" id="sync" role="status" aria-live="polite" hidden></div>' +
     '<div class="toolbar">' +
       '<div class="chips" role="group" aria-label="状态筛选">' +
-        [['all','全部'],['open','Open'],['merged','Merged'],['closed','Closed']].map(c => '<button class="chip" data-f="' + c[0] + '" aria-pressed="' + (state.filter === c[0]) + '">' + c[1] + ' <span data-cnt="' + c[0] + '">0</span></button>').join('') +
+        [['all','全部'],['open','Open'],['merged','Merged'],['closed','Closed'],['closed-only','仅 Closed 的仓库']].map(c => '<button class="chip" data-f="' + c[0] + '"' + (c[0] === 'closed-only' ? ' title="仅显示该用户在其中的所有 PR 都是 Closed（已关闭未合并）的仓库"' : '') + ' aria-pressed="' + (state.filter === c[0]) + '">' + c[1] + ' <span data-cnt="' + c[0] + '">0</span></button>').join('') +
       '</div>' +
       '<input class="field" id="filterText" type="search" placeholder="在结果中筛选标题 / 仓库…" aria-label="筛选" value="' + esc(state.text) + '">' +
       '<select class="field" id="sortSel" aria-label="排序">' +
