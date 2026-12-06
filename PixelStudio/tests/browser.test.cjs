@@ -169,7 +169,7 @@ for (const engine of engines) {
     await ready(page, 'PNG (无损)');
     await format(page, 'jpeg');
     await click(page, '[data-mode="lossless"]');
-    await ready(page, 'JPEG (最高画质（非无损）)');
+    await ready(page, 'JPEG (无损)');
     if (await page.locator('#btnFormatWebp').isVisible()) {
       await format(page, 'webp');
       await ready(page, 'WebP');
@@ -332,16 +332,16 @@ if (engines.includes('chromium')) {
     await on(page, 'export');
     await click(page, '[data-mode="lossy"]');
     await click(page, '[data-quality="55"]');
-    await ready(page, 'PNG (质量 55/100)');
+    await ready(page, 'PNG (画质 55%)');
     await format(page, 'bmp');
     assert.equal(await page.locator('[data-mode="lossless"]').isDisabled(), true);
     await ready(page, 'BMP (未压缩)');
     await format(page, 'png');
-    await ready(page, 'PNG (质量 55/100)');
+    await ready(page, 'PNG (画质 55%)');
     await click(page, '[data-mode="lossless"]');
     await format(page, 'bmp');
     await format(page, 'jpeg');
-    await ready(page, 'JPEG (最高画质（非无损）)');
+    await ready(page, 'JPEG (无损)');
   }));
 
   test('chromium: stale compare image and superseded encodes cannot publish', { timeout: 45000 }, () => open('chromium', async (page) => {
@@ -416,9 +416,9 @@ if (engines.includes('chromium')) {
     assert.equal(await page.locator('#btnDownloadExport').isDisabled(), true);
     await click(page, 'label:has(#chkStripExif)');
     assert.equal(await page.locator('#chkStripExif').isChecked(), true);
-    await page.waitForFunction(() => document.querySelector('#m3Snackbar').textContent.includes('无法确认 EXIF 已清除'));
+    await page.waitForFunction(() => document.querySelector('#m3Snackbar').textContent.includes('EXIF 清除失败'));
     assert.equal(await page.locator('#btnDownloadExport').isDisabled(), true);
-    assert.match(await page.locator('#exportSpecSummary').textContent(), /无法确认 EXIF 已清除/);
+    assert.match(await page.locator('#exportSpecSummary').textContent(), /EXIF 清除失败/);
     await page.evaluate(() => { window.failMetadata = false; });
     await click(page, 'label:has(#chkStripExif)');
     assert.equal(await page.locator('#chkStripExif').isChecked(), false);

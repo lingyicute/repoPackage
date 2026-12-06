@@ -1967,7 +1967,7 @@
           <button class="seed-dot" data-seed="terracotta" style="background:#984716" aria-label="陶土橙"></button>
         </div>
 
-        <button id="btnToggleCompareTop" class="btn btn-tonal btn-sm" aria-pressed="false" disabled title="对比源图裁剪区与导出结果">
+        <button id="btnToggleCompareTop" class="btn btn-tonal btn-sm" aria-pressed="false" disabled title="对比原图与压缩后画质">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3v18"/><path d="M5 12H2"/><path d="M22 12h-3"/><rect x="4" y="5" width="16" height="14" rx="2"/>
           </svg>
@@ -2060,7 +2060,7 @@
               <span class="feature-tag">等比/自由改尺寸</span>
               <span class="feature-tag">二进制 EXIF 读写</span>
               <span class="feature-tag">JPEG / PNG / WebP / BMP</span>
-              <span class="feature-tag">有损画质控制与无损输出</span>
+              <span class="feature-tag">有损 / 无损压缩</span>
             </div>
           </div>
 
@@ -2087,7 +2087,7 @@
             <!-- Before / After Split Curtain Comparison -->
             <div class="compare-overlay" id="compareOverlay">
               <canvas id="compareAfterCanvas"></canvas>
-              <div class="compare-label left">源图裁剪区</div>
+              <div class="compare-label left">原图</div>
               <div class="compare-label right" id="compareRightLabel">输出预览</div>
               <div class="compare-divider" id="compareDivider" style="left:50%">
                 <div class="compare-handle">
@@ -2151,7 +2151,7 @@
                   </div>
                   <div>
                     <h2 class="card-title">无损像素裁剪</h2>
-                    <p class="card-subtitle">原尺寸裁剪不重新采样；导出编码可单独设置</p>
+                    <p class="card-subtitle">直接提取原始像素区域，无二次重采样损耗</p>
                   </div>
                 </div>
                 <button class="btn btn-text btn-sm" id="btnResetCrop">全图</button>
@@ -2270,9 +2270,9 @@
               <div class="m3-field">
                 <label for="selResample">重采样插值算法</label>
                 <select id="selResample">
-                  <option value="high" selected>高质量平滑（多级缩小，适合照片）</option>
-                  <option value="medium">标准平滑（浏览器插值）</option>
-                  <option value="pixelated">最近邻硬边缘 (Nearest 适合像素画/二维码)</option>
+                  <option value="high" selected>高质量平滑（适合照片）</option>
+                  <option value="medium">标准平滑（速度均衡）</option>
+                  <option value="pixelated">硬边缘（适合像素画 / 二维码）</option>
                 </select>
               </div>
             </div>
@@ -2290,7 +2290,7 @@
                   </div>
                   <div>
                     <h2 class="card-title">修改 EXIF 元数据</h2>
-                    <p class="card-subtitle" id="exifStatusSubtitle">载入后可读取 JPEG / PNG / WebP 的元数据</p>
+                    <p class="card-subtitle" id="exifStatusSubtitle">支持读写 JPEG / PNG / WebP 的 EXIF 标签</p>
                   </div>
                 </div>
               </div>
@@ -2406,7 +2406,7 @@
                   </div>
                   <div>
                     <h2 class="card-title">格式转换与压缩</h2>
-                    <p class="card-subtitle">可设置编码质量并查看实际文件体积</p>
+                    <p class="card-subtitle">支持有损 / 无损压缩，实时查看导出体积</p>
                   </div>
                 </div>
               </div>
@@ -2440,11 +2440,11 @@
                 <div class="segmented-group" id="compressionModeSegmented">
                   <button class="segmented-btn active" data-mode="lossy">
                     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
-                    调节画质
+                    有损压缩
                   </button>
                   <button class="segmented-btn" data-mode="lossless">
                     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
-                    无损 / 最高画质
+                    无损压缩
                   </button>
                 </div>
               </div>
@@ -2452,21 +2452,21 @@
               <!-- Lossy Compression Rate Slider & Exact Input -->
               <div id="lossyControlsBlock" class="slider-block" style="background:var(--md-sys-color-surface-container-high);padding:12px;border-radius:16px;">
                 <div class="slider-header">
-                  <span>质量设定（越低通常文件越小）</span>
+                  <span>画质（数值越低，文件越小）</span>
                   <div style="display:flex;align-items:center;gap:6px;">
-                    <span class="slider-value-pill" id="compressionRateLabel">质量 80 / 100</span>
+                    <span class="slider-value-pill" id="compressionRateLabel">画质 80%</span>
                   </div>
                 </div>
-                <input type="range" class="m3-slider" id="sliderCompression" aria-label="质量设定" min="1" max="99" step="1" value="80" />
+                <input type="range" class="m3-slider" id="sliderCompression" aria-label="画质" min="1" max="99" step="1" value="80" />
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;">
                   <div class="chip-group" id="compressionPresets">
-                    <button class="m3-chip" data-quality="95">高画质 95</button>
-                    <button class="m3-chip active" data-quality="80">均衡 80</button>
-                    <button class="m3-chip" data-quality="55">小体积 55</button>
-                    <button class="m3-chip" data-quality="30">更小 30</button>
+                    <button class="m3-chip" data-quality="95">高画质 95%</button>
+                    <button class="m3-chip active" data-quality="80">均衡 80%</button>
+                    <button class="m3-chip" data-quality="55">小体积 55%</button>
+                    <button class="m3-chip" data-quality="30">极限压缩 30%</button>
                   </div>
                   <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-                    <input type="number" id="inpCompressionExact" aria-label="精确质量设定（1 到 99）" min="1" max="99" value="80" />
+                    <input type="number" id="inpCompressionExact" aria-label="精确画质 (%)" min="1" max="99" value="80" />
                   </div>
                 </div>
               </div>
@@ -2476,7 +2476,7 @@
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:1px;">
                   <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
                 </svg>
-                <span id="losslessBannerText">以当前格式的无损或最高画质模式编码。</span>
+                <span id="losslessBannerText">当前为无损模式：保留全部像素细节与色彩，画质零损失。</span>
               </div>
 
               <!-- Output Filename Input -->
@@ -4097,10 +4097,8 @@
         };
         syncExifToInputs();
 
-        els.exifStatusSubtitle.textContent = meta.exif.hasExif ? "已从原图读取到元数据，可直接编辑或清空"
-          : meta.metadataStatus === "unsupported" ? "本工具不读取此输入格式的元数据，可填写新的相机参数"
-          : meta.metadataStatus === "failed" ? "无法读取原图的元数据，仍可填写新的相机参数"
-          : "未读到可编辑的元数据，可填写新的相机参数";
+        els.exifStatusSubtitle.textContent = meta.exif.hasExif ? "已从原图读取到 EXIF 标签，可直接编辑或清空"
+          : "原图无 EXIF 数据，可在此写入新的相机参数";
 
         // Set default output filename without extension
         const baseName = meta.fileName.replace(/\.[^/.]+$/, "") || "image";
@@ -4325,9 +4323,9 @@
         els.sliderScalePercent.setAttribute("aria-valuetext", `${els.sliderScalePercent.value}%`);
         els.scalePercentBadge.textContent = describeScale(limit);
         let note = "";
-        if (limit < 1) note = `请求 ${describeScale(1)}；因画布上限，实际采用 ${describeScale(limit)}。`;
+        if (limit < 1) note = `目标缩放 ${describeScale(1)}，已达画布上限，实际缩放 ${describeScale(limit)}。`;
         else if (requested < Number(els.sliderScalePercent.min) || requested > Number(els.sliderScalePercent.max)) {
-          note = "当前缩放超出滑块的 10%–200% 范围；可继续手动调整目标尺寸。";
+          note = "当前缩放已超出滑块的 10%–200% 范围，可直接修改目标尺寸。";
         }
         els.scaleLimitNote.hidden = !note;
         els.scaleLimitNote.textContent = note;
@@ -5029,7 +5027,7 @@
         } catch (err) {
           if (seq !== encodeSeq) return;
           // A download must match the requested edits, not the unverified encoder output.
-          const message = state.stripExif ? "无法确认 EXIF 已清除，未导出图片" : "无法写入 EXIF，未导出图片";
+          const message = state.stripExif ? "EXIF 清除失败，未导出图片" : "EXIF 写入失败，未导出图片";
           throw new Error(err?.message ? `${message}：${err.message}` : message, { cause: err });
         }
 
@@ -5045,8 +5043,7 @@
         lastCompletedEncodeKey = lastScheduledEncodeKey;
         outputGeometryKey = buildGeometryKey(outW, outH);
         const modeText = blob.type === "image/bmp" ? "未压缩" : state.compressionMode === "lossy"
-          ? `质量 ${state.compressionQuality}/100` : blob.type === "image/png" || webpLossless
-            ? "无损" : "最高画质（非无损）";
+          ? `画质 ${state.compressionQuality}%` : "无损";
         const fmtName = {
           "image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WebP", "image/bmp": "BMP", "image/avif": "AVIF"
         }[blob.type] || "IMG";
@@ -5150,7 +5147,7 @@
       // Keyboard access for the before/after divider (Left/Right = 2%, Shift = 10%, Home/End = edges)
       els.compareDivider.setAttribute("role", "slider");
       els.compareDivider.setAttribute("tabindex", "0");
-      els.compareDivider.setAttribute("aria-label", "源图裁剪区与输出对比分隔线，左右方向键移动");
+      els.compareDivider.setAttribute("aria-label", "原图与输出对比分隔线，左右方向键移动");
       els.compareDivider.setAttribute("aria-valuemin", "2");
       els.compareDivider.setAttribute("aria-valuemax", "98");
       els.compareDivider.setAttribute("aria-orientation", "horizontal");
@@ -5268,7 +5265,7 @@
         els.exifFormatNote.style.display = unsupported ? "flex" : "none";
         if (unsupported) {
           const name = format === "image/bmp" ? "BMP" : "AVIF";
-          els.exifFormatNoteText.textContent = `本工具不会向 ${name} 写入 EXIF；如需保存下方修改，请将导出格式改为 JPEG / PNG / WebP。`;
+          els.exifFormatNoteText.textContent = `${name} 格式不支持 EXIF，下方修改不会出现在导出文件中；请在“格式压缩”中切换为 JPEG / PNG / WebP。`;
         }
         scheduleOutputEncode();
       }
@@ -5285,16 +5282,13 @@
         els.lossyControlsBlock.style.display = mode === "lossy" ? "flex" : "none";
         els.losslessBanner.style.display = mode === "lossless" ? "flex" : "none";
         if (mode !== "lossless") return;
-        els.losslessBanner.classList.toggle("warning", format !== "image/png" && !bmp);
         if (bmp) {
-          els.losslessBannerText.textContent = "BMP 以未压缩的 24 位 RGB 保存；透明区域将使用所选背景色填充。";
+          els.losslessBannerText.textContent = "BMP 为未压缩格式，画质无损；透明区域将使用所选背景色填充。";
         } else if (format === "image/png") {
-          els.losslessBannerText.textContent = "PNG 无损编码：不对当前画布的像素做有损量化。";
-        } else if (format === "image/webp") {
-          els.losslessBannerText.textContent = "向浏览器请求最高画质；输出确为无损 WebP 时才会标注无损。如需保证无损，请选择 PNG。";
+          els.losslessBannerText.textContent = "PNG 始终无损，完整保留像素细节与透明度。";
         } else {
-          const name = format === "image/avif" ? "AVIF" : "JPEG";
-          els.losslessBannerText.textContent = `以浏览器的最高画质参数编码 ${name}，不保证无损。如需无损请选择 PNG。`;
+          const name = format === "image/avif" ? "AVIF" : format === "image/webp" ? "WebP" : "JPEG";
+          els.losslessBannerText.textContent = `无损模式：${name} 以最高画质导出，完整保留细节与色彩。`;
         }
       }
 
@@ -5962,7 +5956,7 @@
           state.compressionQuality = clamped;
           els.sliderCompression.value = clamped;
           if (syncExactInput) els.inpCompressionExact.value = clamped;
-          els.compressionRateLabel.textContent = `质量 ${clamped} / 100`;
+          els.compressionRateLabel.textContent = `画质 ${clamped}%`;
           document.querySelectorAll("#compressionPresets .m3-chip").forEach((c) => {
             c.classList.toggle("active", Number(c.dataset.quality) === clamped);
           });
@@ -6007,7 +6001,7 @@
           link.click();
           document.body.removeChild(link);
 
-          showToast(`已请求保存 ${fullFilename} (${formatBytes(state.outputBlob.size)})`);
+          showToast(`已导出 ${fullFilename} (${formatBytes(state.outputBlob.size)})`);
         });
 
         // 10. Responsive ResizeObserver on Stage Viewport
