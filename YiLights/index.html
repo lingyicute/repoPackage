@@ -396,6 +396,7 @@ function generate(n){
   for(let t=0;t<300;t++){
     const s=new Uint8Array(N);
     for(let i=0;i<N;i++)if(Math.random()<.5)for(const j of nb(n,i))s[j]^=1;
+    if(!sum(s))continue;            /* 全灭的盘面一开局就通关，丢弃 */
     const x=solve(n,s);if(!x)continue;
     const par=sum(x);
     if(par>=MINPAR[n])return {state:s,par};
@@ -428,7 +429,7 @@ function loadLevel(){
 function resetBoard(){
   if(!G||G.over||G.paused)return;
   if(G.moves===0){toast('盘面还没有变化');return}
-  G.state=G.init.slice();G.moves=0;G.history=[];G.started=false;
+  G.state=G.init.slice();G.moves=0;G.history=[]; /* 重置：步数清零；计时不暂停也不清零，避免借重置免费思考 */
   clearHint();renderCells();renderStats();toast('已重置本盘');
 }
 function buildBoard(){
@@ -500,7 +501,7 @@ function undo(){
   const i=G.history.pop();
   clearHint();
   const flips=toggleAt(i);
-  G.moves++;                       /* 撤销也算一步，保证记录公平 */
+  G.moves=Math.max(0,G.moves-1);   /* 撤销：步数 -1（与 history 保持同步） */
   renderCells(flips);renderStats();
 }
 function clearHint(){clearTimeout(hintTimer);cells.forEach(el=>el.classList.remove('hint'))}
@@ -572,9 +573,10 @@ function onWin(){
   G.over=true;
   const r=rec[G.mode]||(rec[G.mode]={});
   r.wins=(r.wins||0)+1;
-  const nm=!r.moves||G.moves<r.moves,nt=!r.time||G.elapsed<r.time;
+  const el=Math.round(G.elapsed);
+  const nm=!r.moves||G.moves<r.moves,nt=!r.time||el<r.time;
   if(nm)r.moves=G.moves;
-  if(nt)r.time=Math.round(G.elapsed);
+  if(nt)r.time=el;
   persist();renderStats();
   later(()=>showDialog({
     icon:ICON_STAR,title:'全部熄灭!',
@@ -624,10 +626,10 @@ function showMenu(){
     title:'玩法与记录',
     body:`<h4>玩法</h4><ul>
       <li>点按一盏灯，它与上下左右相邻的灯会一起翻转。</li>
-      <li>把棋盘上所有的灯都熄灭即可通关，每盘都保证有解。</li>
-      <li>计时从第一次点灯开始；「目标」是该盘的最少步数，步数不超过目标得三星。</li>
-      <li>每盘 3 次提示，会高亮一步最优解中的灯；撤销和重置也算作步数。</li>
-      <li>无尽模式：从简单开始，每过一关棋盘增大一档，直到专家 6×6，此后保持专家。</li></ul>
+      <li>每盘都保证有解，把棋盘上所有的灯都熄灭即可通关。</li>
+      <li>计时从第一次点灯开始；「目标」是该盘的最少步数，实际步数等于目标即可摘得三星。</li>
+      <li>每盘 3 次提示，可为你指引单步最优解。</li>
+      <li>无尽模式：从简单开始，每过一关棋盘增大一档，直到专家 6×6，此后保持不变。</li></ul>
       <h4>各难度记录</h4><table class="best-table">${ORDER.map(recRow).join('')}</table>`,
     actions:[{label:'清除记录',danger:true,fn:()=>{Object.keys(rec).forEach(k=>delete rec[k]);persist();renderStats();toast('记录已清除')}},{label:'关闭',fill:true}]
   });
@@ -694,7 +696,7 @@ setInterval(()=>{
 },100);
 /* ---------- init ---------- */
 applyTheme();
-startGame(MODES[store.mode]?store.mode:'easy');
+startGame(ORDER.includes(store.mode)?store.mode:'easy');
 const veil=$('#veil'),lift=()=>veil.classList.add('hide');
 if(document.fonts&&document.fonts.ready)Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,1500))]).then(()=>setTimeout(lift,150));
 else lift();

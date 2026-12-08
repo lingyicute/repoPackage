@@ -51,8 +51,8 @@ Lights Out clones on the web tend to ship one fixed board, a random grid that ma
 
 - **🧭 Help Without Spoilers**
   - **3 hints per board** — a hint highlights one lamp that belongs to a *shortest* solution from your current position, and tells you how many presses are still needed.
-  - **Undo** and **Reset** are free to use — but they count as moves, so records stay honest.
-  - The clock starts on your **first press** and pauses while the tab is hidden.
+  - **Undo** takes back your last press and lowers the move counter by 1; **Reset** restores the starting position and sets the move counter back to 0. The move counter therefore always equals the number of presses currently applied to the board.
+  - The clock starts on your **first press** and pauses while the tab is hidden. Undo and Reset never pause or rewind it.
 
 - **📊 Records Worth Chasing**
   - **Fewest moves** and **fastest time** are tracked separately for every difficulty, together with how many times you have cleared it.
@@ -87,7 +87,7 @@ Pressing lamps is linear algebra over GF(2): the board is a vector, each press a
 
 ### 3. Fair Records
 
-Moves and time are ranked separately because they measure different skills. Undo and reset are allowed but count as presses, the timer starts only when you touch the board, and it pauses when the tab is hidden — so a record measures solving, not how quickly you can open the page.
+Moves and time are ranked separately because they measure different skills. Undo subtracts a move and reset clears the move count (so moves measure the length of the solution you actually end with), the timer starts only when you touch the board, keeps running through undo and reset, and pauses when the tab is hidden — so a record measures solving, not how quickly you can open the page.
 
 ### 4. Zero-Dependency, Zero-Network Architecture
 
@@ -124,7 +124,7 @@ Drop `index.html` on GitHub Pages, Cloudflare Pages, Netlify or any static host 
 1. Tap a lamp — it and its up / down / left / right neighbours flip.
 2. Turn **every** lamp off to clear the board.
 3. Try to finish within the **target** number of moves for three stars.
-4. Stuck? Use a **hint** (3 per board), **undo**, or **reset** the board.
+4. Stuck? Use a **hint** (3 per board), **undo** (moves −1), or **reset** the board (moves back to 0).
 
 <br>
 
