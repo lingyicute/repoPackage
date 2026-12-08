@@ -422,7 +422,7 @@ function loadLevel(){
   const n=G.mode==='endless'?SEQ[Math.min(G.level-1,SEQ.length-1)]:MODES[G.mode].n;
   const g=generate(n);
   G.n=n;G.state=g.state;G.init=g.state.slice();G.par=g.par;
-  G.moves=0;G.hints=HINTS;G.history=[];G.started=false;G.paused=false;
+  G.moves=0;G.hints=HINTS;G.history=[];G.started=G.level>1&&!!G.started;G.paused=false; /* 无尽模式：计时在关卡之间持续运行，不因换关而停表/重新等待首次点灯 */
   G.cur=(n>>1)*n+(n>>1);
   clearHint();buildBoard();renderAll();
 }

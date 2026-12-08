@@ -141,7 +141,7 @@ def main():
 
         b64 = base64.b64encode(woff).decode("ascii")
         new_face = make_font_face(b64, source_size / 1024, len(woff) / 1024, len(b64) / 1024, len(covered), mode)
-        new_html, n = FONT_FACE_RE.subn(new_face, html, count=1)
+        new_html, n = FONT_FACE_RE.subn(lambda _m: new_face, html, count=1)  # 用函数避免 new_face 被当作替换模板解析反斜杠
         if new_html == html:
             print("页面已经是目标内容，未改动。")
             return
