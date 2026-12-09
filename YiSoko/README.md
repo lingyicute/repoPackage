@@ -154,7 +154,7 @@ There is no bundler and no dependency to install: `index.html` *is* the artifact
 
 ### Regenerating the embedded font subset
 
-The page embeds a ~36 KB subset (about 320 glyphs) of the 1.25 MB "Nebulove" typeface instead of linking it from a CDN, which is what keeps the "zero network requests" promise. When you add or change **user-visible text**, regenerate the subset — otherwise the new characters are simply not in the font and fall back to a system font:
+The page embeds a ~43 KB subset (about 360 glyphs) of the 1.25 MB "Nebulove" typeface instead of linking it from a CDN, which is what keeps the "zero network requests" promise. When you add or change **user-visible text**, regenerate the subset — otherwise the new characters are simply not in the font and fall back to a system font:
 
 ```bash
 pip install fonttools brotli
