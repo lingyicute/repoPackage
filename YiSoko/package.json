@@ -1,0 +1,7 @@
+{
+  "name": "yisoko",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/core.test.cjs"
+  }
+}
