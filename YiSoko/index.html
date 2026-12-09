@@ -314,13 +314,17 @@ const $ = s => document.querySelector(s);
 
 /* ---------- constants ---------- */
 const MODES = {
-  easy:  {name:'简单', n:7,  k:2},
-  medium:{name:'中等', n:7,  k:3},
-  hard:  {name:'困难', n:7,  k:5},
-  expert:{name:'专家', n:8,  k:7}
+  // n 边长 · k 箱子数 · wall 墙块密度 · lbPer 每个箱子至少要推几次（推动下界）
+  // pool 候选关卡数，取最难的 · rank 评估难度时求解器最多展开的节点数（0 = 不评估，直接用下界）
+  easy:  {name:'简单', n:7,  k:2, wall:.13, lbPer:2.4, pool:1, rank:0},
+  medium:{name:'中等', n:7,  k:3, wall:.13, lbPer:2.4, pool:1, rank:0},
+  hard:  {name:'困难', n:7,  k:5, wall:.16, lbPer:3.5, pool:6, rank:1500},
+  expert:{name:'专家', n:8,  k:7, wall:.17, lbPer:3.5, pool:6, rank:2500}
 };
 const ORDER = ['easy','medium','hard','expert'];
 const GAPS = {7:5,8:5,9:4,10:4};
+const HINT_CAP = 400000;                  // 提示最多让求解器展开多少节点
+const SOLVER_W = 2;                       // 加权 A* 的权重：越大越快、解越不最优
 const HINTS = 3;
 const INF = 999;
 const DX = [0,1,0,-1], DY = [-1,0,1,0];   // 0 上 · 1 右 · 2 下 · 3 左
@@ -473,54 +477,109 @@ function verifyLevel(L){
   for(const d of L.sol)if(!tryMove(L,s,d))return false;
   return isSolved(L,s);
 }
+/* 每个目标点各一张推动距离图：gd[j][c] = 箱子从 c 推到第 j 个目标点最少要推几次 */
+function goalDists(L){return L.goals.map(g=>computeDist(L.walls,L.n,[g]))}
+
+/* 箱子→目标点的最小代价匹配（匈牙利算法）。比“各自去最近目标点”紧得多：
+   两个箱子不会再被算作去同一个目标点。返回值 >= INF 表示没有任何完整匹配，即死局。 */
+function Assigner(k){
+  const BIG=1e9,u=new Int32Array(k+1),v=new Int32Array(k+1),p=new Int32Array(k+1),way=new Int32Array(k+1);
+  const minv=new Int32Array(k+1),used=new Uint8Array(k+1),cost=new Int32Array(k*k);
+  return function(gd,boxes){
+    for(let i=0;i<k;i++)for(let j=0;j<k;j++)cost[i*k+j]=gd[j][boxes[i]];
+    u.fill(0);v.fill(0);p.fill(0);
+    for(let i=1;i<=k;i++){
+      p[0]=i;let j0=0;minv.fill(BIG);used.fill(0);
+      do{
+        used[j0]=1;
+        const i0=p[j0];let delta=BIG,j1=0;
+        for(let j=1;j<=k;j++)if(!used[j]){
+          const cur=cost[(i0-1)*k+j-1]-u[i0]-v[j];
+          if(cur<minv[j]){minv[j]=cur;way[j]=j0}
+          if(minv[j]<delta){delta=minv[j];j1=j}
+        }
+        for(let j=0;j<=k;j++){if(used[j]){u[p[j]]+=delta;v[j]-=delta}else minv[j]-=delta}
+        j0=j1;
+      }while(p[j0]!==0);
+      do{const j1=way[j0];p[j0]=p[j1];j0=j1}while(j0);
+    }
+    let total=0;
+    for(let j=1;j<=k;j++)total+=cost[(p[j]-1)*k+j-1];
+    return total;
+  };
+}
+/* 当前局面还需要推多少次的下界（推动次数，不含走路） */
+function lowerBound(L,boxes){
+  if(!L.gd)L.gd=goalDists(L);
+  return Assigner(L.k)(L.gd,boxes);
+}
+
+/* 搜索代价：求解器最多展开 cap 个节点，实际展开数越多说明越难；cap 内解不出来就按“最难”算。
+   cap 为 0 时不跑求解器，退回用推动下界做难度。 */
+function searchCost(L,cap){
+  if(!cap)return L.lb;
+  const sv=Solver(L,initState(L),cap);
+  while(sv.run(1e9)==='run');
+  return sv.status==='done'?sv.nodes:cap*1.5;
+}
+
+/* 生成一张关卡：同一个种子 → 同一张地图。
+   在 pool 个合格候选里挑“推动下界”最高的那张——难度越高的模式，pool 越大、门槛越高。 */
 function genLevel(mode,seed){
-  const {n,k}=MODES[mode],rnd=mulberry32(seed),N=n*n;
-  let fallback=null;
+  const {n,k,wall,pool,lbPer,rank}=MODES[mode],rnd=mulberry32(seed),N=n*n;
+  const need=Math.ceil(lbPer*k);
+  let best=null,fallback=null,got=0;
   for(let at=0;at<4000;at++){
-    const density=at<400?0.13:(at<800?0.06:0);
+    const density=at<400?wall:(at<800?wall/2:0);
     const walls=makeRoom(n,rnd,density);
     const floor=[];
     for(let i=0;i<N;i++)if(!walls[i])floor.push(i);
     if(floor.length<k*4+6)continue;
     for(let i=floor.length-1;i>0;i--){const j=(rnd()*(i+1))|0;[floor[i],floor[j]]=[floor[j],floor[i]]}
-    const goals=floor.slice(0,k).sort((a,b)=>a-b);
+    const goals=floor.slice(0,k).sort((x,y)=>x-y);
     const isGoal=new Uint8Array(N);goals.forEach(g=>isGoal[g]=1);
     const L={mode,n,k,walls,goals,isGoal,dist:computeDist(walls,n,goals)};
     const r=reverseWalk(L,k,rnd);
     if(!r)continue;
     L.boxes=r.boxes;L.player=r.player;L.sol=r.sol;
-    if(!verifyLevel(L))continue;           // 双保险：按记录的解真的推一遍
-    const good=r.sum>=Math.ceil(2.4*k)&&r.pushes>=3*k;
-    if(good)return L;
-    if(!fallback||r.sum>fallback.sum){fallback=L;fallback.sum=r.sum}
-    if(fallback&&at>=60)return fallback;
+    if(!verifyLevel(L))continue;            // 双保险：按记录的解真的推一遍
+    L.lb=lowerBound(L,L.boxes);
+    if(r.pushes<3*k)continue;
+    if(L.lb>=need){
+      L.cost=searchCost(L,rank);
+      if(!best||L.cost>best.cost)best=L;
+      if(++got>=pool)break;
+    }else if(!fallback||L.lb>fallback.lb)fallback=L;
+    if(at>=80&&(best||fallback))break;      // 找不到合格的就退而求其次，不让玩家久等
   }
-  return fallback;
+  return best||fallback;
 }
 
-/* ---------- deadlock detection (simple + freeze) ---------- */
-function boxBlocked(L,s,c,axis,vis){
-  const nb=nbTable(L.n),a=nb[axis?0:1][c],b=nb[axis?2:3][c];
+/* ---------- deadlock detection: 死格 + 冻结 ----------
+   occ[c] >= 0 表示 c 上有箱子（和 state.occ 同一个约定），solver 也复用这套代码。
+   冻结：一个箱子在横、竖两个方向上都动不了——被墙挡住、两侧都是死格，或者被另一个本身也冻结的箱子挡住。
+   path 是当前递归链上的箱子：链子绕回自己（互相卡住）也算冻结。 */
+function axisBlocked(L,occ,c,dA,dB,path){
+  const nb=nbTable(L.n),a=nb[dA][c],b=nb[dB][c];
   if(a<0||b<0||L.walls[a]||L.walls[b])return true;
   if(L.dist[a]>=INF&&L.dist[b]>=INF)return true;
-  for(const q of [a,b]){
-    if(s.occ[q]>=0&&(vis.has(q)||boxFrozen(L,s,q,new Set(vis))))return true;
-  }
-  return false;
+  return (occ[a]>=0&&(path.has(a)||boxFrozen(L,occ,a,path)))||(occ[b]>=0&&(path.has(b)||boxFrozen(L,occ,b,path)));
 }
-function boxFrozen(L,s,c,vis){
-  vis.add(c);
-  return boxBlocked(L,s,c,0,vis)&&boxBlocked(L,s,c,1,vis);
+function boxFrozen(L,occ,c,path){
+  path.add(c);
+  const frozen=axisBlocked(L,occ,c,1,3,path)&&axisBlocked(L,occ,c,0,2,path);
+  path.delete(c);
+  return frozen;
 }
-function isDeadlocked(L,s){
-  for(let i=0;i<s.pos.length;i++){
-    const c=s.pos[i];
+function hasDeadBox(L,occ,boxes){
+  const path=new Set();
+  for(const c of boxes){
     if(L.isGoal[c])continue;
-    if(L.dist[c]>=INF)return true;
-    if(boxFrozen(L,s,c,new Set()))return true;
+    if(L.dist[c]>=INF||boxFrozen(L,occ,c,path))return true;
   }
   return false;
 }
+function isDeadlocked(L,s){return hasDeadBox(L,s.occ,s.pos)}
 
 /* ---------- solver: 以“推一下”为单位的加权 A*，可分片运行 ---------- */
 function Heap(){
@@ -548,50 +607,59 @@ function Heap(){
     }
   };
 }
+/* 状态 = (箱子位置集合, 玩家可达区域里编号最小的格子)；启发函数 = 箱子到目标点的最小代价匹配。
+   展开时先砍死格，再砍冻结死局，最后用匹配结果砍掉“根本凑不出完整匹配”的局面。 */
 function Solver(L,s0,cap){
-  const n=L.n,N=n*n,nb=nbTable(n),walls=L.walls,dist=L.dist,isGoal=L.isGoal,W=2;
+  const n=L.n,N=n*n,nb=nbTable(n),walls=L.walls,dist=L.dist,isGoal=L.isGoal,W=SOLVER_W;
+  if(!L.gd)L.gd=goalDists(L);
+  const assign=Assigner(s0.pos.length),gd=L.gd;
   const heap=Heap(),seen=new Set();
-  const hOf=arr=>{let h=0;for(let i=0;i<arr.length;i++)h+=dist[arr[i]];return h};
-  const start={b:s0.pos.slice().sort((x,y)=>x-y),p:s0.p,g:0,par:null,mv:null};
-  heap.push(start,W*hOf(start.b));
-  const occ=new Uint8Array(N),mark=new Int32Array(N),stack=new Int32Array(N);
+  const occ=new Int8Array(N),mark=new Int32Array(N),stack=new Int32Array(N);
   let stamp=0,nodes=0;
+  const sorted=a=>a.sort((x,y)=>x-y);
+  const start={b:sorted(s0.pos.slice()),p:s0.p,g:0,par:null,mv:null};
+  heap.push(start,W*assign(gd,start.b));
   const self={status:'run',path:null,
+    get nodes(){return nodes},
     run(ms){
       const t0=performance.now();
       while(self.status==='run'){
-        if(!heap.size){self.status='fail';break}
-        if(nodes>=cap){self.status='fail';break}
+        if(!heap.size||nodes>=cap){self.status='fail';break}
         if(performance.now()-t0>ms)break;
-        const node=heap.pop();
-        let all=true;
-        for(const b of node.b)if(!isGoal[b]){all=false;break}
-        if(all){
+        const node=heap.pop(),boxes=node.b;
+        if(boxes.every(b=>isGoal[b])){
           const path=[];
           for(let x=node;x.par;x=x.par)path.push(x.mv);
           self.path=path.reverse();self.status='done';break;
         }
-        occ.fill(0);for(const b of node.b)occ[b]=1;
+        occ.fill(-1);boxes.forEach((b,i)=>occ[b]=i);
+        // 玩家当前能走到的所有格子；编号最小的那格当作这一片区域的代表
         stamp++;
-        let top=0,min=node.p;stack[top++]=node.p;mark[node.p]=stamp;
+        let top=0,rep=node.p;stack[top++]=node.p;mark[node.p]=stamp;
         while(top){
-          const v=stack[--top];if(v<min)min=v;
+          const v=stack[--top];if(v<rep)rep=v;
           for(let d=0;d<4;d++){
             const u=nb[d][v];
-            if(u>=0&&!walls[u]&&!occ[u]&&mark[u]!==stamp){mark[u]=stamp;stack[top++]=u}
+            if(u>=0&&!walls[u]&&occ[u]<0&&mark[u]!==stamp){mark[u]=stamp;stack[top++]=u}
           }
         }
-        const key=node.b.join(',')+'|'+min;
+        const key=boxes.join(',')+'|'+rep;
         if(seen.has(key))continue;
         seen.add(key);nodes++;
-        for(let i=0;i<node.b.length;i++){
-          const b=node.b[i];
+        for(let i=0;i<boxes.length;i++){
+          const b=boxes[i];
           for(let d=0;d<4;d++){
             const pre=nb[(d+2)&3][b],to=nb[d][b];
-            if(pre<0||to<0||mark[pre]!==stamp)continue;
-            if(walls[to]||occ[to]||dist[to]>=INF)continue;
-            const nbx=node.b.slice();nbx[i]=to;nbx.sort((x,y)=>x-y);
-            heap.push({b:nbx,p:b,g:node.g+1,par:node,mv:{from:b,d}},node.g+1+W*hOf(nbx));
+            if(pre<0||to<0||mark[pre]!==stamp)continue;      // 推的人够不着
+            if(walls[to]||occ[to]>=0||dist[to]>=INF)continue; // 推不动 / 推进死格
+            const next=boxes.slice();next[i]=to;sorted(next);
+            occ[b]=-1;occ[to]=i;
+            const dead=hasDeadBox(L,occ,next);
+            occ[to]=-1;occ[b]=i;
+            if(dead)continue;
+            const h=assign(gd,next);
+            if(h>=INF)continue;
+            heap.push({b:next,p:b,g:node.g+1,par:node,mv:{from:b,d}},node.g+1+W*h);
           }
         }
       }
@@ -678,23 +746,23 @@ const ARROW = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>'
 const PLAYER_SVG = '<svg viewBox="0 0 100 100"><circle class="face" cx="50" cy="50" r="46"/><g class="eyes"><ellipse class="eye" cx="35" cy="42" rx="6.5" ry="8.5"/><ellipse class="eye" cx="65" cy="42" rx="6.5" ry="8.5"/></g><path class="smile" d="M29 59Q50 82 71 59"/></svg>';
 
 /* ---------- game flow ---------- */
-let endTimer=0;
+let endTimer=0,hintTok=0;               // hintTok 只增不减：旧对局遗留的求解任务不会被新对局误认
 function later(fn,ms){clearTimeout(endTimer);endTimer=setTimeout(fn,ms)}
 function startGame(mode){
   clearTimeout(endTimer);stopWalk();closeDialog(true);
-  const seed=(Math.random()*4294967296)>>>0;
-  const L=genLevel(mode,seed);
-  G={mode,L,seed,token:0,solving:false};
+  let seed,L=null;
+  do{seed=(Math.random()*4294967296)>>>0;L=genLevel(mode,seed)}while(!L);   // 极端情况下生成失败就换个种子
+  G={mode,L,seed};
   save('ys_mode',mode);
   resetAttempt();
 }
 function resetAttempt(){
-  stopWalk();clearHint();
-  const keep={mode:G.mode,L:G.L,seed:G.seed,token:G.token+1};
-  G=Object.assign(keep,{
+  clearTimeout(endTimer);stopWalk();clearHint();   // 通关弹窗还没弹出时重来，不能再弹出旧的结算
+  G={
+    mode:G.mode,L:G.L,seed:G.seed,
     s:initState(G.L),hist:[],moves:0,pushes:0,elapsed:0,started:false,over:false,
     hints:HINTS,solving:false,lookD:1,dead:false
-  });
+  };
   buildBoard();
   renderAll();
 }
@@ -752,6 +820,7 @@ function renderAll(){lastMovesShown=-1;renderStats();$('#time').textContent=fmt(
 /* ---------- moving ---------- */
 function move(d,fromWalk){
   if(!G||G.over||!G.L)return false;
+  if(scrim.classList.contains('show')){stopWalk();return false}   // 弹窗期间不响应移动（方向键长按、自动走路）
   if(!fromWalk)stopWalk();
   const r=tryMove(G.L,G.s,d);
   G.lookD=d;
@@ -770,11 +839,11 @@ function move(d,fromWalk){
   return true;
 }
 function afterChange(){
+  const was=G.dead;
   G.dead=false;
   if(isSolved(G.L,G.s)){renderStats();onWin();return}
-  const dead=isDeadlocked(G.L,G.s);
-  if(dead&&!G.dead)toast('有箱子被卡死了，撤销几步或者重来吧');
-  G.dead=dead;
+  G.dead=isDeadlocked(G.L,G.s);
+  if(G.dead&&!was)toast('有箱子被卡死了，撤销几步或者重来吧');   // 只在“刚刚卡死”的那一步提醒，不要每走一步都弹
   renderStats();
 }
 function undo(){
@@ -846,7 +915,7 @@ function tapCell(e){
 
 /* ---------- hint ---------- */
 function clearHint(){
-  if(G)G.token++;
+  hintTok++;
   clearTimeout(hintTimer);
   boxEls.forEach(el=>{el.classList.remove('hint');const a=el.querySelector('.harrow');if(a)a.remove()});
 }
@@ -865,12 +934,12 @@ function useHint(){
   if(isDeadlocked(G.L,G.s)){toast('有箱子已经卡死，先撤销几步吧');return}
   clearHint();stopWalk();
   G.solving=true;toast('正在思考…');
-  const sv=Solver(G.L,G.s,250000),tok=G.token,fresh=!G.hist.length;
+  const g=G,sv=Solver(g.L,g.s,HINT_CAP),tok=hintTok,fresh=!g.hist.length;
   const tick=()=>{
-    if(tok!==G.token){G.solving=false;return}
+    if(tok!==hintTok||g!==G){g.solving=false;return}   // 期间走了一步 / 换了局：作废
     const st=sv.run(14);
     if(st==='run'){setTimeout(tick,0);return}
-    G.solving=false;
+    g.solving=false;
     let mv=(st==='done'&&sv.path&&sv.path.length)?sv.path[0]:null;
     if(!mv&&fresh)mv=firstPush(G.L);        // 求解器超时，但开局还保留着生成时的解
     if(mv){G.hints--;showHint(mv);renderStats();toast('箱子上的箭头就是下一步要推的方向')}
@@ -988,20 +1057,23 @@ function bindEvents(){
   });
   ['pointerup','pointercancel','pointerleave'].forEach(t=>pad.addEventListener(t,stopRep));
 
-  const KEYS={ArrowUp:0,ArrowRight:1,ArrowDown:2,ArrowLeft:3,w:0,d:1,s:2,a:3,W:0,D:1,S:2,A:3};
+  // 方向键 / WASD；输入法开着或键盘布局不是 QWERTY 时 e.key 会变样，所以再按物理键位 e.code 兜底
+  const KEY_DIR=new Map([['ArrowUp',0],['ArrowRight',1],['ArrowDown',2],['ArrowLeft',3],['w',0],['d',1],['s',2],['a',3]]);
+  const CODE_DIR=new Map([['KeyW',0],['KeyD',1],['KeyS',2],['KeyA',3]]);
   document.addEventListener('keydown',e=>{
     if(e.metaKey||e.ctrlKey||e.altKey)return;
     if(!e.key)return;
     if(e.key==='Escape'){closeDialog();return}
     if(scrim.classList.contains('show'))return;
-    if(e.key in KEYS){
+    const k=e.key.length===1?e.key.toLowerCase():e.key;
+    const d=KEY_DIR.has(k)?KEY_DIR.get(k):CODE_DIR.get(e.code);
+    if(d!==undefined){
       e.preventDefault();
       if(e.repeat&&performance.now()-lastMoveAt<70)return;
-      move(KEYS[e.key]);return;
+      move(d);return;
     }
     if(e.repeat)return;
-    const k=e.key.toLowerCase();
-    if(k==='z'||e.key==='Backspace')undo();
+    if(k==='z'||k==='Backspace')undo();
     else if(k==='r')guard(resetAttempt);
     else if(k==='h')useHint();
     else if(k==='n')guard(()=>startGame(G.mode));
