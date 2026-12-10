@@ -668,7 +668,6 @@
       }
       return a;
     }
-    const popcount = (x) => { let c = 0; while (x) { x &= x - 1; c++; } return c; };
 
     /* ---------- 难度 ---------- */
     // size: 棋盘边长；cap: 允许使用的最高推理等级；need: 至少要用到的推理等级
@@ -779,9 +778,22 @@
     /* ---------- 逻辑求解器 ---------- */
     // 状态：cand[c]=1 表示该格仍可能有糖。每条规则都是「可证明的排除」，所以只要求解器能一路推到底，
     // 题目就一定有唯一解、且完全不需要猜测。
+    // 行/列下标查表：热点循环里避免反复做除法与取模
+    const geomCache = [];
+    function geom(n) {
+      let g = geomCache[n];
+      if (!g) {
+        const row = new Uint8Array(n * n), col = new Uint8Array(n * n);
+        for (let i = 0; i < n * n; i++) { row[i] = (i / n) | 0; col[i] = i % n; }
+        g = geomCache[n] = { row, col };
+      }
+      return g;
+    }
     function newState(n, reg) {
+      const rcells = Array.from({ length: n }, () => []);   // 每个区域的格子列表（克隆状态时共享）
+      for (let i = 0; i < n * n; i++) rcells[reg[i]].push(i);
       return {
-        n, reg,
+        n, reg, rcells,
         cand: new Uint8Array(n * n).fill(1),
         rowDone: new Uint8Array(n), colDone: new Uint8Array(n), regDone: new Uint8Array(n),
         placed: 0, contra: false, pl: [],
@@ -789,7 +801,7 @@
     }
     function cloneState(s) {
       return {
-        n: s.n, reg: s.reg, cand: s.cand.slice(),
+        n: s.n, reg: s.reg, rcells: s.rcells, cand: s.cand.slice(),
         rowDone: s.rowDone.slice(), colDone: s.colDone.slice(), regDone: s.regDone.slice(),
         placed: s.placed, contra: s.contra, pl: s.pl.slice(),
       };
@@ -798,7 +810,8 @@
       const n = s.n, r = (c / n) | 0, x = c % n, k = s.reg[c];
       s.rowDone[r] = s.colDone[x] = s.regDone[k] = 1; s.placed++; s.pl.push(c);
       for (let i = 0; i < n; i++) { s.cand[r * n + i] = 0; s.cand[i * n + x] = 0; }
-      for (let i = 0; i < n * n; i++) if (s.reg[i] === k) s.cand[i] = 0;
+      const rc = s.rcells[k];
+      for (let j = 0; j < rc.length; j++) s.cand[rc[j]] = 0;
       for (let dr = -1; dr <= 1; dr++) for (let dx = -1; dx <= 1; dx++) {
         const rr = r + dr, xx = x + dx;
         if (rr >= 0 && rr < n && xx >= 0 && xx < n) s.cand[rr * n + xx] = 0;
@@ -807,11 +820,11 @@
 
     // 规则 1：某个区域/行/列只剩一个候选格 → 那里一定有糖
     function ruleSingles(s, log) {
-      const n = s.n, N = n * n;
+      const n = s.n, N = n * n, { row: ROW, col: COL } = geom(n);
       const rc = new Int16Array(n), cc = new Int16Array(n), kc = new Int16Array(n);
       const rl = new Int16Array(n).fill(-1), cl = new Int16Array(n).fill(-1), kl = new Int16Array(n).fill(-1);
       for (let i = 0; i < N; i++) if (s.cand[i]) {
-        const r = (i / n) | 0, x = i % n, k = s.reg[i];
+        const r = ROW[i], x = COL[i], k = s.reg[i];
         rc[r]++; rl[r] = i; cc[x]++; cl[x] = i; kc[k]++; kl[k] = i;
       }
       for (let i = 0; i < n; i++) {
@@ -829,23 +842,28 @@
       return true;
     }
 
-    function maskOfRegion(s, k, kind) {   // kind 0: 行掩码；1: 列掩码
-      let m = 0;
-      for (let i = 0; i < s.n * s.n; i++) if (s.cand[i] && s.reg[i] === k) m |= 1 << (kind ? i % s.n : (i / s.n) | 0);
-      return m;
-    }
-
     // 规则 2：区块锁定
     //  · 某区域的候选格全在同一行/列 → 该行/列上其它区域的格子全部排除
     //  · 某行/列的候选格全属于同一区域 → 该区域在这行/列之外的格子全部排除
+    // 性能：先用一次 O(N) 扫描建立「区域×行 / 区域×列」候选计数，之后每次排除只做 O(1) 的增量维护，
+    //       取掩码也只需 O(n)（原实现每取一次掩码都要扫描整个棋盘）。
     function ruleLocked(s, log) {
-      const n = s.n, N = n * n;
+      const n = s.n, N = n * n, { row: ROW, col: COL } = geom(n);
       let changed = false;
-      const kill = (i, rule) => { if (s.cand[i]) { s.cand[i] = 0; changed = true; if (log) log.push({ level: 2, rule, elim: i }); } };
+      const cr = new Uint8Array(N), cc = new Uint8Array(N);   // cr[k*n+r]：区域 k 在第 r 行的候选数；cc 同理按列
+      for (let i = 0; i < N; i++) if (s.cand[i]) { const k = s.reg[i]; cr[k * n + ROW[i]]++; cc[k * n + COL[i]]++; }
+      const kill = (i, rule) => {
+        if (!s.cand[i]) return;
+        s.cand[i] = 0; changed = true;
+        const k = s.reg[i]; cr[k * n + ROW[i]]--; cc[k * n + COL[i]]--;
+        if (log) log.push({ level: 2, rule, elim: i });
+      };
       for (let k = 0; k < n; k++) {
         if (s.regDone[k]) continue;
         for (let kind = 0; kind < 2; kind++) {
-          const m = maskOfRegion(s, k, kind);
+          const cnt = kind ? cc : cr, base = k * n;
+          let m = 0;
+          for (let t = 0; t < n; t++) if (cnt[base + t]) m |= 1 << t;
           if (m && (m & (m - 1)) === 0) {
             const line = 31 - Math.clz32(m);
             for (let t = 0; t < n; t++) {
@@ -858,14 +876,15 @@
       for (let line = 0; line < n; line++) {
         for (let kind = 0; kind < 2; kind++) {
           if (kind ? s.colDone[line] : s.rowDone[line]) continue;
+          const cnt = kind ? cc : cr;
           let m = 0;
-          for (let t = 0; t < n; t++) { const i = kind ? t * n + line : line * n + t; if (s.cand[i]) m |= 1 << s.reg[i]; }
+          for (let k = 0; k < n; k++) if (cnt[k * n + line]) m |= 1 << k;
           if (m && (m & (m - 1)) === 0) {
             const k = 31 - Math.clz32(m);
-            for (let i = 0; i < N; i++) {
-              if (s.reg[i] !== k) continue;
-              const pos = kind ? i % n : (i / n) | 0;
-              if (pos !== line) kill(i, 'line-region');
+            const cl = s.rcells[k], P = kind ? COL : ROW;
+            for (let j = 0; j < cl.length; j++) {
+              const i = cl[j];
+              if (P[i] !== line) kill(i, 'line-region');
             }
           }
         }
@@ -875,55 +894,73 @@
 
     // 规则 3：多区域联合 — k 个区域的候选格全落在 k 条行(列)内 → 这些行(列)里属于其它区域的格子排除；
     //         反过来，k 条行(列)的候选格全属于 k 个区域 → 这些区域在其它行(列)里的格子排除
+    // 性能：子集并集表与 popcount 表复用同一块缓冲区（不再每次调用分配 2×4096 项数组、也不再逐位数 1），
+    //       并且只有在确实存在可排除的格子时才去扫描整个棋盘；枚举顺序与排除结果和原实现完全一致。
+    let unionBuf = new Int32Array(1 << 12), popBuf = new Uint8Array(1 << 12), popReady = 1;
+    function ensureSubsetBuffers(bits) {
+      const size = 1 << bits;
+      if (unionBuf.length < size) { unionBuf = new Int32Array(size); popBuf = new Uint8Array(size); popReady = 1; }
+      for (; popReady < size; popReady++) popBuf[popReady] = popBuf[popReady >> 1] + (popReady & 1);
+    }
     function ruleSets(s, log) {
-      const n = s.n, N = n * n;
+      const n = s.n, N = n * n, { row: ROW, col: COL } = geom(n);
       let changed = false;
       const kill = (i, rule) => { if (s.cand[i]) { s.cand[i] = 0; changed = true; if (log) log.push({ level: 3, rule, elim: i }); } };
       const regs = [];
       for (let k = 0; k < n; k++) if (!s.regDone[k]) regs.push(k);
       const m = regs.length;
       if (m < 4) return false;
+      ensureSubsetBuffers(n);
+      const union = unionBuf, pop = popBuf;
+      union[0] = 0;
       for (let kind = 0; kind < 2; kind++) {
         const lines = [];
         for (let l = 0; l < n; l++) if (!(kind ? s.colDone[l] : s.rowDone[l])) lines.push(l);
         // 每个区域占用的线掩码 / 每条线涉及的区域掩码（均按 regs/lines 的下标压缩）
-        const rLine = new Int32Array(m), lReg = new Int32Array(lines.length);
+        const L = lines.length;
+        const rLine = new Int32Array(m), lReg = new Int32Array(L);
         const lineIdx = new Int16Array(n).fill(-1), regIdx = new Int16Array(n).fill(-1);
         lines.forEach((l, a) => { lineIdx[l] = a; });
         regs.forEach((k, a) => { regIdx[k] = a; });
+        const P = kind ? COL : ROW;
         for (let i = 0; i < N; i++) if (s.cand[i]) {
-          const a = regIdx[s.reg[i]], b = lineIdx[kind ? i % n : (i / n) | 0];
+          const a = regIdx[s.reg[i]], b = lineIdx[P[i]];
           rLine[a] |= 1 << b; lReg[b] |= 1 << a;
         }
         const full = (1 << m) - 1;
-        const unionR = new Int32Array(1 << m);
         for (let S = 1; S <= full; S++) {
           const low = S & -S;
-          unionR[S] = unionR[S ^ low] | rLine[31 - Math.clz32(low)];
-          const k = popcount(S);
+          const u = union[S] = union[S ^ low] | rLine[31 - Math.clz32(low)];
+          const k = pop[S];
           if (k < 2 || k > m - 1) continue;
-          if (popcount(unionR[S]) === k) {          // k 个区域 ⊂ k 条线
+          if (pop[u] === k) {                        // k 个区域 ⊂ k 条线
+            const rest = full & ~S;
+            let any = false;                         // 这些线上是否真有其它区域的候选格
+            for (let bits = u; bits; bits &= bits - 1) if (lReg[31 - Math.clz32(bits & -bits)] & rest) { any = true; break; }
+            if (!any) continue;
             for (let i = 0; i < N; i++) {
               if (!s.cand[i]) continue;
-              const a = regIdx[s.reg[i]], b = lineIdx[kind ? i % n : (i / n) | 0];
-              if (!((S >> a) & 1) && ((unionR[S] >> b) & 1)) kill(i, 'regions-lines');
+              const a = regIdx[s.reg[i]], b = lineIdx[P[i]];
+              if (!((S >> a) & 1) && ((u >> b) & 1)) kill(i, 'regions-lines');
             }
             if (changed) return true;
           }
         }
-        const L = lines.length;
-        const unionL = new Int32Array(1 << L);
         const fullL = (1 << L) - 1;
         for (let S = 1; S <= fullL; S++) {
           const low = S & -S;
-          unionL[S] = unionL[S ^ low] | lReg[31 - Math.clz32(low)];
-          const k = popcount(S);
+          const u = union[S] = union[S ^ low] | lReg[31 - Math.clz32(low)];
+          const k = pop[S];
           if (k < 2 || k > L - 1) continue;
-          if (popcount(unionL[S]) === k) {          // k 条线 ⊂ k 个区域
+          if (pop[u] === k) {                        // k 条线 ⊂ k 个区域
+            const rest = fullL & ~S;
+            let any = false;
+            for (let bits = u; bits; bits &= bits - 1) if (rLine[31 - Math.clz32(bits & -bits)] & rest) { any = true; break; }
+            if (!any) continue;
             for (let i = 0; i < N; i++) {
               if (!s.cand[i]) continue;
-              const a = regIdx[s.reg[i]], b = lineIdx[kind ? i % n : (i / n) | 0];
-              if (((unionL[S] >> a) & 1) && !((S >> b) & 1)) kill(i, 'lines-regions');
+              const a = regIdx[s.reg[i]], b = lineIdx[P[i]];
+              if (((u >> a) & 1) && !((S >> b) & 1)) kill(i, 'lines-regions');
             }
             if (changed) return true;
           }
@@ -1344,7 +1381,9 @@
     const out = new Array(size).fill(null), free = hues.slice();
     const dist = (a, b) => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
     const order = [], seen = new Set([0]); const q = [0];
-    while (q.length) { const k = q.shift(); order.push(k); [...adj[k]].sort(() => Math.random() - .5).forEach(m => { if (!seen.has(m)) { seen.add(m); q.push(m); } }); }
+    while (q.length) { const k = q.shift(); order.push(k); const nb = [...adj[k]];
+      for (let i = nb.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; const x = nb[i]; nb[i] = nb[j]; nb[j] = x; }   // Fisher–Yates；sort(随机比较器) 有偏且不稳定
+      nb.forEach(m => { if (!seen.has(m)) { seen.add(m); q.push(m); } }); }
     for (let k = 0; k < size; k++) if (!seen.has(k)) order.push(k);
     order.forEach(k => {
       let best = 0, bestScore = -1;
@@ -1598,11 +1637,13 @@
     if (!h) return;
     hintsLeft--; hintsUsed++;
     const c = cells[h.cell];
+    // 连续使用提示时，上一个提示格的定时器会被取消，必须先手动清掉旧的高亮，否则它会一直亮着
+    clearTimeout(hintTimer);
+    gridEl.querySelectorAll('.cell.hint').forEach((el) => el.classList.remove('hint'));
     c.classList.add('hint');
     c.getAnimations({ subtree: true }).forEach(a => {
       if (a.animationName === 'spinslow' || a.animationName === 'hintfade') { a.cancel(); a.play(); }
     });
-    clearTimeout(hintTimer);
     hintTimer = setTimeout(() => c.classList.remove('hint'), 4200);
     c.focus({ preventScroll: true });
     const r = (h.cell / n | 0) + 1, x = h.cell % n + 1;
@@ -1654,7 +1695,7 @@
     cells[i].focus();
   }
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || typeof e.key !== 'string') return;
     if (e.key === 'Escape') { if (dialogOpen) closeDialog(); closePops(); return; }
     if (dialogOpen) return;
     const k = e.key.toLowerCase();
