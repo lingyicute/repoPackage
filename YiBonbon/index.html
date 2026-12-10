@@ -454,7 +454,11 @@
     .layout .board-wrap { width: min(100%, max(220px, calc((var(--dvh) - var(--chrome)) * var(--cols) / var(--rows)))); }
     .board { border-radius: 24px; }
   }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+  @media (prefers-reduced-motion: reduce) {
+    /* 动画时长压到 .01ms 时，infinite 动画会每秒重启上万次（空转 CPU、画面闪烁）→ 必须同时把循环次数限定为 1 */
+    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    .spinner { animation-duration: 1.6s !important; animation-iteration-count: infinite !important; }   /* 加载指示器仍需转动，只是放慢 */
+  }
 
   /* ---------- Loading overlay ---------- */
   #loader {
@@ -592,7 +596,7 @@
 <div class="snack" id="snack" role="status" aria-live="polite"></div>
 
 <div class="scrim" id="scrim" aria-hidden="true">
-  <div class="dialog" id="dialog" role="dialog" aria-modal="true">
+  <div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dTitle">
     <div class="d-icon" id="dIcon"></div>
     <h2 id="dTitle"></h2>
     <div class="d-body" id="dBody"></div>
@@ -785,7 +789,13 @@
       if (!g) {
         const row = new Uint8Array(n * n), col = new Uint8Array(n * n);
         for (let i = 0; i < n * n; i++) { row[i] = (i / n) | 0; col[i] = i % n; }
-        g = geomCache[n] = { row, col };
+        // 规则函数的临时计数缓冲区：每次调用只需清零，不再反复分配（求解器每秒会调用上万次）
+        g = geomCache[n] = {
+          row, col,
+          rc: new Int16Array(n), cc: new Int16Array(n), kc: new Int16Array(n),
+          rl: new Int16Array(n), cl: new Int16Array(n), kl: new Int16Array(n),
+          cr: new Uint8Array(n * n), cx: new Uint8Array(n * n),
+        };
       }
       return g;
     }
@@ -806,6 +816,13 @@
         placed: s.placed, contra: s.contra, pl: s.pl.slice(),
       };
     }
+    // 把 src 的内容拷进已有的 dst（两者同尺寸），避免在反证循环里为每个候选格都新分配一份状态
+    function copyState(d, s) {
+      d.cand.set(s.cand); d.rowDone.set(s.rowDone); d.colDone.set(s.colDone); d.regDone.set(s.regDone);
+      d.placed = s.placed; d.contra = s.contra;
+      const pl = d.pl; pl.length = s.pl.length;
+      for (let i = 0; i < pl.length; i++) pl[i] = s.pl[i];
+    }
     function putCandy(s, c) {
       const n = s.n, r = (c / n) | 0, x = c % n, k = s.reg[c];
       s.rowDone[r] = s.colDone[x] = s.regDone[k] = 1; s.placed++; s.pl.push(c);
@@ -820,9 +837,8 @@
 
     // 规则 1：某个区域/行/列只剩一个候选格 → 那里一定有糖
     function ruleSingles(s, log) {
-      const n = s.n, N = n * n, { row: ROW, col: COL } = geom(n);
-      const rc = new Int16Array(n), cc = new Int16Array(n), kc = new Int16Array(n);
-      const rl = new Int16Array(n).fill(-1), cl = new Int16Array(n).fill(-1), kl = new Int16Array(n).fill(-1);
+      const n = s.n, N = n * n, { row: ROW, col: COL, rc, cc, kc, rl, cl, kl } = geom(n);
+      rc.fill(0); cc.fill(0); kc.fill(0); rl.fill(-1); cl.fill(-1); kl.fill(-1);
       for (let i = 0; i < N; i++) if (s.cand[i]) {
         const r = ROW[i], x = COL[i], k = s.reg[i];
         rc[r]++; rl[r] = i; cc[x]++; cl[x] = i; kc[k]++; kl[k] = i;
@@ -848,9 +864,9 @@
     // 性能：先用一次 O(N) 扫描建立「区域×行 / 区域×列」候选计数，之后每次排除只做 O(1) 的增量维护，
     //       取掩码也只需 O(n)（原实现每取一次掩码都要扫描整个棋盘）。
     function ruleLocked(s, log) {
-      const n = s.n, N = n * n, { row: ROW, col: COL } = geom(n);
+      const n = s.n, N = n * n, { row: ROW, col: COL, cr, cx: cc } = geom(n);
       let changed = false;
-      const cr = new Uint8Array(N), cc = new Uint8Array(N);   // cr[k*n+r]：区域 k 在第 r 行的候选数；cc 同理按列
+      cr.fill(0); cc.fill(0);   // cr[k*n+r]：区域 k 在第 r 行的候选数；cc 同理按列
       for (let i = 0; i < N; i++) if (s.cand[i]) { const k = s.reg[i]; cr[k * n + ROW[i]]++; cc[k * n + COL[i]]++; }
       const kill = (i, rule) => {
         if (!s.cand[i]) return;
@@ -969,7 +985,7 @@
       return changed;
     }
 
-    // 反证：假设某格有糖，若只用规则 1、2 就会推出矛盾（某区域/行/列无处可放），则该格一定没有糖
+    // 反复应用规则，直到解完、出现矛盾或没有规则可用（cap 限定允许使用的最高等级）
     function propagate(s, cap, log, uses) {
       for (;;) {
         if (s.contra) return;
@@ -983,11 +999,13 @@
         return;
       }
     }
+    // 规则 4 反证：假设某格有糖，若只用规则 1、2 就会推出矛盾（某区域/行/列无处可放），则该格一定没有糖
     function ruleLookahead(s, log) {
       const N = s.n * s.n;
+      const t = cloneState(s);
       for (let i = 0; i < N; i++) {
         if (!s.cand[i]) continue;
-        const t = cloneState(s);
+        copyState(t, s);
         putCandy(t, i);
         propagate(t, 2, null, null);
         if (t.contra) {
@@ -1016,7 +1034,9 @@
     // 返回解的个数（最多数到 limit），alt 为第一个与 intended 不同的解的各行列号
     function countWithAlt(n, reg, intended, limit) {
       let count = 0, alt = null;
-      function search(s) {
+      const pool = [];                       // 每一层递归复用同一份状态缓冲，避免每个分支节点都新分配
+      const cnt = new Int16Array(n);         // 选分支区域用的计数缓冲：只在分支前使用，可以跨节点复用
+      function search(s, depth) {
         if (count >= limit) return;
         propagate(s, 2, null, null);
         if (s.contra) return;
@@ -1030,18 +1050,21 @@
           return;
         }
         // 在候选格最少的未完成区域上分支
-        const cnt = new Int16Array(n);
+        cnt.fill(0);
         for (let i = 0; i < n * n; i++) if (s.cand[i]) cnt[s.reg[i]]++;
         let best = -1;
         for (let k = 0; k < n; k++) if (!s.regDone[k] && (best < 0 || cnt[k] < cnt[best])) best = k;
-        for (let i = 0; i < n * n && count < limit; i++) {
-          if (!s.cand[i] || s.reg[i] !== best) continue;
-          const t = cloneState(s);
+        const bc = s.rcells[best];
+        for (let j = 0; j < bc.length && count < limit; j++) {
+          const i = bc[j];
+          if (!s.cand[i]) continue;
+          let t = pool[depth];
+          if (t) copyState(t, s); else t = pool[depth] = cloneState(s);
           putCandy(t, i);
-          search(t);
+          search(t, depth + 1);
         }
       }
-      search(newState(n, reg));
+      search(newState(n, reg), 0);
       return { count, alt };
     }
     function connectedWithout(n, reg, k, skip) {
@@ -1053,10 +1076,10 @@
       seen[start] = 1; let got = 1;
       while (stack.length) {
         const c = stack.pop(), r = (c / n) | 0, x = c % n;
-        const nb = [];
-        if (r > 0) nb.push(c - n); if (r < n - 1) nb.push(c + n);
-        if (x > 0) nb.push(c - 1); if (x < n - 1) nb.push(c + 1);
-        for (const d of nb) if (!seen[d] && d !== skip && reg[d] === k) { seen[d] = 1; got++; stack.push(d); }
+        if (r > 0) { const d = c - n; if (!seen[d] && d !== skip && reg[d] === k) { seen[d] = 1; got++; stack.push(d); } }
+        if (r < n - 1) { const d = c + n; if (!seen[d] && d !== skip && reg[d] === k) { seen[d] = 1; got++; stack.push(d); } }
+        if (x > 0) { const d = c - 1; if (!seen[d] && d !== skip && reg[d] === k) { seen[d] = 1; got++; stack.push(d); } }
+        if (x < n - 1) { const d = c + 1; if (!seen[d] && d !== skip && reg[d] === k) { seen[d] = 1; got++; stack.push(d); } }
       }
       return got === total;
     }
@@ -1254,11 +1277,14 @@
     p.el.addEventListener('click', e => e.stopPropagation());
   });
   document.addEventListener('click', () => closePops());
-  addEventListener('resize', () => closePops());
+  let lastW = innerWidth;
+  addEventListener('resize', () => { if (innerWidth !== lastW) { lastW = innerWidth; closePops(); } });
 
   /* ---------- Dialog ---------- */
   const scrim = $('#scrim');
-  let dialogOpen = false;
+  let dialogOpen = false, returnFocus = null;
+  const backdropEls = [$('header'), $('main')];
+  const setInert = (on) => backdropEls.forEach(el => { el.inert = on; });
   function showDialog({ icon: ic = 'info', title, body, actions }) {
     closePops();
     $('#dIcon').innerHTML = icon(ic);
@@ -1272,12 +1298,15 @@
       b.onclick = () => { closeDialog(); a.onClick?.(); };
       box.appendChild(b);
     });
-    dialogOpen = true; pause();
+    if (!dialogOpen) returnFocus = document.activeElement;
+    dialogOpen = true; pause(); setInert(true);
     scrim.classList.add('open'); scrim.setAttribute('aria-hidden', 'false');
-    setTimeout(() => box.lastChild?.focus({ preventScroll: true }), 50);
+    setTimeout(() => { if (dialogOpen) box.lastChild?.focus({ preventScroll: true }); }, 50);   // 50ms 内已被关掉的话不要再抢焦点
   }
   function closeDialog() {
-    dialogOpen = false;
+    dialogOpen = false; setInert(false);
+    if (returnFocus && returnFocus.isConnected && returnFocus !== document.body) returnFocus.focus({ preventScroll: true });
+    returnFocus = null;
     scrim.classList.remove('open'); scrim.setAttribute('aria-hidden', 'true');
     resume();
   }
@@ -1352,7 +1381,7 @@
   let hintsLeft = HINT_LIMIT, hintsUsed = 0, hintTimer = 0;
   let acc = 0, lastTs = null, tickId = 0, genId = 0, regionHue = [];
   const cache = {};                   // 预先生成好的下一局（按难度）
-  let prefetchTimer = 0;
+  let prefetchTimer = 0, prefetchRun = null;
 
   gridEl.addEventListener('click', (e) => {
     const c = e.target.closest('.cell');
@@ -1443,14 +1472,21 @@
     const gen = Core.makeGenerator(d, Math.random);
     cache['@gen'] = true;
     const run = () => {
-      if (phase === 'loading' || document.hidden) { prefetchTimer = setTimeout(run, 400); return; }
+      if (document.hidden) return;                 // 隐藏的标签页不再轮询；重新可见时由 visibilitychange 唤醒
+      if (phase === 'loading') { prefetchTimer = setTimeout(run, 400); return; }
+      const t0 = performance.now();
       const p = gen.step(8);
-      if (p) { cache[d] = p; cache['@gen'] = false; return; }
-      prefetchTimer = setTimeout(run, 40);
+      if (p) { cache[d] = p; cache['@gen'] = false; prefetchRun = null; return; }
+      // step() 至少会跑完一次完整尝试（专家难度可达数十毫秒）：按实际耗时退避，把后台出题的占空比压在 ~25% 以内，避免玩家操作卡顿
+      prefetchTimer = setTimeout(run, Math.max(40, (performance.now() - t0) * 3));
     };
+    prefetchRun = run;
     prefetchTimer = setTimeout(run, 600);
   }
-  function stopPrefetch() { clearTimeout(prefetchTimer); cache['@gen'] = false; }
+  function stopPrefetch() { clearTimeout(prefetchTimer); prefetchRun = null; cache['@gen'] = false; }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && prefetchRun) { clearTimeout(prefetchTimer); prefetchTimer = setTimeout(prefetchRun, 200); }
+  });
 
   function buildSkeleton(size) {
     n = size;
@@ -1525,7 +1561,6 @@
     phase = 'ready';
     veilEl.classList.remove('busy');
     updateHUD(); updateButtons();
-    tickId = setInterval(tick, 250);
     schedulePrefetch();
     setTimeout(() => { if (phase === 'ready') readyBtn.focus({ preventScroll: true }); }, 60);
   }
@@ -1535,6 +1570,7 @@
     phase = 'playing';
     veilEl.classList.add('hide');
     lastTs = performance.now();
+    clearInterval(tickId); tickId = setInterval(tick, 250);   // 只在真正计时的阶段才需要轮询
     updateButtons();
     cells[0].focus({ preventScroll: true });
   };
@@ -1653,7 +1689,7 @@
 
   /* ---- 胜利 ---- */
   function win() {
-    phase = 'over'; pause(); tick(); hideSnack();
+    phase = 'over'; pause(); tick(); clearInterval(tickId); hideSnack();
     clearTimeout(hintTimer);
     updateButtons();
     const time = Math.round(acc);
@@ -1698,6 +1734,7 @@
     if (e.ctrlKey || e.metaKey || e.altKey || typeof e.key !== 'string') return;
     if (e.key === 'Escape') { if (dialogOpen) closeDialog(); closePops(); return; }
     if (dialogOpen) return;
+    if (e.target.closest && e.target.closest('.popover')) return;
     const k = e.key.toLowerCase();
     const cur = cells.indexOf(document.activeElement);
     const step = { arrowup: [-1, 0], w: [-1, 0], arrowdown: [1, 0], s: [1, 0], arrowleft: [0, -1], a: [0, -1], arrowright: [0, 1], d: [0, 1] }[k];
@@ -1725,7 +1762,10 @@
     withTimeout(whenLoaded(), 6000),
     withTimeout(document.fonts?.ready ?? Promise.resolve(), 6000).catch(() => {}),
     delay(350), // 至少显示片刻，避免一闪而过
-  ]).then(() => loaderEl.classList.add('hide'));
+  ]).then(() => {
+  loaderEl.classList.add('hide');
+  setTimeout(() => loaderEl.remove(), 500);   // 淡出结束后移除节点，否则隐藏的加载遮罩里的 spinner 动画会一直存在
+});
 
   /* ---------- Init ---------- */
   applyTheme(); markSwatches(); buildChips(); newGame();

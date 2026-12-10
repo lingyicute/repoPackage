@@ -47,7 +47,7 @@ for (const level of Object.keys(Core.LEVELS)) {
       // 求解器：只用不超过 cap 级的逻辑规则就能完整解出，且结果与穷举解一致
       const res = Core.analyze(p.n, p.reg, cfg.cap, null, false);
       assert.ok(res.solved, '逻辑可解');
-      assert.ok(res.top >= cfg.need - (cfg.need > 2 ? 0 : 0), '难度达标');
+      assert.ok(res.top >= cfg.need, '难度达标');
       const got = new Array(p.n);
       res.state.pl.forEach(c => { got[(c / p.n) | 0] = c % p.n; });
       assert.deepEqual(got, p.solution, '推理结果与唯一解一致');

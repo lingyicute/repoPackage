@@ -37,7 +37,12 @@ def fetch(url, name):
     target = CACHE / name
     if not target.exists():
         print(f'下载 {url}', file=sys.stderr)
-        urllib.request.urlretrieve(url, target)
+        tmp = target.with_suffix(target.suffix + '.part')
+        try:
+            urllib.request.urlretrieve(url, tmp)
+            tmp.replace(target)          # 原子落盘：下载中断时不会留下损坏的缓存文件
+        finally:
+            tmp.unlink(missing_ok=True)
     return target
 
 
