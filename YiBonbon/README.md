@@ -29,9 +29,15 @@
 
 ## 📖 Overview
 
+> [!tip]
+>
+> This is an original game concept by me.
+
 The board is split into coloured regions. Hidden in it are candies — exactly **one per colour, one per row and one per column**, and **no two candies may touch**, not even diagonally (so every candy has an empty 3×3 neighbourhood). That's the whole game.
 
-Puzzle generators for this kind of game usually either hand you a fixed list of boards or generate random ones that quietly need guessing. **YiBonbon generates a fresh board every round and proves, before you ever see it, that it can be solved by pure logic**: a built-in solver must reach the full solution using only deduction — no trial-and-error branching — which also means the solution is unique. It ships as **one self-contained HTML file**.
+Puzzle generators for this kind of game usually either hand you a fixed list of boards or generate random ones that quietly need guessing. **YiBonbon generates a fresh board every round and proves, before you ever see it, that it can be solved by pure logic**: a built-in solver must reach the full solution using only deduction — no trial-and-error branching — which also means the solution is unique. 
+
+It ships as **one self-contained HTML file**.
 
 <br>
 
@@ -134,8 +140,6 @@ python3 scripts/subset_font.py --check    # just report the character set
 ```
 
 The core tests verify, for every difficulty: regions are connected, there are exactly *n* regions, the stored solution is legal, an **independent brute-force counter finds exactly one solution**, the logic solver reaches that same solution within the allowed rule level, and the hint always points at a real candy.
-
-`games-list-entry.html` contains the card + counter changes for adding the game to the [games.92li.uk](https://games.92li.uk) arcade.
 
 <br>
 

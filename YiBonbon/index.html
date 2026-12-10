@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#fbf8ff">
 <meta name="description" content="寻糖 YiBonbon —— 用逻辑找出每个颜色里藏着的那颗糖。Material You 风格的单文件 H5 小游戏。">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23b0446f'/%3E%3Cpath fill='%23ffd9e6' d='M11 16 4 9.2C2.6 13 2.6 19 4 22.8zM21 16l7-6.8c1.4 3.8 1.4 9.8 0 13.6z'/%3E%3Cellipse cx='16' cy='16' rx='8.6' ry='8' fill='%23fff'/%3E%3Cpath fill='none' stroke='%23b0446f' stroke-width='2' stroke-linecap='round' d='M11.2 12.6Q14.4 9.6 19.2 10.4'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2064%2064%22%3E%3Cg%20fill=%22hsl(315%2075%25%2072%25)%22%20stroke=%22hsl(315%2075%25%2072%25)%22%20stroke-width=%223%22%20stroke-linejoin=%22round%22%3E%3Cpath%20d=%22M6%2022%20L20%2028%20L20%2036%20L6%2042%20Q9%2032%206%2022%20Z%22/%3E%3Cpath%20d=%22M58%2022%20L44%2028%20L44%2036%20L58%2042%20Q55%2032%2058%2022%20Z%22/%3E%3C/g%3E%3Ccircle%20cx=%2232%22%20cy=%2232%22%20r=%2217%22%20fill=%22hsl(265%2075%25%2070%25)%22/%3E%3Cpath%20d=%22M22%2028%20A11%2011%200%200%201%2030%2021%22%20fill=%22none%22%20stroke=%22hsl(265%2090%25%2096%25)%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22/%3E%3Ccircle%20cx=%2238%22%20cy=%2240%22%20r=%222.5%22%20fill=%22hsl(265%2060%25%2082%25)%22/%3E%3C/svg%3E">
 <title>YiBonbon Web · 寻糖</title>
 <style>
   :root {
@@ -39,10 +39,6 @@
     --shadow: 0 6px 24px rgba(40, 30, 70, .14);
     --error: oklch(.55 .2 25);
     --edge: oklch(.3 .03 var(--h));
-    --candy: oklch(.55 .22 355);
-    --candy-wrap: oklch(.74 .16 355);
-    --candy-edge: oklch(.99 .01 355);
-    --candy-hi: oklch(1 0 0);
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
@@ -67,10 +63,6 @@
     --shadow: 0 6px 24px rgba(0, 0, 0, .5);
     --error: oklch(.72 .17 25);
     --edge: oklch(.86 .02 var(--h));
-    --candy: oklch(.8 .15 355);
-    --candy-wrap: oklch(.93 .06 355);
-    --candy-edge: oklch(.2 .04 355);
-    --candy-hi: oklch(1 0 0);
   }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -273,7 +265,7 @@
   .btn.tonal:hover { box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
   .btn.tonal:disabled { opacity: .45; pointer-events: none; }
 
-  .logo svg { width: 32px; height: 32px; --candy: currentColor; --candy-wrap: currentColor; --candy-edge: transparent; --candy-hi: var(--primary); }
+  .logo svg { width: 32px; height: 32px; }
   .d-icon.big { background: var(--primary); color: var(--on-primary); }
 
   /* ---------- Snackbar ---------- */
@@ -520,16 +512,8 @@
     <symbol id="i-info" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
-    <symbol id="i-candy" viewBox="0 0 32 32">
-      <g style="stroke:var(--candy-edge);stroke-width:1.3;stroke-linejoin:round">
-        <path style="fill:var(--candy-wrap)" d="M10.5 16 2.6 8.6C1 13 1 19 2.6 23.4z"/>
-        <path style="fill:var(--candy-wrap)" d="M21.5 16l7.9-7.4C31 13 31 19 29.4 23.4z"/>
-        <ellipse style="fill:var(--candy)" cx="16" cy="16" rx="9.6" ry="9"/>
-      </g>
-      <g fill="none" stroke-linecap="round" style="stroke:var(--candy-hi)">
-        <path d="M10.6 12.2Q14 8.6 19.4 9.6" stroke-width="2" opacity=".85"/>
-        <path d="M13 24.2Q19 23.6 22.4 19" stroke-width="1.4" opacity=".4"/>
-      </g>
+    <symbol id="i-candy" viewBox="0 0 64 64">
+      <g fill="hsl(315 75% 72%)" stroke="hsl(315 75% 72%)" stroke-width="3" stroke-linejoin="round"><path d="M6 22 L20 28 L20 36 L6 42 Q9 32 6 22 Z"/><path d="M58 22 L44 28 L44 36 L58 42 Q55 32 58 22 Z"/></g><circle cx="32" cy="32" r="17" fill="hsl(265 75% 70%)"/><path d="M22 28 A11 11 0 0 1 30 21" fill="none" stroke="hsl(265 90% 96%)" stroke-width="3.5" stroke-linecap="round"/><circle cx="38" cy="40" r="2.5" fill="hsl(265 60% 82%)"/>
     </symbol>
   </defs>
 </svg>
