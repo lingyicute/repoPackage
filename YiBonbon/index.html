@@ -14,6 +14,10 @@
     --font: "Nebulove", "Yomi-UI-Emoji", "Google Sans", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
     --ease: cubic-bezier(.2, 0, 0, 1);
     --ease-spring: cubic-bezier(.3, 1.4, .5, 1);
+    --candy-wrapper: hsl(315 75% 72%);
+    --candy-body: hsl(265 75% 70%);
+    --candy-highlight: hsl(265 90% 96%);
+    --candy-detail: hsl(265 60% 82%);
   }
   @supports (height: 1dvh) { :root { --dvh: 100dvh; } }
   :root[data-theme="light"] {
@@ -63,6 +67,10 @@
     --shadow: 0 6px 24px rgba(0, 0, 0, .5);
     --error: oklch(.72 .17 25);
     --edge: oklch(.86 .02 var(--h));
+    --candy-wrapper: hsl(315 90% 60%);
+    --candy-body: hsl(265 85% 62%);
+    --candy-highlight: hsl(265 100% 92%);
+    --candy-detail: hsl(265 80% 78%);
   }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -75,7 +83,7 @@
     background-image:
       radial-gradient(90% 45% at 95% 12%, color-mix(in oklch, var(--primary-container) 75%, transparent), transparent 70%),
       radial-gradient(70% 40% at 0% 60%, color-mix(in oklch, var(--secondary-container) 55%, transparent), transparent 70%);
-    background-attachment: fixed;
+    background-attachment: scroll;
     transition: background-color .3s, color .3s;
     -webkit-font-smoothing: antialiased;
     overflow-x: hidden;
@@ -197,6 +205,7 @@
   .grid {
     display: grid; grid-template-columns: repeat(var(--cols), 1fr);
     border-radius: 21px; overflow: hidden;
+    contain: layout paint;
     --bw: 3px;
     background: var(--surface-container);
   }
@@ -215,21 +224,21 @@
   }
   .cell.bt::before { border-top-width: var(--bw); }
   .cell.bl::before { border-left-width: var(--bw); }
-  .cell:hover { filter: brightness(.95) saturate(1.1); }
+  @media (hover: hover) { .cell:hover { filter: brightness(.95) saturate(1.1); } }
   .cell:focus-visible { outline: 3px solid var(--primary); outline-offset: -3px; z-index: 4; }
   .cell svg { grid-area: 1 / 1; pointer-events: none; }
   .cell .candy { width: 74%; height: 74%; display: none; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .3)); }
-  .cell .x { width: 36%; height: 36%; display: none; color: var(--on-surface); opacity: .5; }
+  .cell .x { width: 46%; height: 46%; display: none; color: var(--on-surface); opacity: .5; }
   .cell.s1 .x { display: block; animation: tick .2s var(--ease-spring); }
   .cell.s2 .candy { display: block; animation: drop .38s var(--ease-spring); }
   .cell:active .x, .cell:active .candy { transform: scale(.86); }
   .cell.bad {
     background-image: repeating-linear-gradient(45deg, rgba(214, 52, 52, .55) 0 5px, rgba(214, 52, 52, 0) 5px 10px);
   }
-  .cell.hint { z-index: 3; animation: hintpulse 1s ease-in-out 4; box-shadow: inset 0 0 0 4px var(--primary), inset 0 0 0 6px var(--surface); }
+  .cell.hint { z-index: 3; box-shadow: inset 0 0 0 4px var(--primary), inset 0 0 0 6px var(--surface); }
   .cell.hint::after {
     content: ""; position: absolute; inset: 22%; border-radius: 50%;
-    border: 3px dashed var(--primary); animation: spinslow 6s linear infinite; pointer-events: none;
+    border: 3px dashed var(--primary); animation: spinslow 6s linear infinite, hintfade 1s ease-in-out 4; pointer-events: none;
   }
   .grid.deal .cell { animation: deal .45s var(--ease-spring) both; animation-delay: var(--d, 0ms); }
   .grid.skeleton .cell { background: var(--surface-container-highest); box-shadow: inset 0 0 0 .5px rgba(128, 128, 128, .2); }
@@ -240,7 +249,7 @@
   @keyframes drop { 0% { transform: scale(.3) rotate(-25deg); opacity: 0; } 60% { transform: scale(1.18) rotate(8deg); opacity: 1; } 100% { transform: none; } }
   @keyframes tick { from { transform: scale(.3); opacity: 0; } to { transform: none; opacity: .5; } }
   @keyframes cheer { 0% { transform: scale(1); } 35% { transform: scale(1.35) rotate(-14deg); } 70% { transform: scale(.92) rotate(8deg); } 100% { transform: scale(1.08); } }
-  @keyframes hintpulse { 0%, 100% { filter: none; } 50% { filter: brightness(1.18) saturate(1.3); } }
+  @keyframes hintfade { 50% { opacity: .35; } }
   @keyframes spinslow { to { transform: rotate(360deg); } }
 
   .board-veil {
@@ -511,9 +520,9 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></symbol>
-    <symbol id="i-x" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6 18 18M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
     <symbol id="i-candy" viewBox="0 0 64 64">
-      <g fill="hsl(315 75% 72%)" stroke="hsl(315 75% 72%)" stroke-width="3" stroke-linejoin="round"><path d="M6 22 L20 28 L20 36 L6 42 Q9 32 6 22 Z"/><path d="M58 22 L44 28 L44 36 L58 42 Q55 32 58 22 Z"/></g><circle cx="32" cy="32" r="17" fill="hsl(265 75% 70%)"/><path d="M22 28 A11 11 0 0 1 30 21" fill="none" stroke="hsl(265 90% 96%)" stroke-width="3.5" stroke-linecap="round"/><circle cx="38" cy="40" r="2.5" fill="hsl(265 60% 82%)"/>
+      <g fill="var(--candy-wrapper)" stroke="var(--candy-wrapper)" stroke-width="3" stroke-linejoin="round"><path d="M6 22 L20 28 L20 36 L6 42 Q9 32 6 22 Z"/><path d="M58 22 L44 28 L44 36 L58 42 Q55 32 58 22 Z"/></g><circle cx="32" cy="32" r="17" fill="var(--candy-body)"/><path d="M22 28 A11 11 0 0 1 30 21" fill="none" stroke="var(--candy-highlight)" stroke-width="3.5" stroke-linecap="round"/><circle cx="38" cy="40" r="2.5" fill="var(--candy-detail)"/>
     </symbol>
   </defs>
 </svg>
@@ -1295,13 +1304,32 @@
   /* ---------- Game state ---------- */
   const boardEl = $('#board'), gridEl = $('#grid'), wrapEl = $('#boardWrap');
   const veilEl = $('#boardVeil'), readyBtn = $('#readyBtn');
+  const subtitleEl = $('#subtitle'), foundEl = $('#found'), timeEl = $('#time');
+  const hintBtn = $('#hintBtn'), hintBadge = $('#hintBadge'), undoBtn = $('#undoBtn'), resetBtn = $('#resetBtn');
+  const cellTemplate = document.createElement('template');
+  cellTemplate.innerHTML = '<svg class="x"><use href="#i-x"/></svg><svg class="candy"><use href="#i-candy"/></svg>';
   let diff = store.diff;
   let puzzle = null, n = DIFFS[diff].n, cells = [], st = [], hist = [], solSet = new Set();
+  let badCells = new Set(), focusIndex = 0;
   let phase = 'loading';              // loading → ready → playing → over
   let hintsLeft = HINT_LIMIT, hintsUsed = 0, hintTimer = 0;
   let acc = 0, lastTs = null, tickId = 0, genId = 0, regionHue = [];
   const cache = {};                   // 预先生成好的下一局（按难度）
   let prefetchTimer = 0;
+
+  gridEl.addEventListener('click', (e) => {
+    const c = e.target.closest('.cell');
+    if (!c) return;
+    const i = Number(c.dataset.i);
+    if (Number.isInteger(i)) cycle(i);
+  });
+  gridEl.addEventListener('contextmenu', (e) => {
+    const c = e.target.closest('.cell');
+    if (!c) return;
+    e.preventDefault();
+    const i = Number(c.dataset.i);
+    if (Number.isInteger(i) && phase === 'playing') setCell(i, st[i] === 1 ? 0 : 1);
+  });
 
   /* ---- 区域配色：相邻区域尽量拉开色相 ---- */
   function assignHues(reg, size) {
@@ -1339,9 +1367,11 @@
   }
 
   /* ---- 计时 ---- */
+  function setText(el, value) { if (el.textContent !== value) el.textContent = value; }
   function tick() {
-    if (lastTs !== null) { const t = performance.now(); acc += t - lastTs; lastTs = t; }
-    $('#time').textContent = fmt(acc);
+    if (lastTs === null) return;
+    const t = performance.now(); acc += t - lastTs; lastTs = t;
+    setText(timeEl, fmt(acc));
   }
   function pause() { if (lastTs !== null) { tick(); lastTs = null; } }
   function resume() {
@@ -1391,13 +1421,14 @@
     boardEl.classList.remove('won');
     gridEl.style.setProperty('--cols', n);
     gridEl.className = 'grid skeleton';
-    gridEl.innerHTML = '';
+    const fragment = document.createDocumentFragment();
     cells = [];
     for (let i = 0; i < n * n; i++) {
       const c = document.createElement('button');
       c.className = 'cell'; c.tabIndex = -1; c.disabled = true;
-      gridEl.appendChild(c); cells.push(c);
+      fragment.appendChild(c); cells.push(c);
     }
+    gridEl.replaceChildren(fragment);
   }
 
   function newGame() {
@@ -1430,23 +1461,27 @@
     regionHue = assignHues(p.reg, n);
     paintRegions();
     gridEl.className = 'grid deal';
-    gridEl.innerHTML = '';
-    cells = p.reg.map((k, i) => {
+    const fragment = document.createDocumentFragment();
+    const previousCells = cells;
+    const nextCells = p.reg.map((k, i) => {
       const r = (i / n) | 0, x = i % n;
-      const c = document.createElement('button');
+      const c = previousCells[i] || document.createElement('button');
+      c.disabled = false;
       c.className = 'cell' + (r > 0 && p.reg[i - n] !== k ? ' bt' : '') + (x > 0 && p.reg[i - 1] !== k ? ' bl' : '');
       c.style.setProperty('--rc', `var(--r${k})`);
       c.style.setProperty('--d', ((r + x) * 16) + 'ms');
       c.tabIndex = i === 0 ? 0 : -1;
       c.dataset.i = i;
       c.setAttribute('role', 'gridcell');
-      c.innerHTML = `<svg class="x"><use href="#i-x"/></svg><svg class="candy"><use href="#i-candy"/></svg>`;
-      c.onclick = () => cycle(i);
-      c.addEventListener('contextmenu', (e) => { e.preventDefault(); if (phase === 'playing') setCell(i, st[i] === 1 ? 0 : 1); });
-      gridEl.appendChild(c);
-      label(i);
+      if (!c.firstChild) c.appendChild(cellTemplate.content.cloneNode(true));
+      fragment.appendChild(c);
       return c;
     });
+    cells = nextCells;
+    badCells = new Set();
+    focusIndex = 0;
+    cells.forEach((_, i) => label(i));
+    gridEl.replaceChildren(fragment);
     setTimeout(() => { if (puzzle === p) gridEl.classList.remove('deal'); }, (2 * n) * 16 + 600);
     phase = 'ready';
     veilEl.classList.remove('busy');
@@ -1490,7 +1525,9 @@
   }
   function refresh() {
     const { bad, count } = conflicts();
-    cells.forEach((c, i) => c.classList.toggle('bad', bad.has(i)));
+    badCells.forEach(i => { if (!bad.has(i)) cells[i].classList.remove('bad'); });
+    bad.forEach(i => { if (!badCells.has(i)) cells[i].classList.add('bad'); });
+    badCells = bad;
     updateHUD(count);
     updateButtons();
     if (count === n && bad.size === 0) win();
@@ -1526,19 +1563,18 @@
   function updateHUD(count) {
     const d = DIFFS[diff];
     if (count === undefined) count = st.filter(v => v === 2).length;
-    $('#subtitle').textContent = `${d.name} · ${d.n}×${d.n}`;
-    $('#found').textContent = `${count}/${d.n}`;
-    $('#time').textContent = fmt(acc);
+    setText(subtitleEl, `${d.name} · ${d.n}×${d.n}`);
+    setText(foundEl, `${count}/${d.n}`);
+    setText(timeEl, fmt(acc));
   }
   function updateButtons() {
     const playing = phase === 'playing';
-    const hb = $('#hintBtn');
-    hb.disabled = !(playing && hintsLeft > 0);
+    hintBtn.disabled = !(playing && hintsLeft > 0);
     const label = hintsLeft > 0 ? `提示（剩余 ${hintsLeft} 次）` : '提示次数已用完';
-    hb.title = label; hb.setAttribute('aria-label', label);
-    $('#hintBadge').textContent = hintsLeft;
-    $('#undoBtn').disabled = !(playing && hist.length);
-    $('#resetBtn').disabled = !(playing && st.some(v => v));
+    hintBtn.title = label; hintBtn.setAttribute('aria-label', label);
+    setText(hintBadge, String(hintsLeft));
+    undoBtn.disabled = !(playing && hist.length);
+    resetBtn.disabled = !(playing && st.some(v => v));
   }
 
   /* ---- 提示 ---- */
@@ -1562,7 +1598,10 @@
     if (!h) return;
     hintsLeft--; hintsUsed++;
     const c = cells[h.cell];
-    c.classList.remove('hint'); void c.offsetWidth; c.classList.add('hint');
+    c.classList.add('hint');
+    c.getAnimations({ subtree: true }).forEach(a => {
+      if (a.animationName === 'spinslow' || a.animationName === 'hintfade') { a.cancel(); a.play(); }
+    });
     clearTimeout(hintTimer);
     hintTimer = setTimeout(() => c.classList.remove('hint'), 4200);
     c.focus({ preventScroll: true });
@@ -1603,13 +1642,15 @@
   }
 
   $('#restartBtn').onclick = newGame;
-  $('#hintBtn').onclick = useHint;
-  $('#undoBtn').onclick = undo;
-  $('#resetBtn').onclick = resetBoard;
+  hintBtn.onclick = useHint;
+  undoBtn.onclick = undo;
+  resetBtn.onclick = resetBoard;
 
   /* ---------- Keyboard ---------- */
   function focusCell(i) {
-    cells.forEach((c, k) => { c.tabIndex = k === i ? 0 : -1; });
+    if (focusIndex !== i && cells[focusIndex]) cells[focusIndex].tabIndex = -1;
+    cells[i].tabIndex = 0;
+    focusIndex = i;
     cells[i].focus();
   }
   document.addEventListener('keydown', (e) => {
