@@ -1,0 +1,180 @@
+'use strict';
+// 纯逻辑回归测试：从 index.html 里截取 CORE-START … CORE-END 之间的代码单独执行。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const match = html.match(/\/\* ===== CORE-START[\s\S]*?\/\* ===== CORE-END ===== \*\//);
+assert.ok(match, 'index.html 中找不到 CORE 区块');
+const core = vm.runInNewContext(
+  `${match[0]}\n({ DIRS, CONFIGS, FOOD_POINTS, BONUS_POINTS, BONUS_EVERY, canTurn, tickMs, createGame, stepGame, pickFreeCell })`,
+  {}
+);
+const { DIRS, CONFIGS, canTurn, tickMs, createGame, stepGame, pickFreeCell } = core;
+const plain = value => JSON.parse(JSON.stringify(value)); // vm 里创建的对象原型不同，比较前先“洗”一遍
+const seeded = () => { let s = 12345; return () => (s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296; };
+const mini = (extra = {}) => ({ label: 't', size: 5, base: 100, min: 50, accel: 1, mult: 1, ...extra });
+const running = game => { game.status = 'running'; return game; };
+
+test('提供四档难度，且难度单调递增', () => {
+  const keys = Object.keys(CONFIGS);
+  assert.deepEqual(plain(keys), ['easy', 'medium', 'hard', 'expert']);
+  for (let i = 1; i < keys.length; i++) {
+    const a = CONFIGS[keys[i - 1]], b = CONFIGS[keys[i]];
+    assert.ok(b.size > a.size && b.base < a.base && b.min < a.min && b.mult > a.mult);
+  }
+});
+
+test('初始蛇长 3，朝右，食物不压在蛇身上', () => {
+  for (const config of Object.values(CONFIGS)) {
+    const game = createGame(config, seeded());
+    assert.equal(game.snake.length, 3);
+    assert.equal(game.dir, DIRS.right);
+    assert.ok(!game.snake.some(p => p.x === game.food.x && p.y === game.food.y));
+  }
+});
+
+test('撞墙会死（四个方向）', () => {
+  for (const [name, dir] of Object.entries(DIRS)) {
+    const game = running(createGame(mini(), seeded()));
+    game.snake = { up: [{ x: 2, y: 0 }, { x: 2, y: 1 }], down: [{ x: 2, y: 4 }, { x: 2, y: 3 }], left: [{ x: 0, y: 2 }, { x: 1, y: 2 }], right: [{ x: 4, y: 2 }, { x: 3, y: 2 }] }[name];
+    game.dir = dir;
+    game.food = { x: 2, y: 2 };
+    const event = stepGame(game, null, seeded());
+    assert.equal(event.type, 'die', name);
+    assert.equal(event.cause, 'wall');
+    assert.equal(game.status, 'dead');
+  }
+});
+
+test('不能掉头，也不能原地“转向”', () => {
+  assert.equal(canTurn(DIRS.right, DIRS.left), false);
+  assert.equal(canTurn(DIRS.right, DIRS.right), false);
+  assert.equal(canTurn(DIRS.right, DIRS.up), true);
+  const game = running(createGame(mini(), seeded()));
+  stepGame(game, DIRS.left, seeded());
+  assert.equal(game.dir, DIRS.right);
+});
+
+test('吃到食物：变长、加分（乘以倍率）、刷新食物', () => {
+  const game = running(createGame(mini({ mult: 3 }), seeded()));
+  const head = game.snake[0];
+  game.food = { x: head.x + 1, y: head.y };
+  const event = stepGame(game, null, seeded());
+  assert.equal(event.type, 'eat');
+  assert.equal(event.points, 30);
+  assert.equal(game.score, 30);
+  assert.equal(game.snake.length, 4);
+  assert.equal(game.eaten, 1);
+  assert.notDeepEqual(plain(game.food), { x: head.x + 1, y: head.y });
+});
+
+test('没吃东西时长度不变，身体整体前移', () => {
+  const game = running(createGame(mini({ size: 9 }), seeded()));
+  game.food = { x: 0, y: 0 };
+  const before = game.snake.map(p => ({ ...p }));
+  stepGame(game, null, seeded());
+  assert.equal(game.snake.length, before.length);
+  assert.deepEqual(plain(game.snake[1]), before[0]);
+  assert.deepEqual(plain(game.snake[0]), { x: before[0].x + 1, y: before[0].y });
+});
+
+test('咬到自己会死；追着自己的尾巴走则安全', () => {
+  const game = running(createGame(mini(), seeded()));
+  game.snake = [{ x: 2, y: 2 }, { x: 2, y: 3 }, { x: 1, y: 3 }, { x: 1, y: 2 }, { x: 1, y: 1 }];
+  game.dir = DIRS.up; game.food = { x: 4, y: 4 };
+  const bite = stepGame(game, DIRS.left, seeded()); // 撞到 (1,2)
+  assert.equal(bite.type, 'die');
+  assert.equal(bite.cause, 'self');
+
+  const chase = running(createGame(mini(), seeded()));
+  chase.snake = [{ x: 1, y: 1 }, { x: 2, y: 1 }, { x: 2, y: 2 }, { x: 1, y: 2 }];
+  chase.dir = DIRS.left; chase.food = { x: 4, y: 4 };
+  const ok = stepGame(chase, DIRS.down, seeded()); // 走进正好让出的尾巴格 (1,2)
+  assert.equal(ok.type, 'move');
+  assert.equal(chase.status, 'running');
+});
+
+test('速度随食物增多而加快，且不低于下限', () => {
+  const config = CONFIGS.easy;
+  assert.equal(tickMs(config, 0), config.base);
+  assert.ok(tickMs(config, 10) < tickMs(config, 0));
+  assert.equal(tickMs(config, 10000), config.min);
+});
+
+test('每吃 5 个食物出现一颗会消失的奖励星，吃到得 50 × 倍率', () => {
+  const game = running(createGame(mini({ size: 20, mult: 2 }), seeded()));
+  for (let i = 0; i < 5; i++) {
+    const head = game.snake[0];
+    game.food = { x: head.x + 1, y: head.y };
+    stepGame(game, null, seeded());
+  }
+  assert.ok(game.bonus, '应出现奖励星');
+  const head = game.snake[0];
+  game.bonus = { x: head.x + 1, y: head.y, ttl: 5, maxTtl: 5 };
+  const event = stepGame(game, null, seeded());
+  assert.equal(event.type, 'bonus');
+  assert.equal(event.points, 100);
+  assert.equal(game.bonus, null);
+
+  // 超时消失
+  const g2 = running(createGame(mini({ size: 20 }), seeded()));
+  g2.food = { x: 0, y: 0 };
+  g2.bonus = { x: 19, y: 19, ttl: 2, maxTtl: 2 };
+  stepGame(g2, null, seeded()); assert.ok(g2.bonus);
+  stepGame(g2, null, seeded()); assert.equal(g2.bonus, null);
+});
+
+test('食物和奖励星永远不会刷在蛇身上', () => {
+  const rng = seeded();
+  const game = running(createGame(mini({ size: 6 }), rng));
+  for (let i = 0; i < 200; i++) {
+    const cell = pickFreeCell(game, rng);
+    assert.ok(cell);
+    assert.ok(!game.snake.some(p => p.x === cell.x && p.y === cell.y));
+  }
+});
+
+test('蛇占满棋盘即通关', () => {
+  const game = running(createGame(mini({ size: 2 }), seeded()));
+  game.snake = [{ x: 0, y: 1 }, { x: 0, y: 0 }, { x: 1, y: 0 }];
+  game.dir = DIRS.down; game.food = { x: 1, y: 1 };
+  // 向右吃到 (1,1)，蛇长变为 4 = 2×2
+  const event = stepGame(game, DIRS.right, seeded());
+  assert.equal(event.type, 'win');
+  assert.equal(game.status, 'won');
+  assert.equal(game.food, null);
+});
+
+test('随机对局：蛇永远不越界、不自重叠、长度与得分一致', () => {
+  const rng = seeded();
+  const dirs = Object.values(DIRS);
+  for (let round = 0; round < 40; round++) {
+    const game = running(createGame(mini({ size: 8, mult: 2 }), rng));
+    for (let i = 0; i < 400 && game.status === 'running'; i++) {
+      stepGame(game, rng() < .3 ? dirs[Math.floor(rng() * 4)] : null, rng);
+      const seen = new Set();
+      for (const p of game.snake) {
+        assert.ok(p.x >= 0 && p.y >= 0 && p.x < 8 && p.y < 8);
+        const k = p.y * 8 + p.x;
+        assert.ok(!seen.has(k)); seen.add(k);
+      }
+      assert.equal(game.snake.length, 3 + game.eaten + game.bonusEaten);
+    }
+  }
+});
+
+test('页面保持单文件、零网络依赖', () => {
+  assert.ok(!/(src|href)=["']https?:\/\/(?!github\.com\/lingyicute)/.test(html), '不应引用远程资源');
+  assert.ok(!/<script[^>]+src=/.test(html));
+  assert.ok(!/\bfetch\(|XMLHttpRequest|sendBeacon/.test(html));
+});
+
+test('预绘制脚本与色板按钮的配色列表保持同步', () => {
+  const early = html.match(/const accents = \[([^\]]*)\]/)[1].match(/'(\w+)'/g).map(s => s.slice(1, -1));
+  const swatches = [...html.matchAll(/class="swatch"[^>]*data-accent="(\w+)"/g)].map(m => m[1]);
+  assert.deepEqual(early, swatches);
+});
