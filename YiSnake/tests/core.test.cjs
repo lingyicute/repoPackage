@@ -167,6 +167,43 @@ test('随机对局：蛇永远不越界、不自重叠、长度与得分一致',
   }
 });
 
+test('奖励星占住最后一个空格时，它消失后食物会补出来（不会永远没有食物）', () => {
+  // 3×3 棋盘：蛇长 7，食物在 (2,0)，奖励星在 (1,1)。吃掉食物后唯一的空格被奖励星占着，食物暂时为 null。
+  const game = running(createGame(mini({ size: 3 }), seeded()));
+  game.snake = [{ x: 1, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 1 }, { x: 0, y: 2 }, { x: 1, y: 2 }, { x: 2, y: 2 }, { x: 2, y: 1 }];
+  game.dir = DIRS.right;
+  game.food = { x: 2, y: 0 };
+  game.bonus = { x: 1, y: 1, ttl: 3, maxTtl: 8 };
+  assert.equal(stepGame(game, null, seeded()).type, 'eat');
+  assert.equal(game.food, null);
+  assert.ok(game.bonus);
+  // 追着自己的尾巴向下走一步，奖励星超时消失，此时必须立刻补出食物。
+  assert.equal(stepGame(game, DIRS.down, seeded()).type, 'move');
+  assert.ok(game.bonus);
+  assert.equal(stepGame(game, DIRS.down, seeded()).type, 'move');
+  assert.equal(game.bonus, null);
+  assert.ok(game.food, '奖励星消失后场上必须有食物');
+  assert.ok(!game.snake.some(p => p.x === game.food.x && p.y === game.food.y));
+});
+
+test('随机对局：奖励星消失后，只要棋盘没满场上就一定有食物', () => {
+  const rng = seeded();
+  const dirs = Object.values(DIRS);
+  for (let round = 0; round < 300; round++) {
+    const game = running(createGame(mini({ size: 4 + (round % 3) }), rng));
+    for (let i = 0; i < 1500 && game.status === 'running'; i++) {
+      stepGame(game, dirs[Math.floor(rng() * 4)], rng);
+      if (game.status === 'running' && !game.bonus) assert.ok(game.food, `round ${round} step ${i}`);
+    }
+  }
+});
+
+test('画面逻辑：重开会把“用时”立刻归零；非运行状态不再逐帧重绘', () => {
+  assert.ok(/lastTimeSecond = -1; updateTime\(\);/.test(html), 'startNewGame 需要同步重置用时');
+  assert.ok(/IDLE_DRAW_MS/.test(html), '待机/暂停时应降低重绘频率');
+  assert.ok(!/ctx\.drawImage\(gridCanvas/.test(html), '棋盘底纹不应每帧 drawImage');
+});
+
 test('页面保持单文件、零网络依赖', () => {
   assert.ok(!/(src|href)=["']https?:\/\/(?!github\.com\/lingyicute)/.test(html), '不应引用远程资源');
   assert.ok(!/<script[^>]+src=/.test(html));

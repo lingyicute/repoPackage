@@ -123,7 +123,9 @@
       border-bottom: 1px solid var(--outline-soft);
       border-bottom: 1px solid color-mix(in srgb, var(--outline-soft) 45%, transparent);
       background: var(--header-bg);
-      backdrop-filter: blur(18px) saturate(1.25);
+      /* 吸顶栏每次滚动都要重新模糊其下方内容，半径越大越卡；.84 的不透明度下 10px 已足够。 */
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
     }
 
     .header-inner {
@@ -402,7 +404,11 @@
     }
     .board-shell.shake { animation: boardShake .38s ease; }
     @keyframes boardShake { 20% { transform: translate(-7px, 2px); } 45% { transform: translate(6px, -2px); } 70% { transform: translate(-3px, 1px); } }
-    .board-canvas { display: block; width: 100%; height: auto; aspect-ratio: 1; border-radius: clamp(14px, 3vw, 24px); }
+    .board-canvas {
+      display: block; width: 100%; height: auto; aspect-ratio: 1; border-radius: clamp(14px, 3vw, 24px);
+      /* 棋盘底纹只在尺寸/配色变化时生成一次，作为 CSS 背景交给合成器；每帧只重画蛇、食物和奖励星。 */
+      background-repeat: no-repeat; background-size: 100% 100%;
+    }
 
     .board-overlay {
       position: absolute;
@@ -417,9 +423,9 @@
       text-align: center;
       color: var(--on-surface);
       background: var(--board-bg);
-      background: color-mix(in srgb, var(--board-bg) 66%, transparent);
-      -webkit-backdrop-filter: blur(5px);
-      backdrop-filter: blur(5px);
+      /* 不再对下方持续重绘的 canvas 做实时背景模糊（每帧重新模糊，是暂停/待机时最大的开销），
+         改为提高底色不透明度来保证文字对比度。 */
+      background: color-mix(in srgb, var(--board-bg) 82%, transparent);
       animation: fadeIn .22s ease;
     }
     .board-overlay[hidden] { display: none; }
@@ -554,7 +560,8 @@
       display: grid;
       place-items: center;
       background: var(--scrim);
-      backdrop-filter: blur(8px);
+      /* 去掉全屏 backdrop-filter：弹窗背后的页面（含棋盘）每次变化都要整屏重新模糊，低端机上是明显的卡顿来源；
+         scrim 本身已经足够压暗背景。 */
       animation: fadeIn .2s ease;
     }
     .modal-layer[hidden] { display: none; }
@@ -960,6 +967,10 @@
           game.bonus = null;
         }
 
+        // 食物刷新时若唯一的空格被奖励星占着，food 会是 null；奖励星被吃掉或超时消失后要补一个，
+        // 否则场上没有任何可吃的东西，对局会永远卡在“只能绕圈”的状态。
+        if (!game.food) game.food = pickFreeCell(game, rng);
+
         // 蛇占满整张棋盘就是通关。
         if (game.snake.length >= game.size * game.size) {
           game.status = 'won'; game.cause = 'won';
@@ -1011,13 +1022,18 @@
       let showOver = false;
       let runToken = 0;
       let lastFrame = 0;
-      let lastTimeText = '';
+      let lastTimeSecond = -1;
       let toastTimer = 0;
       let toastHideTimer = 0;
       let lastFocusedBeforeModal = null;
       let previousBodyOverflow = '';
       let previousBodyPaddingRight = '';
-      let gridCanvas = null;
+      let gridCanvas = null;   // 离屏底纹画布（复用）
+      let gridWanted = '';     // 最近一次请求的底纹规格：难度|格色|像素宽
+      let gridLook = '';       // 当前已经应用到 CSS 背景上的“外观”：难度|格色
+      let gridTimer = 0;
+      let dirty = true;        // 非运行状态下，有状态变化时才强制重画
+      let lastDraw = 0;
       let palette = null;
       let audioContext = null;
       let audioMaster = null;
@@ -1065,7 +1081,7 @@
         });
         els.soundSwitch.classList.toggle('on', sound);
         els.soundMenu.setAttribute('aria-pressed', String(sound));
-        palette = null; gridCanvas = null; // 颜色变了，下一帧重新取色并重绘底纹
+        palette = null; dirty = true; // 颜色变了，下一帧重新取色；底纹按“格色”变化自动重建
       }
 
       // 通过隐藏探针元素读取 CSS 变量解析后的真实颜色，画布里的蛇始终与当前 Material 配色一致。
@@ -1254,9 +1270,9 @@
         game = createGame(CONFIGS[key]);
         prevSnake = game.snake.slice();
         queue = []; acc = 0; elapsed = 0; paused = false;
-        startBest = bestScores[key]; recordNotified = false; lastTimeText = '';
+        startBest = bestScores[key]; recordNotified = false;
+        lastTimeSecond = -1; updateTime(); dirty = true; // 重开后“用时”要立刻归零，而不是停留在上一局的数值
         els.shell.classList.remove('shake');
-        gridCanvas = null;
         syncDifficultyUI(); updateStats(); syncOverlay(); savePrefs();
       }
 
@@ -1399,6 +1415,7 @@
           els.overlayHint.innerHTML = '按 <span class="kbd">空格</span> 或任意方向键继续。';
           els.overlayButton.textContent = '继续';
         }
+        dirty = true;
         els.pause.disabled = game.status !== 'running';
         els.pause.classList.toggle('is-paused', isPaused);
         els.pause.setAttribute('aria-label', isPaused ? '继续' : '暂停');
@@ -1417,8 +1434,8 @@
       }
 
       function updateTime() {
-        const text = formatTime(elapsed);
-        if (text !== lastTimeText) { lastTimeText = text; els.time.textContent = text; }
+        const second = Math.floor(elapsed / 1000);
+        if (second !== lastTimeSecond) { lastTimeSecond = second; els.time.textContent = formatTime(elapsed); }
       }
 
       /* ===== 画布渲染 ===== */
@@ -1435,16 +1452,16 @@
 
       function resizeCanvas() {
         const rect = els.canvas.getBoundingClientRect();
-        const dpr = Math.min(3, window.devicePixelRatio || 1);
+        // 3x 屏上 700px 的棋盘要 4.4M 像素，每帧清空/重画很吃力；2x 已足够锐利。
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
         const px = Math.max(120, Math.round(rect.width * dpr));
-        if (els.canvas.width !== px) { els.canvas.width = px; els.canvas.height = px; gridCanvas = null; }
+        if (els.canvas.width !== px) { els.canvas.width = px; els.canvas.height = px; dirty = true; }
       }
 
-      function buildGrid() {
+      function buildGrid(look) {
         const width = els.canvas.width, n = game.size, cell = width / n;
-        gridCanvas = document.createElement('canvas');
-        gridCanvas.width = width; gridCanvas.height = width;
-        gridCanvas.dataset.size = String(n);
+        if (!gridCanvas) gridCanvas = document.createElement('canvas');
+        gridCanvas.width = width; gridCanvas.height = width; // 同时清空旧内容
         const g = gridCanvas.getContext('2d');
         g.fillStyle = palette.cell;
         const gap = Math.max(1, cell * .07);
@@ -1455,6 +1472,21 @@
             g.fill();
           }
         }
+        gridLook = look;
+        try { els.canvas.style.backgroundImage = `url(${gridCanvas.toDataURL('image/png')})`; }
+        catch (_) { els.canvas.style.backgroundImage = 'none'; }
+      }
+
+      // 保证底纹与当前难度/配色/尺寸一致。难度或配色变了立刻重建；只是尺寸变化（拖动窗口）时防抖，
+      // 期间旧底纹由 CSS 拉伸顶着，避免拖动过程中每帧都重建 n×n 个圆角格子。
+      function syncGrid() {
+        const look = `${game.size}|${palette.cell}`;
+        const key = `${look}|${els.canvas.width}`;
+        if (key === gridWanted) return;
+        gridWanted = key;
+        clearTimeout(gridTimer);
+        if (look !== gridLook) buildGrid(look);
+        else gridTimer = setTimeout(() => buildGrid(look), 120);
       }
 
       let lastFood = null;
@@ -1509,29 +1541,34 @@
         ctx.restore();
       }
 
+      let ptsX = new Float64Array(64), ptsY = new Float64Array(64);
       function drawSnake(cell, t, now) {
         const snake = game.snake, n = snake.length;
         const dead = game.status === 'dead';
-        const pts = snake.map((p, i) => {
-          const q = prevSnake[Math.min(i, prevSnake.length - 1)] || p;
-          return { x: (q.x + (p.x - q.x) * t + .5) * cell, y: (q.y + (p.y - q.y) * t + .5) * cell };
-        });
+        // 复用坐标缓冲，避免每帧为每一节蛇身分配一个对象（长蛇 + 高刷屏会频繁触发 GC 抖动）。
+        if (ptsX.length < n) { const len = Math.max(n, ptsX.length * 2); ptsX = new Float64Array(len); ptsY = new Float64Array(len); }
+        const last = prevSnake.length - 1;
+        for (let i = 0; i < n; i++) {
+          const p = snake[i], q = (last >= 0 ? prevSnake[Math.min(i, last)] : null) || p;
+          ptsX[i] = (q.x + (p.x - q.x) * t + .5) * cell;
+          ptsY[i] = (q.y + (p.y - q.y) * t + .5) * cell;
+        }
         const color = dead ? palette.danger : palette.body;
         ctx.lineCap = 'round'; ctx.lineJoin = 'round';
         ctx.strokeStyle = color; ctx.fillStyle = color;
         // 身体从头到尾等宽：整条蛇作为一条等宽的圆头折线一次描完，头部圆的直径与身体宽度一致。
         const bodyWidth = cell * .78;
         ctx.lineWidth = bodyWidth;
-        ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < n; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.beginPath(); ctx.moveTo(ptsX[0], ptsY[0]);
+        for (let i = 1; i < n; i++) ctx.lineTo(ptsX[i], ptsY[i]);
         ctx.stroke();
-        const head = pts[0];
+        const head = { x: ptsX[0], y: ptsY[0] };
         ctx.beginPath(); ctx.arc(head.x, head.y, bodyWidth / 2, 0, Math.PI * 2); ctx.fill();
         // 沿身体中线的高光，让蛇看起来像一根圆润的管子。
         if (n > 1) {
           ctx.globalAlpha = .17; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = cell * .15;
-          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < n; i++) ctx.lineTo(pts[i].x, pts[i].y);
+          ctx.beginPath(); ctx.moveTo(ptsX[0], ptsY[0]);
+          for (let i = 1; i < n; i++) ctx.lineTo(ptsX[i], ptsY[i]);
           ctx.stroke(); ctx.globalAlpha = 1;
         }
         // 眼睛朝向行进方向；死亡后变成 ×。
@@ -1554,16 +1591,16 @@
 
       function draw(now) {
         if (!palette) palette = readPalette();
-        if (!gridCanvas || gridCanvas.width !== els.canvas.width || gridCanvas.dataset.size !== String(game.size)) buildGrid();
+        syncGrid();
         const width = els.canvas.width, cell = width / game.size;
         const t = game.status === 'running' ? Math.min(1, acc / interval()) : 1;
         ctx.clearRect(0, 0, width, width);
-        ctx.drawImage(gridCanvas, 0, 0);
         drawFood(cell, now);
         drawBonus(cell, now);
         drawSnake(cell, t, now);
       }
 
+      const IDLE_DRAW_MS = 66;
       function frame(now) {
         requestAnimationFrame(frame);
         const dt = Math.min(100, Math.max(0, now - lastFrame));
@@ -1574,7 +1611,12 @@
           while (game.status === 'running' && acc >= interval() && guard++ < 6) { acc -= interval(); tick(); }
           updateTime();
         }
-        draw(now);
+        // 运行中逐帧绘制；待机/暂停/结束时画面只有食物呼吸等轻微动画，降到约 15fps（减少动效时只在状态变化时重画），
+        // 既省电又避免与浮层/弹窗的合成争用，减轻“停着也发热卡顿”。
+        const live = game.status === 'running' && !paused;
+        if (live || dirty || (!prefersReducedMotion() && els.modalLayer.hidden && now - lastDraw >= IDLE_DRAW_MS)) {
+          draw(now); lastDraw = now; dirty = false;
+        }
       }
 
       /* ===== 特效 ===== */
@@ -1782,6 +1824,8 @@
         });
         els.shell.addEventListener('pointermove', e => {
           if (!swipe || e.pointerId !== swipe.id) return;
+          // 鼠标在窗口外松开时收不到 pointerup，之后光标一动就会误触转向；没有按键按下就结束这次滑动。
+          if (e.pointerType === 'mouse' && e.buttons === 0) { swipe = null; return; }
           const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
           if (Math.max(Math.abs(dx), Math.abs(dy)) < 20) return;
           queueDirection(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? DIRS.right : DIRS.left) : (dy > 0 ? DIRS.down : DIRS.up));
@@ -1807,7 +1851,13 @@
           if (!els.modalLayer.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.target.closest?.('.popover, input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
           // 浏览器自动填充等合成的 keydown 事件可能没有 key 字段。
-          const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+          const rawKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+          // 中文输入法处于中文状态时，字母键的 e.key 会是 "Process" / "Unidentified"，WASD、P、R 会全部失效；
+          // 此时改用物理按键码 e.code 兜底。
+          const imeKey = rawKey === '' || rawKey === 'process' || rawKey === 'unidentified' || rawKey === 'dead';
+          const key = !imeKey ? rawKey
+            : /^Key[A-Z]$/.test(e.code || '') ? e.code.slice(3).toLowerCase()
+            : e.code === 'Space' ? ' ' : rawKey;
           if (KEY_DIRS[key]) {
             e.preventDefault();
             if (!e.repeat) queueDirection(DIRS[KEY_DIRS[key]]);
@@ -1821,7 +1871,7 @@
           else if (key === 'r') { e.preventDefault(); requestRestart(); }
         });
 
-        document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) { setPaused(true); if (game) commitBest(); } }); // 移动端切后台常常收不到 pagehide
         window.addEventListener('pagehide', () => { if (game) commitBest(); });
         if (typeof ResizeObserver === 'function') new ResizeObserver(resizeCanvas).observe(els.canvas);
         window.addEventListener('resize', resizeCanvas);
