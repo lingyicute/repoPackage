@@ -204,6 +204,14 @@ test('画面逻辑：重开会把“用时”立刻归零；非运行状态不�
   assert.ok(!/ctx\.drawImage\(gridCanvas/.test(html), '棋盘底纹不应每帧 drawImage');
 });
 
+test('渲染：底纹是独立 canvas 层（不再 toDataURL）；蛇身折线只让头尾滑动，转角不被削斜', () => {
+  assert.ok(!/toDataURL/.test(html), '底纹不应编码成 PNG data URL');
+  assert.ok(/id="gridCanvas"/.test(html));
+  assert.ok(!/backdrop-filter\s*:/.test(html), '吸顶栏/弹窗不应使用实时背景模糊');
+  const draw = html.slice(html.indexOf('function drawSnake'), html.indexOf('function draw(now)'));
+  assert.ok(/prev\[n - 1\]/.test(draw) && !/prevSnake\[Math\.min\(i, last\)\]/.test(draw), '蛇身不应逐节在上一步与当前位置间插值');
+});
+
 test('页面保持单文件、零网络依赖', () => {
   assert.ok(!/(src|href)=["']https?:\/\/(?!github\.com\/lingyicute)/.test(html), '不应引用远程资源');
   assert.ok(!/<script[^>]+src=/.test(html));

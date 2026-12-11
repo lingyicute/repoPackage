@@ -50,7 +50,7 @@
       --outline-soft: #cbc5d1;
       --scrim: rgba(19, 17, 24, .55);
       --shadow: 0 18px 48px rgba(40, 29, 57, .10);
-      --header-bg: rgba(251, 249, 255, .84);
+      --header-bg: rgba(251, 249, 255, .96);
       --board-bg: hsl(var(--accent-h) 20% 88%);
       --board-cell: rgba(72, 62, 85, .07);
       --good: #13875d;
@@ -80,7 +80,7 @@
       --outline-soft: #48434e;
       --scrim: rgba(0, 0, 0, .72);
       --shadow: 0 24px 64px rgba(0, 0, 0, .32);
-      --header-bg: rgba(17, 16, 21, .86);
+      --header-bg: rgba(17, 16, 21, .96);
       --board-bg: hsl(var(--accent-h) 13% 17%);
       --board-cell: rgba(255, 255, 255, .035);
       --good: #58daa4;
@@ -123,9 +123,8 @@
       border-bottom: 1px solid var(--outline-soft);
       border-bottom: 1px solid color-mix(in srgb, var(--outline-soft) 45%, transparent);
       background: var(--header-bg);
-      /* 吸顶栏每次滚动都要重新模糊其下方内容，半径越大越卡；.84 的不透明度下 10px 已足够。 */
-      -webkit-backdrop-filter: blur(10px);
-      backdrop-filter: blur(10px);
+      /* 不使用 backdrop-filter：棋盘在手机上会滚到吸顶栏下面，而 canvas 每帧都在变，
+         会让浏览器每帧重新模糊一遍；改为更高的不透明度（见 --header-bg）。 */
     }
 
     .header-inner {
@@ -406,9 +405,12 @@
     @keyframes boardShake { 20% { transform: translate(-7px, 2px); } 45% { transform: translate(6px, -2px); } 70% { transform: translate(-3px, 1px); } }
     .board-canvas {
       display: block; width: 100%; height: auto; aspect-ratio: 1; border-radius: clamp(14px, 3vw, 24px);
-      /* 棋盘底纹只在尺寸/配色变化时生成一次，作为 CSS 背景交给合成器；每帧只重画蛇、食物和奖励星。 */
-      background-repeat: no-repeat; background-size: 100% 100%;
     }
+    /* 棋盘底纹是独立的一层 canvas，只在尺寸/配色变化时重画（不再编码成 PNG data URL 再解码）；
+       每帧只重画上面那层的蛇、食物和奖励星。 */
+    .board-stage { position: relative; }
+    .board-stage > .board-canvas { position: relative; }
+    .board-stage > .board-grid { position: absolute; top: 0; left: 0; height: 100%; pointer-events: none; }
 
     .board-overlay {
       position: absolute;
@@ -805,7 +807,10 @@
 
       <section class="board-section" aria-label="贪吃蛇棋盘">
         <div class="board-shell" id="boardShell">
-          <canvas class="board-canvas" id="boardCanvas" role="img" aria-label="贪吃蛇棋盘"></canvas>
+          <div class="board-stage">
+            <canvas class="board-canvas board-grid" id="gridCanvas" aria-hidden="true"></canvas>
+            <canvas class="board-canvas" id="boardCanvas" role="img" aria-label="贪吃蛇棋盘"></canvas>
+          </div>
           <div class="board-overlay" id="boardOverlay">
             <div class="overlay-icon" aria-hidden="true"><svg id="overlayIcon" viewBox="0 0 24 24"></svg></div>
             <h2 class="overlay-title" id="overlayTitle">准备好了吗？</h2>
@@ -997,7 +1002,7 @@
         themeButton: $('#themeButton'), paletteButton: $('#paletteButton'), palettePopover: $('#palettePopover'),
         menuButton: $('#menuButton'), menuPopover: $('#menuPopover'), soundMenu: $('#soundMenu'), soundSwitch: $('#soundSwitch'),
         helpMenu: $('#helpMenu'), recordsMenu: $('#recordsMenu'), clearMenu: $('#clearMenu'),
-        shell: $('#boardShell'), canvas: $('#boardCanvas'), overlay: $('#boardOverlay'), overlayIcon: $('#overlayIcon'),
+        shell: $('#boardShell'), canvas: $('#boardCanvas'), grid: $('#gridCanvas'), overlay: $('#boardOverlay'), overlayIcon: $('#overlayIcon'),
         overlayTitle: $('#overlayTitle'), overlayHint: $('#overlayHint'), overlayButton: $('#overlayButton'), dpad: $('#dpad'),
         score: $('#scoreValue'), best: $('#bestValue'), length: $('#lengthValue'), eaten: $('#eatenValue'),
         time: $('#timeValue'), speed: $('#speedValue'),
@@ -1028,9 +1033,8 @@
       let lastFocusedBeforeModal = null;
       let previousBodyOverflow = '';
       let previousBodyPaddingRight = '';
-      let gridCanvas = null;   // 离屏底纹画布（复用）
       let gridWanted = '';     // 最近一次请求的底纹规格：难度|格色|像素宽
-      let gridLook = '';       // 当前已经应用到 CSS 背景上的“外观”：难度|格色
+      let gridLook = '';       // 底纹画布当前画的“外观”：难度|格色
       let gridTimer = 0;
       let dirty = true;        // 非运行状态下，有状态变化时才强制重画
       let lastDraw = 0;
@@ -1439,9 +1443,8 @@
       }
 
       /* ===== 画布渲染 ===== */
-      function roundedRect(g, x, y, w, h, r) {
+      function roundedRectPath(g, x, y, w, h, r) {
         r = Math.min(r, w / 2, h / 2);
-        g.beginPath();
         g.moveTo(x + r, y);
         g.arcTo(x + w, y, x + w, y + h, r);
         g.arcTo(x + w, y + h, x, y + h, r);
@@ -1455,30 +1458,37 @@
         // 3x 屏上 700px 的棋盘要 4.4M 像素，每帧清空/重画很吃力；2x 已足够锐利。
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const px = Math.max(120, Math.round(rect.width * dpr));
-        if (els.canvas.width !== px) { els.canvas.width = px; els.canvas.height = px; dirty = true; }
+        if (els.canvas.width !== px) {
+          els.canvas.width = px; els.canvas.height = px; dirty = true;
+          // 改尺寸会清空画布，而 ResizeObserver 在 rAF 之后才触发：不立刻补画的话，缩放窗口时棋盘会闪一帧空白。
+          if (game && palette) { draw(performance.now()); dirty = false; }
+        }
       }
 
       function buildGrid(look) {
         const width = els.canvas.width, n = game.size, cell = width / n;
-        if (!gridCanvas) gridCanvas = document.createElement('canvas');
-        gridCanvas.width = width; gridCanvas.height = width; // 同时清空旧内容
-        const g = gridCanvas.getContext('2d');
+        const gridEl = els.grid;
+        gridEl.width = width; gridEl.height = width; // 同时清空旧内容
+        const g = gridEl.getContext('2d');
         g.fillStyle = palette.cell;
         const gap = Math.max(1, cell * .07);
-        for (let y = 0; y < n; y++) {
-          for (let x = 0; x < n; x++) {
-            g.globalAlpha = (x + y) % 2 ? .55 : 1;
-            roundedRect(g, x * cell + gap, y * cell + gap, cell - gap * 2, cell - gap * 2, cell * .3);
-            g.fill();
+        // 两种透明度各合并成一条路径、只 fill 一次，而不是 n×n 次 beginPath/fill。
+        for (let parity = 0; parity < 2; parity++) {
+          g.globalAlpha = parity ? .55 : 1;
+          g.beginPath();
+          for (let y = 0; y < n; y++) {
+            for (let x = 0; x < n; x++) {
+              if ((x + y) % 2 !== parity) continue;
+              roundedRectPath(g, x * cell + gap, y * cell + gap, cell - gap * 2, cell - gap * 2, cell * .3);
+            }
           }
+          g.fill();
         }
         gridLook = look;
-        try { els.canvas.style.backgroundImage = `url(${gridCanvas.toDataURL('image/png')})`; }
-        catch (_) { els.canvas.style.backgroundImage = 'none'; }
       }
 
       // 保证底纹与当前难度/配色/尺寸一致。难度或配色变了立刻重建；只是尺寸变化（拖动窗口）时防抖，
-      // 期间旧底纹由 CSS 拉伸顶着，避免拖动过程中每帧都重建 n×n 个圆角格子。
+      // 期间旧底纹画布由 CSS 拉伸顶着，避免拖动过程中每帧都重建 n×n 个圆角格子。
       function syncGrid() {
         const look = `${game.size}|${palette.cell}`;
         const key = `${look}|${els.canvas.width}`;
@@ -1541,17 +1551,53 @@
         ctx.restore();
       }
 
-      let ptsX = new Float64Array(64), ptsY = new Float64Array(64);
+      // 路径顶点缓冲（复用，避免每帧分配）。raw* 是未压缩的顶点，pts* 是去掉共线点之后实际描边的顶点。
+      let rawX = new Float64Array(66), rawY = new Float64Array(66);
+      let ptsX = new Float64Array(66), ptsY = new Float64Array(66);
+      let ptsN = 0;
+      function growBuffers(need) {
+        if (rawX.length >= need) return;
+        const len = Math.max(need, rawX.length * 2);
+        rawX = new Float64Array(len); rawY = new Float64Array(len);
+        ptsX = new Float64Array(len); ptsY = new Float64Array(len);
+      }
+      function tracePts() {
+        ctx.beginPath(); ctx.moveTo(ptsX[0], ptsY[0]);
+        for (let i = 1; i < ptsN; i++) ctx.lineTo(ptsX[i], ptsY[i]);
+      }
+
       function drawSnake(cell, t, now) {
         const snake = game.snake, n = snake.length;
         const dead = game.status === 'dead';
-        // 复用坐标缓冲，避免每帧为每一节蛇身分配一个对象（长蛇 + 高刷屏会频繁触发 GC 抖动）。
-        if (ptsX.length < n) { const len = Math.max(n, ptsX.length * 2); ptsX = new Float64Array(len); ptsY = new Float64Array(len); }
-        const last = prevSnake.length - 1;
-        for (let i = 0; i < n; i++) {
-          const p = snake[i], q = (last >= 0 ? prevSnake[Math.min(i, last)] : null) || p;
-          ptsX[i] = (q.x + (p.x - q.x) * t + .5) * cell;
-          ptsY[i] = (q.y + (p.y - q.y) * t + .5) * cell;
+        growBuffers(n + 2);
+        // 蛇身的折线固定穿过各格中心，只有“蛇头”和“蛇尾”两个端点在两次逻辑步之间滑动：
+        // 蛇头从上一步的位置滑向新格子，蛇尾从旧尾巴缩回到新尾巴。
+        // （旧做法是让每一节都在上一步与当前位置之间插值，转弯处的相邻两点分别沿入弯/出弯两条直线移动，
+        // 连线会在转角处被斜着“削掉”一块，蛇一转弯身体就出现一截斜线并抖动。）
+        const prev = prevSnake, prevN = prev.length;
+        const h0 = prevN ? prev[0] : snake[0];
+        let m = 0;
+        rawX[m] = (h0.x + (snake[0].x - h0.x) * t + .5) * cell;
+        rawY[m] = (h0.y + (snake[0].y - h0.y) * t + .5) * cell; m++;
+        for (let i = 1; i < n; i++) { rawX[m] = (snake[i].x + .5) * cell; rawY[m] = (snake[i].y + .5) * cell; m++; }
+        if (prevN >= n && n > 1) { // 这一步没有长长：尾巴在缩回
+          const o = prev[n - 1], q = snake[n - 1];
+          rawX[m] = (o.x + (q.x - o.x) * t + .5) * cell;
+          rawY[m] = (o.y + (q.y - o.y) * t + .5) * cell; m++;
+        }
+        // 去掉重复点和共线点：直线段只留两端，几百节的长蛇也只有“转弯数”个顶点，路径更短、描边更快。
+        const eps = cell * 1e-4;
+        ptsN = 0;
+        for (let i = 0; i < m; i++) {
+          const x = rawX[i], y = rawY[i];
+          if (ptsN && Math.abs(x - ptsX[ptsN - 1]) < eps && Math.abs(y - ptsY[ptsN - 1]) < eps) continue;
+          while (ptsN >= 2) {
+            const ax = ptsX[ptsN - 2], ay = ptsY[ptsN - 2], bx = ptsX[ptsN - 1], by = ptsY[ptsN - 1];
+            const cross = (bx - ax) * (y - by) - (by - ay) * (x - bx);
+            const dot = (bx - ax) * (x - bx) + (by - ay) * (y - by);
+            if (Math.abs(cross) < eps * cell && dot > 0) ptsN--; else break;
+          }
+          ptsX[ptsN] = x; ptsY[ptsN] = y; ptsN++;
         }
         const color = dead ? palette.danger : palette.body;
         ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -1559,17 +1605,13 @@
         // 身体从头到尾等宽：整条蛇作为一条等宽的圆头折线一次描完，头部圆的直径与身体宽度一致。
         const bodyWidth = cell * .78;
         ctx.lineWidth = bodyWidth;
-        ctx.beginPath(); ctx.moveTo(ptsX[0], ptsY[0]);
-        for (let i = 1; i < n; i++) ctx.lineTo(ptsX[i], ptsY[i]);
-        ctx.stroke();
+        tracePts(); ctx.stroke();
         const head = { x: ptsX[0], y: ptsY[0] };
         ctx.beginPath(); ctx.arc(head.x, head.y, bodyWidth / 2, 0, Math.PI * 2); ctx.fill();
         // 沿身体中线的高光，让蛇看起来像一根圆润的管子。
-        if (n > 1) {
+        if (ptsN > 1) {
           ctx.globalAlpha = .17; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = cell * .15;
-          ctx.beginPath(); ctx.moveTo(ptsX[0], ptsY[0]);
-          for (let i = 1; i < n; i++) ctx.lineTo(ptsX[i], ptsY[i]);
-          ctx.stroke(); ctx.globalAlpha = 1;
+          tracePts(); ctx.stroke(); ctx.globalAlpha = 1;
         }
         // 眼睛朝向行进方向；死亡后变成 ×。
         const fx = game.dir.x, fy = game.dir.y, px = -fy, py = fx;
