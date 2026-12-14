@@ -743,30 +743,22 @@
     .yinono-board span.mark::after { content: "×"; color: rgba(255,255,255,.9); font-size: 10px; font-weight: 800; line-height: 1; }
     .yisnake-board { position: relative; z-index: 2; display: grid; width: 108px; height: 108px; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 2px; padding: 6px; border: 1px solid rgba(255,255,255,.55); border-radius: 15px; background: rgba(36,72,36,.55); box-shadow: 0 9px 14px rgba(14,34,14,.28); transform: rotate(2deg); }
     .yisnake-board span { position: relative; min-width: 0; min-height: 0; border-radius: 5px; background: rgba(255,255,255,.1); }
-    .yisnake-board span.body { background: linear-gradient(145deg, #e2ff9e, #9edb46); box-shadow: inset 0 1px 0 rgba(255,255,255,.6); }
-    .yisnake-board span.tail { margin: 3px; border-radius: 50%; background: #b5e85c; }
     .yisnake-board span.head { border-radius: 8px; background: linear-gradient(145deg, #f2ffc4, #b7ec55); box-shadow: 0 0 10px rgba(197,240,106,.75), inset 0 1px 0 rgba(255,255,255,.8); }
-    .yisnake-board span.head::before, .yisnake-board span.head::after { position: absolute; top: 22%; width: 22%; height: 22%; content: ""; border-radius: 50%; background: #2b4a14; }
-    .yisnake-board span.head::before { left: 40%; }
-    .yisnake-board span.head::after { right: 14%; }
     .yisnake-board span.apple::after { position: absolute; inset: 18%; content: ""; border-radius: 50%; background: radial-gradient(circle at 36% 32%, #ffc2c2 0 12%, #ff5f6d 14%); box-shadow: 0 0 9px rgba(255,95,109,.75); }
     .yisnake-board span.star::after { position: absolute; inset: 12%; content: ""; background: #ffe26a; clip-path: polygon(50% 0, 62% 36%, 100% 38%, 70% 60%, 80% 98%, 50% 76%, 20% 98%, 30% 60%, 0 38%, 38% 36%); filter: drop-shadow(0 0 4px rgba(255,226,106,.9)); }
-    .yistack-tower { position: relative; z-index: 2; width: 108px; height: 108px; }
+    .yistack-tower { position: relative; z-index: 2; width: 108px; height: 97px; }
     .yistack-tower::after { position: absolute; right: 4px; bottom: -5px; left: 4px; height: 4px; content: ""; border-radius: 4px; background: rgba(255,255,255,.4); }
     .yistack-tower span { position: absolute; height: 15px; border-radius: 4px; background: var(--bc); box-shadow: 0 3px 6px rgba(70,24,10,.22), inset 0 1px 0 rgba(255,255,255,.55); }
     .yistack-tower span:nth-child(1) { --bc: #ffd4a8; bottom: 0; left: 14px; width: 80px; }
     .yistack-tower span:nth-child(2) { --bc: #ffbd9a; bottom: 17px; left: 18px; width: 72px; }
     .yistack-tower span:nth-child(3) { --bc: #ffa88f; bottom: 34px; left: 18px; width: 72px; }
-    .yistack-tower span:nth-child(4) { --bc: #ff93a0; bottom: 51px; left: 24px; width: 60px; }
-    .yistack-tower span:nth-child(5) { --bc: #f283b4; bottom: 68px; left: 24px; width: 60px; }
-    .yistack-tower span.slide { --bc: #ffe9a8; bottom: 85px; left: 42px; width: 60px; box-shadow: 0 0 12px rgba(255,233,168,.85), inset 0 1px 0 rgba(255,255,255,.8); transform: rotate(-1deg); }
-    .yistack-tower span.cut { --bc: #f283b4; bottom: 62px; left: 92px; width: 13px; height: 11px; opacity: .85; transform: rotate(26deg); box-shadow: none; }
-    .yipour-rack { position: relative; z-index: 2; display: flex; width: 108px; height: 108px; align-items: flex-end; justify-content: center; gap: 8px; }
-    .yipour-rack span { position: relative; display: flex; width: 20px; height: 94px; flex-direction: column-reverse; padding: 2px; overflow: hidden; border: 2px solid rgba(255,255,255,.75); border-radius: 4px 4px 11px 11px; background: rgba(255,255,255,.14); box-shadow: 0 6px 10px rgba(16,26,80,.2), inset 0 0 6px rgba(255,255,255,.28); }
+    .yistack-tower span:nth-child(4) { --bc: #ff93a0; bottom: 51px; left: 30px; width: 60px; }
+    .yistack-tower span.slide { --bc: #ffe9a8; bottom: 71px; left: 42px; width: 60px; box-shadow: 0 0 12px rgba(255,233,168,.85), inset 0 1px 0 rgba(255,255,255,.8); }
+    .yistack-tower span.cut { --bc: #f283b4; bottom: 46px; left: 98px; width: 13px; height: 14px; opacity: .85; transform: rotate(26deg); box-shadow: none; }
+    .yipour-rack { position: relative; z-index: 2; display: flex; width: 108px; height: 84px; align-items: flex-end; justify-content: center; gap: 8px; }
+    .yipour-rack span { position: relative; display: flex; width: 20px; height: 70px; flex-direction: column-reverse; padding: 2px; overflow: hidden; border: 2px solid rgba(255,255,255,.75); border-radius: 4px 4px 11px 11px; background: rgba(255,255,255,.14); box-shadow: 0 6px 10px rgba(16,26,80,.2), inset 0 0 6px rgba(255,255,255,.28); }
     .yipour-rack span.lift { transform: translateY(-9px) rotate(-3deg); border-color: #fff; box-shadow: 0 0 12px rgba(255,255,255,.5), 0 10px 12px rgba(16,26,80,.2); }
-    .yipour-rack span.sealed { border-color: rgba(255,255,255,.95); }
-    .yipour-rack span.sealed::after { position: absolute; top: -2px; right: -2px; left: -2px; height: 6px; content: ""; background: rgba(255,255,255,.92); }
-    .yipour-rack i { display: block; flex: 0 0 24%; margin-top: 0; border-radius: 3px; background: var(--lc); box-shadow: inset 0 1px 0 rgba(255,255,255,.45); }
+    .yipour-rack i { display: block; flex: 0 0 19%; margin-top: 0; border-radius: 3px; background: var(--lc); box-shadow: inset 0 1px 0 rgba(255,255,255,.45); }
     .yipour-rack i.r { --lc: #ff7f9b; }
     .yipour-rack i.y { --lc: #ffd86b; }
     .yipour-rack i.g { --lc: #5fdfa6; }
@@ -1273,7 +1265,7 @@
             <a class="game-card" data-kind="material" data-game="yinono" href="https://nono.92li.uk" target="_blank" rel="noopener noreferrer" aria-label="打开 YiNono 数织">
               <div class="game-preview">
                 <span class="preview-name">YI NONO</span><span class="preview-spark" aria-hidden="true">✦</span>
-                <div class="yinono-board" aria-hidden="true"><span class="clue"></span><span class="clue">1</span><span class="clue">3</span><span class="clue">4</span><span class="clue">1</span><span class="clue">2</span><span class="mark"></span><span class="fill"></span><span class="fill"></span><span class="mark"></span><span class="clue">4</span><span class="fill"></span><span class="fill"></span><span class="fill"></span><span class="fill"></span><span class="clue">2</span><span></span><span class="fill"></span><span class="fill"></span><span></span><span class="clue">1</span><span></span><span></span><span></span><span></span></div>
+                <div class="yinono-board" aria-hidden="true"><span class="clue"></span><span class="clue">1</span><span class="clue">3</span><span class="clue">4</span><span class="clue">1</span><span class="clue">2</span><span></span><span class="fill"></span><span class="fill"></span><span class="mark"></span><span class="clue">4</span><span class="fill"></span><span class="fill"></span><span class="fill"></span><span class="fill"></span><span class="clue">2</span><span></span><span class="fill"></span><span class="fill"></span><span></span><span class="clue">1</span><span></span><span class="mark"></span><span class="fill"></span><span></span></div>
                 <span class="mini-caption">READ · FILL · REVEAL</span>
               </div>
               <div class="game-info">
@@ -1287,7 +1279,7 @@
             <a class="game-card" data-kind="material" data-game="yisnake" href="https://snake.92li.uk" target="_blank" rel="noopener noreferrer" aria-label="打开 YiSnake 贪吃蛇">
               <div class="game-preview">
                 <span class="preview-name">YI SNAKE</span><span class="preview-spark" aria-hidden="true">✦</span>
-                <div class="yisnake-board" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span class="body"></span><span class="head"></span><span class="apple"></span><span></span><span></span><span class="body"></span><span></span><span></span><span class="tail"></span><span class="body"></span><span class="body"></span><span></span><span></span><span></span><span></span><span></span><span class="star"></span><span></span></div>
+                <div class="yisnake-board" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span class="head"></span><span class="head"></span><span class="apple"></span><span></span><span></span><span class="head"></span><span></span><span></span><span class="head"></span><span class="head"></span><span class="head"></span><span></span><span></span><span></span><span></span><span></span><span class="star"></span><span></span></div>
                 <span class="mini-caption">EAT · GROW · GLIDE</span>
               </div>
               <div class="game-info">
@@ -1301,7 +1293,7 @@
             <a class="game-card" data-kind="material" data-game="yistack" href="https://stack.92li.uk" target="_blank" rel="noopener noreferrer" aria-label="打开 YiStack 叠叠高">
               <div class="game-preview">
                 <span class="preview-name">YI STACK</span><span class="preview-spark" aria-hidden="true">✦</span>
-                <div class="yistack-tower" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span class="slide"></span><span class="cut"></span></div>
+                <div class="yistack-tower" aria-hidden="true"><span></span><span></span><span></span><span></span><span class="slide"></span><span class="cut"></span></div>
                 <span class="mini-caption">TAP · ALIGN · STACK</span>
               </div>
               <div class="game-info">
@@ -1315,7 +1307,7 @@
             <a class="game-card" data-kind="material" data-game="yipour" href="https://pour.92li.uk" target="_blank" rel="noopener noreferrer" aria-label="打开 YiPour 倒水挑战">
               <div class="game-preview">
                 <span class="preview-name">YI POUR</span><span class="preview-spark" aria-hidden="true">✦</span>
-                <div class="yipour-rack" aria-hidden="true"><span><i class="g"></i><i class="b"></i><i class="r"></i><i class="r"></i></span><span class="sealed"><i class="y"></i><i class="y"></i><i class="y"></i><i class="y"></i></span><span class="lift"><i class="b"></i><i class="g"></i><i class="g"></i></span><span></span></div>
+                <div class="yipour-rack" aria-hidden="true"><span><i class="g"></i><i class="b"></i><i class="r"></i><i class="r"></i></span><span><i class="y"></i><i class="y"></i><i class="y"></i><i class="y"></i></span><span class="lift"><i class="b"></i><i class="g"></i><i class="g"></i></span><span></span></div>
                 <span class="mini-caption">POUR · SORT · SEAL</span>
               </div>
               <div class="game-info">
