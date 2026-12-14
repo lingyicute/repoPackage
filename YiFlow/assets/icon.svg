@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="YiFlow">
+  <title>YiFlow</title>
+  <rect width="96" height="96" rx="22" fill="#1F4E9E"/>
+  <path d="M26 70V26h44v44H26L70 26" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="26" cy="70" r="3.4" fill="#1F4E9E"/>
+</svg>

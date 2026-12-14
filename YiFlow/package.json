@@ -1,0 +1,11 @@
+{
+  "name": "yiflow",
+  "version": "1.0.0",
+  "description": "YiFlow — a single-file Material You one-stroke drawing puzzle (一笔画).",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "author": "lingyicute <li@92li.uk>",
+  "scripts": {
+    "test": "node --test tests/core.test.cjs"
+  }
+}
