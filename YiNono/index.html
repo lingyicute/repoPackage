@@ -243,6 +243,8 @@
     background: var(--surface-container-high); border-radius: inherit; padding: 14px;
     overflow: auto; overscroll-behavior: contain; transition: background-color .3s;
     scrollbar-width: thin;
+    /* 底色始终为正方形；棋盘内容在其中居中（auto 外边距在溢出时不会裁掉起始侧） */
+    width: 100%; aspect-ratio: 1 / 1; display: flex;
   }
   .board-veil {
     position: absolute; inset: 0; z-index: 5; border-radius: inherit;
@@ -253,7 +255,7 @@
   }
   .board-veil.hide { opacity: 0; visibility: hidden; pointer-events: none; }
   .nono {
-    display: grid; width: max-content; margin: 0 auto; position: relative;
+    display: grid; width: max-content; flex: none; margin: auto; position: relative;
     user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }
   .corner { grid-row: 1; grid-column: 1; }
@@ -436,7 +438,7 @@
     .layout .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 26px 0 24px; }
     .layout .chip { justify-content: center; width: 100%; }
     .layout .help { text-align: left; padding: 0; }
-    .layout .board-wrap { align-self: center; margin: 0; max-width: 900px; justify-self: center; }
+    .layout .board-wrap { align-self: center; margin: 0; max-width: min(900px, var(--board-max, 900px)); justify-self: center; }
     .board-wrap, .board-card { border-radius: 36px; }
   }
   @media (min-width: 1500px) {
@@ -514,6 +516,7 @@
 <body>
 
 <div id="loader" role="status" aria-label="加载中"><div class="spinner"></div></div>
+<noscript><style>#loader{display:none}</style><p style="text-align:center;padding:48px 20px;font-size:18px">需要启用 JavaScript 才能游玩数织。</p></noscript>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
@@ -569,7 +572,7 @@
     </div>
 
     <div class="stats">
-      <div class="stat a"><small>用时</small><output id="time">00:00</output></div>
+      <div class="stat a"><small>用时</small><output id="time" role="timer" aria-live="off">00:00</output></div>
       <div class="stat b"><small>剩余</small><output id="left">0</output></div>
     </div>
 
@@ -929,7 +932,8 @@
     p.el.addEventListener('click', e => e.stopPropagation());
   });
   document.addEventListener('click', () => closePops());
-  addEventListener('resize', () => closePops());
+  let popW = innerWidth;
+  addEventListener('resize', () => { if (innerWidth !== popW) { popW = innerWidth; closePops(); } });
 
   /* ---------- Snackbar ---------- */
   let snackTimer = 0;
@@ -1073,7 +1077,7 @@
 
   /* ---------- Game state ---------- */
   const boardEl = $('#board'), cardEl = $('#boardCard'), veilEl = $('#boardVeil'), readyBtn = $('#readyBtn');
-  const headerEl = $('header');
+  const headerEl = $('header'), wrapEl = $('#boardWrap');
   const wideMQ = window.matchMedia('(min-width: 1000px), (orientation: landscape) and (min-width: 640px) and (max-height: 520px)');
   let diff = store.diff, N = 0;
   let sol = new Uint8Array(0), st = new Uint8Array(0), lock = new Uint8Array(0);
@@ -1110,6 +1114,7 @@
     if (document.hidden) { pause(); persistGame(); } else resume();
   });
   addEventListener('pagehide', () => { pause(); persistGame(); });
+  addEventListener('pageshow', (e) => { if (e.persisted) resume(); });
 
   function persistGame() {
     if (!N) return;
@@ -1226,8 +1231,12 @@
     const cs = getComputedStyle(cardEl);
     const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
     const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
-    const availW = cardEl.clientWidth - padX;
-    const availH = wideMQ.matches ? innerHeight - headerEl.offsetHeight - 36 - padY : Infinity;
+    // 宽屏下棋盘底色的边长不能超过可用高度；其余情况由宽度决定。底色恒为正方形（aspect-ratio: 1），
+    // 因此横向与纵向的可用空间相同，取 clientWidth 即可。
+    if (wideMQ.matches) wrapEl.style.setProperty('--board-max', Math.max(160, innerHeight - headerEl.offsetHeight - 36) + 'px');
+    else wrapEl.style.removeProperty('--board-max');
+    const side = Math.min(cardEl.clientWidth - padX, cardEl.clientHeight - padY);
+    const availW = side, availH = side;
     const rowUnits = Math.max(1, ...clues.rows.map(cl => (cl.length ? cl : [0]).reduce((a, v) => a + String(v).length * 0.62, 0) + Math.max(0, (cl.length || 1) - 1) * 0.45 + 1.0));
     const colCount = Math.max(1, ...clues.cols.map(cl => cl.length || 1));
     const blocks = Math.ceil(N / 5);
@@ -1357,6 +1366,8 @@
   }
   function moveDrag(e) {
     if (!drag || e.pointerId !== drag.pid) return;
+    // 在窗口外松开鼠标时 pointerup 不会送达；回到窗口后若已没有按键按下，就结算这一笔而不是继续涂格
+    if (e.pointerType !== 'touch' && e.buttons === 0) { endDrag(e); return; }
     const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.cell');
     if (!el) return;
     let [r, c] = rcOf(+el.dataset.i);
@@ -1389,6 +1400,7 @@
     if (history.length > HISTORY_LIMIT) history.shift();
   }
   boardEl.addEventListener('pointerdown', startDrag);
+  addEventListener('blur', () => { if (drag) endDrag(); });
   boardEl.addEventListener('contextmenu', e => e.preventDefault());
   // 键盘（或读屏器）触发的 click：detail 为 0；鼠标 / 触屏已在 pointerdown 处理
   boardEl.addEventListener('click', (e) => {
@@ -1411,14 +1423,27 @@
   }
 
   /* ---------- Highlight & roving focus ---------- */
-  function markHl(r, c, on) {
-    if (r < 0) return;
-    rowEls[r].classList.toggle('hl', on); colEls[c].classList.toggle('hl', on);
-    for (let k = 0; k < N; k++) { cellEls[r * N + k].classList.toggle('hr', on); cellEls[k * N + c].classList.toggle('hr', on); }
-  }
   function setHl(r, c) {
     if (hl.r === r && hl.c === c) return;
-    markHl(hl.r, hl.c, false); hl.r = r; hl.c = c; markHl(r, c, true);
+    const or = hl.r, oc = hl.c, rowChg = or !== r, colChg = oc !== c;
+    hl.r = r; hl.c = c;
+    // 先清除旧的，再添加新的；仍然保持高亮的交叉格不去动它
+    if (rowChg && or >= 0) {
+      rowEls[or].classList.remove('hl');
+      for (let k = 0; k < N; k++) if (colChg || k !== oc) cellEls[or * N + k].classList.remove('hr');
+    }
+    if (colChg && oc >= 0) {
+      colEls[oc].classList.remove('hl');
+      for (let k = 0; k < N; k++) if (rowChg || k !== or) cellEls[k * N + oc].classList.remove('hr');
+    }
+    if (rowChg && r >= 0) {
+      rowEls[r].classList.add('hl');
+      for (let k = 0; k < N; k++) cellEls[r * N + k].classList.add('hr');
+    }
+    if (colChg && c >= 0) {
+      colEls[c].classList.add('hl');
+      for (let k = 0; k < N; k++) cellEls[k * N + c].classList.add('hr');
+    }
   }
   function setHlFor(i) { const [r, c] = rcOf(i); setHl(r, c); }
   function updateTabStops() {
@@ -1536,6 +1561,7 @@
     const k = (e.key || '').toLowerCase();
     const a = document.activeElement;
     const onCell = !!(a && a.classList && a.classList.contains('cell'));
+    if (e.repeat && onCell && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return; }
     const neutral = onCell || a === document.body || a === document.documentElement;
     const dir = { arrowup: [-1, 0], w: [-1, 0], arrowdown: [1, 0], s: [1, 0], arrowleft: [0, -1], a: [0, -1], arrowright: [0, 1], d: [0, 1] }[k];
     if (dir && neutral && phase === 'playing') {
