@@ -6,7 +6,7 @@
   <img src="./assets/icon.svg" alt="YiNono Logo" width="96" height="96" onerror="this.style.display='none'"/>
 </p>
 <h1 align="center">YiNono</h1>
-<h3 align="center">A simple and beautiful H5 Nonogram.</h3>
+<h3 align="center">Decode the pixels with numbers.</h3>
 
 <p align="center">A clean, lightweight, and privacy-first 数织 (Nonogram / Picross) game, crafted with Material You and modern web engineering.</p>
 <p align="center">Made with ❤️ by <a href="https://github.com/lingyicute">lingyicute</a>.</p>

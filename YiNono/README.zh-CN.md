@@ -6,9 +6,9 @@
   <img src="./assets/icon.svg" alt="YiNono Logo" width="96" height="96" onerror="this.style.display='none'"/>
 </p>
 <h1 align="center">YiNono</h1>
-<h3 align="center">简洁、好看的 H5 数织小游戏。</h3>
+<h3 align="center">一格一世界!</h3>
 
-<p align="center">一款干净、轻量、注重隐私的 数织（Nonogram / Picross）游戏，采用 Material You 设计与现代 Web 工程打造。</p>
+<p align="center">一款干净、轻量、注重隐私的 数织（Nonogram / Picross）小游戏，采用 Material You 设计与现代 Web 工程打造。</p>
 <p align="center">Made with ❤️ by <a href="https://github.com/lingyicute">lingyicute</a>.</p>
 <br>
 <br>
