@@ -1,0 +1,351 @@
+package app.lyi.floattext;
+
+import android.app.AppOpsManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Process;
+import android.provider.Settings;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.TextView;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Foreground service that owns one overlay window per text.
+ * Re-syncs on: prefs change, rotation / fold / unfold (display change), foreground-app change.
+ */
+public class FloatService extends Service implements SharedPreferences.OnSharedPreferenceChangeListener {
+    static final String TOGGLE = "app.lyi.floattext.TOGGLE", STOP = "app.lyi.floattext.STOP";
+    static volatile boolean running;
+
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private final Map<String, TextView> views = new HashMap<>();
+    private WindowManager wm;
+    private DisplayManager dm;
+    private String fg = "";
+    private long lastQuery;
+    private boolean screenOn = true;
+    private int W, H, slot;
+    private float density = 1f;
+
+    private final Runnable syncTask = this::sync;
+    private final Runnable poll = new Runnable() {
+        @Override
+        public void run() {
+            if (screenOn && Store.wlOn(FloatService.this) && !Store.edit(FloatService.this)) {
+                String f = foreground();
+                if (f != null && !f.equals(fg)) {
+                    fg = f;
+                    sync();
+                }
+            }
+            h.postDelayed(this, 1000);
+        }
+    };
+    private final DisplayManager.DisplayListener dl = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) { schedule(); }
+    };
+    private final BroadcastReceiver rx = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            screenOn = Intent.ACTION_SCREEN_ON.equals(i.getAction());
+            if (screenOn) schedule();
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        running = true;
+        wm = getSystemService(WindowManager.class);
+        dm = getSystemService(DisplayManager.class);
+        getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel("fg", getString(R.string.channel), NotificationManager.IMPORTANCE_LOW));
+        Store.sp(this).registerOnSharedPreferenceChangeListener(this);
+        dm.registerDisplayListener(dl, h);
+        IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(rx, f);
+        h.post(poll);
+        schedule();
+    }
+
+    @Override
+    public int onStartCommand(Intent i, int flags, int startId) {
+        String a = i == null ? null : i.getAction();
+        if (STOP.equals(a)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (TOGGLE.equals(a)) Store.setEdit(this, !Store.edit(this));
+        startFg();
+        return START_STICKY;
+    }
+
+    @Override
+    public IBinder onBind(Intent i) {
+        return null;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        h.removeCallbacksAndMessages(null);
+        Store.sp(this).unregisterOnSharedPreferenceChangeListener(this);
+        dm.unregisterDisplayListener(dl);
+        try {
+            unregisterReceiver(rx);
+        } catch (Exception ignored) {
+        }
+        for (TextView v : views.values()) {
+            try {
+                wm.removeView(v);
+            } catch (Exception ignored) {
+            }
+        }
+        views.clear();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        super.onDestroy();
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences p, String key) {
+        if ("edit".equals(key)) startFg();
+        schedule();
+    }
+
+    private void schedule() {
+        h.removeCallbacks(syncTask);
+        h.postDelayed(syncTask, 80);
+    }
+
+    // ---- overlay sync ----
+
+    private void sync() {
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf();
+            return;
+        }
+        DisplayMetrics m = Store.real(this);
+        W = m.widthPixels;
+        H = m.heightPixels;
+        density = m.density;
+        slot = Store.slot(m);
+        boolean land = Store.land(m), large = Store.large(m);
+        boolean edit = Store.edit(this);
+        boolean allowed = edit || !Store.wlOn(this) || Store.wl(this).contains(fg);
+
+        List<Store.Item> items = Store.items(this);
+        Set<String> keep = new HashSet<>();
+        for (int i = 0; i < items.size(); i++) {
+            Store.Item it = items.get(i);
+            if (!allowed || it.text.isEmpty() || !it.fits(land, large)) continue;
+            keep.add(it.id);
+            show(it, i, edit);
+        }
+        for (Iterator<Map.Entry<String, TextView>> e = views.entrySet().iterator(); e.hasNext(); ) {
+            Map.Entry<String, TextView> en = e.next();
+            if (keep.contains(en.getKey())) continue;
+            try {
+                wm.removeView(en.getValue());
+            } catch (Exception ignored) {
+            }
+            e.remove();
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(v * density);
+    }
+
+    private void show(Store.Item it, int idx, boolean edit) {
+        TextView tv = views.get(it.id);
+        boolean add = tv == null;
+        if (add) tv = new TextView(this);
+
+        tv.setMaxWidth(W);
+        tv.setText(it.text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, it.size);
+        tv.setTypeface(null, it.bold ? Typeface.BOLD : Typeface.NORMAL);
+        tv.setTextColor((Math.round(255f * it.alpha / 100f) << 24) | (it.color & 0xFFFFFF));
+        tv.setShadowLayer(4f, 0f, 1f, 0xAA000000);
+        int pad = dp(4);
+        tv.setPadding(pad, pad, pad, pad);
+        if (edit) {
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(0x66000000);
+            g.setCornerRadius(dp(6));
+            g.setStroke(dp(1), 0xFFFFFFFF, dp(4), dp(3));
+            tv.setBackground(g);
+            tv.setOnTouchListener(new Drag(it.id));
+        } else {
+            tv.setBackground(null);
+            tv.setOnTouchListener(null);
+        }
+
+        WindowManager.LayoutParams lp = add
+                ? new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                0, PixelFormat.TRANSLUCENT)
+                : (WindowManager.LayoutParams) tv.getLayoutParams();
+        // Locked: NOT_TOUCHABLE => taps pass through to the app below. Edit: touchable so it can be dragged.
+        lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | (edit ? 0 : WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        // LEFT (not START): coordinates are absolute screen pixels, must not mirror under RTL locales.
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+
+        tv.measure(0, 0);
+        float[] p = it.posFor(slot, idx);
+        lp.x = clamp(Math.round(p[0] * W), 0, W - tv.getMeasuredWidth());
+        lp.y = clamp(Math.round(p[1] * H), 0, H - tv.getMeasuredHeight());
+        try {
+            if (add) {
+                wm.addView(tv, lp);
+                views.put(it.id, tv);
+            } else {
+                wm.updateViewLayout(tv, lp);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(v, Math.max(lo, hi)));
+    }
+
+    private final class Drag implements View.OnTouchListener {
+        private final String id;
+        private float dx, dy;
+        private int sx, sy;
+
+        Drag(String id) {
+            this.id = id;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent e) {
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) v.getLayoutParams();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    sx = lp.x;
+                    sy = lp.y;
+                    dx = e.getRawX();
+                    dy = e.getRawY();
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    lp.x = clamp(sx + Math.round(e.getRawX() - dx), 0, W - v.getWidth());
+                    lp.y = clamp(sy + Math.round(e.getRawY() - dy), 0, H - v.getHeight());
+                    try {
+                        wm.updateViewLayout(v, lp);
+                    } catch (Exception ignored) {
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    Store.savePos(FloatService.this, id, slot, lp.x / (float) W, lp.y / (float) H);
+                    break;
+                default:
+                    break;
+            }
+            return true;
+        }
+    }
+
+    // ---- foreground app detection (for the whitelist) ----
+
+    @SuppressWarnings("deprecation")
+    private String foreground() {
+        UsageStatsManager u = getSystemService(UsageStatsManager.class);
+        long now = System.currentTimeMillis();
+        UsageEvents ev = u.queryEvents(Math.max(lastQuery, now - 86400000L), now);
+        lastQuery = now - 3000;
+        UsageEvents.Event e = new UsageEvents.Event();
+        String r = null;
+        while (ev != null && ev.hasNextEvent()) {
+            ev.getNextEvent(e);
+            if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) r = e.getPackageName();
+        }
+        return r;
+    }
+
+    @SuppressWarnings("deprecation")
+    static boolean hasUsage(Context c) {
+        AppOpsManager a = c.getSystemService(AppOpsManager.class);
+        int mode = Build.VERSION.SDK_INT >= 29
+                ? a.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName())
+                : a.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
+        return mode == AppOpsManager.MODE_ALLOWED;
+    }
+
+    // ---- notification ----
+
+    private void startFg() {
+        Notification n = notif();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(1, n);
+        }
+    }
+
+    private Notification notif() {
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, "fg")
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(getString(R.string.app_name))
+                .setContentText(getString(Store.edit(this) ? R.string.notif_edit : R.string.notif_lock))
+                .setContentIntent(open)
+                .setOngoing(true)
+                .addAction(act(TOGGLE, R.string.notif_toggle, 1))
+                .addAction(act(STOP, R.string.notif_stop, 2))
+                .build();
+    }
+
+    private Notification.Action act(String action, int label, int rc) {
+        PendingIntent pi = PendingIntent.getService(this, rc, new Intent(this, FloatService.class).setAction(action),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat),
+                getString(label), pi).build();
+    }
+}

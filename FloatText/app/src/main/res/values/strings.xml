@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FloatText</string>
+    <string name="subtitle">Pin your own text above any app.</string>
+    <string name="channel">Floating text service</string>
+
+    <string name="sw_title">Floating text</string>
+    <string name="sw_desc">Show your texts above other apps</string>
+
+    <string name="perm_title">Permissions</string>
+    <string name="perm_overlay">Display over other apps</string>
+    <string name="perm_overlay_d">Required to draw floating text.</string>
+    <string name="perm_usage">Usage access</string>
+    <string name="perm_usage_d">Used by the app whitelist to detect the foreground app.</string>
+    <string name="perm_notif">Notifications</string>
+    <string name="perm_notif_d">Lets you switch mode from the notification shade.</string>
+    <string name="perm_grant">Grant</string>
+    <string name="need_overlay">Grant the overlay permission first</string>
+
+    <string name="mode_title">Mode</string>
+    <string name="mode_edit">Edit mode</string>
+    <string name="mode_lock">Locked mode</string>
+    <string name="mode_hint">Edit: drag texts to place them. Locked: texts cannot be dragged and touches pass through to the app below.</string>
+    <string name="mode_now">Current display: %1$s · %2$s</string>
+    <string name="mode_tip">Positions are saved separately for each orientation and screen size. Rotate or unfold the device to place the other layouts.</string>
+
+    <string name="wl_title">App whitelist</string>
+    <string name="wl_desc">Show texts only in the selected apps.</string>
+    <string name="wl_count">%1$d apps selected</string>
+    <string name="wl_choose">Choose apps</string>
+    <string name="wl_warn">Grant usage access, otherwise texts stay hidden while the whitelist is on.</string>
+    <string name="wl_note">Edit mode ignores the whitelist so you can place texts anywhere.</string>
+
+    <string name="texts_title">Texts</string>
+    <string name="add">Add text</string>
+    <string name="empty">No texts yet. Tap “Add text”.</string>
+    <string name="edit">Edit</string>
+    <string name="delete">Delete</string>
+    <string name="delete_q">Delete this text?</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+
+    <string name="dlg_new">New text</string>
+    <string name="dlg_edit">Edit text</string>
+    <string name="hint_text">Text</string>
+    <string name="empty_text">Please enter some text</string>
+    <string name="size">Size: %1$d sp</string>
+    <string name="opacity">Opacity: %1$d%%</string>
+    <string name="bold">Bold</string>
+    <string name="orient_lbl">Show in orientation</string>
+    <string name="screen_lbl">Show on screen</string>
+    <string name="o_both">Both</string>
+    <string name="o_p">Portrait</string>
+    <string name="o_l">Landscape</string>
+    <string name="s_all">Any screen</string>
+    <string name="s_small">Small screen</string>
+    <string name="s_large">Large screen</string>
+    <string name="screen_tip">Small / large is decided by the shortest side (600 dp), e.g. the cover display vs. the unfolded inner display of a foldable.</string>
+    <string name="meta">%1$s · %2$s · %3$d sp</string>
+
+    <string name="notif_edit">Edit mode · drag to move</string>
+    <string name="notif_lock">Locked mode · touches pass through</string>
+    <string name="notif_toggle">Switch mode</string>
+    <string name="notif_stop">Stop</string>
+</resources>

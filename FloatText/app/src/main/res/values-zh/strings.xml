@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">悬浮文字</string>
+    <string name="subtitle">把你的文字钉在任何 App 之上。</string>
+    <string name="channel">悬浮文字服务</string>
+
+    <string name="sw_title">悬浮文字</string>
+    <string name="sw_desc">在其他应用之上显示你的文字</string>
+
+    <string name="perm_title">权限</string>
+    <string name="perm_overlay">显示在其他应用上层</string>
+    <string name="perm_overlay_d">绘制悬浮文字所必需。</string>
+    <string name="perm_usage">使用情况访问权限</string>
+    <string name="perm_usage_d">App 白名单用它来识别当前前台应用。</string>
+    <string name="perm_notif">通知</string>
+    <string name="perm_notif_d">可在通知栏中快速切换模式。</string>
+    <string name="perm_grant">授权</string>
+    <string name="need_overlay">请先授予悬浮窗权限</string>
+
+    <string name="mode_title">模式</string>
+    <string name="mode_edit">编辑模式</string>
+    <string name="mode_lock">锁定模式</string>
+    <string name="mode_hint">编辑模式：拖动文字调整位置。锁定模式：文字不可拖动，点击会穿透到下方的 App。</string>
+    <string name="mode_now">当前显示：%1$s · %2$s</string>
+    <string name="mode_tip">位置会按横竖屏与屏幕大小分别保存。旋转或展开设备，即可摆放其他布局。</string>
+
+    <string name="wl_title">App 白名单</string>
+    <string name="wl_desc">仅在选中的 App 中显示文字。</string>
+    <string name="wl_count">已选择 %1$d 个应用</string>
+    <string name="wl_choose">选择应用</string>
+    <string name="wl_warn">请授予使用情况访问权限，否则白名单开启时文字将不会显示。</string>
+    <string name="wl_note">编辑模式下会忽略白名单，方便你在任意界面摆放文字。</string>
+
+    <string name="texts_title">文字</string>
+    <string name="add">添加文字</string>
+    <string name="empty">还没有文字，点击“添加文字”。</string>
+    <string name="edit">编辑</string>
+    <string name="delete">删除</string>
+    <string name="delete_q">删除这段文字？</string>
+    <string name="ok">确定</string>
+    <string name="cancel">取消</string>
+    <string name="save">保存</string>
+
+    <string name="dlg_new">新建文字</string>
+    <string name="dlg_edit">编辑文字</string>
+    <string name="hint_text">文字内容</string>
+    <string name="empty_text">请输入文字</string>
+    <string name="size">字号：%1$d sp</string>
+    <string name="opacity">不透明度：%1$d%%</string>
+    <string name="bold">粗体</string>
+    <string name="orient_lbl">显示的屏幕方向</string>
+    <string name="screen_lbl">显示的屏幕</string>
+    <string name="o_both">横竖屏</string>
+    <string name="o_p">竖屏</string>
+    <string name="o_l">横屏</string>
+    <string name="s_all">任意屏幕</string>
+    <string name="s_small">小屏</string>
+    <string name="s_large">大屏</string>
+    <string name="screen_tip">大小屏按短边 600 dp 区分，例如折叠屏的外屏与展开后的内屏。</string>
+    <string name="meta">%1$s · %2$s · %3$d sp</string>
+
+    <string name="notif_edit">编辑模式 · 可拖动</string>
+    <string name="notif_lock">锁定模式 · 点击穿透</string>
+    <string name="notif_toggle">切换模式</string>
+    <string name="notif_stop">停止</string>
+</resources>

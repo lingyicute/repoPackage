@@ -1,0 +1,173 @@
+package app.lyi.floattext;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.hardware.display.DisplayManager;
+import android.util.DisplayMetrics;
+import android.view.Display;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/** Persistence (SharedPreferences + JSON) and screen-class helpers. */
+final class Store {
+    private Store() {}
+
+    /** orient: 0 both, 1 portrait, 2 landscape. screen: 0 any, 1 small, 2 large. */
+    static final class Item {
+        String id = UUID.randomUUID().toString();
+        String text = "";
+        int size = 22, color = 0xFFFFFFFF, alpha = 100, orient, screen;
+        boolean bold;
+        /** Position fractions (x, y) for 4 slots: slot = (large ? 2 : 0) + (landscape ? 1 : 0). -1 = unset. */
+        float[] pos = {-1, -1, -1, -1, -1, -1, -1, -1};
+
+        boolean fits(boolean land, boolean large) {
+            return (orient == 0 || (orient == 2) == land) && (screen == 0 || (screen == 2) == large);
+        }
+
+        float[] posFor(int slot, int index) {
+            for (int s : new int[]{slot, slot ^ 2, slot ^ 1, slot ^ 3}) {
+                if (pos[s * 2] >= 0) return new float[]{pos[s * 2], pos[s * 2 + 1]};
+            }
+            return new float[]{0.08f, 0.12f + 0.07f * index};
+        }
+
+        JSONObject json() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("id", id).put("text", text).put("size", size).put("color", color)
+                        .put("alpha", alpha).put("orient", orient).put("screen", screen).put("bold", bold);
+                JSONArray a = new JSONArray();
+                for (float f : pos) a.put((double) f);
+                o.put("pos", a);
+            } catch (Exception ignored) {
+            }
+            return o;
+        }
+
+        static Item of(JSONObject o) {
+            Item it = new Item();
+            it.id = o.optString("id", it.id);
+            it.text = o.optString("text", "");
+            it.size = o.optInt("size", 22);
+            it.color = o.optInt("color", 0xFFFFFFFF);
+            it.alpha = o.optInt("alpha", 100);
+            it.orient = o.optInt("orient", 0);
+            it.screen = o.optInt("screen", 0);
+            it.bold = o.optBoolean("bold", false);
+            JSONArray a = o.optJSONArray("pos");
+            if (a != null) for (int i = 0; i < 8 && i < a.length(); i++) it.pos[i] = (float) a.optDouble(i, -1);
+            return it;
+        }
+
+        Item copy() {
+            return of(json());
+        }
+    }
+
+    static SharedPreferences sp(Context c) {
+        return c.getApplicationContext().getSharedPreferences("floattext", Context.MODE_PRIVATE);
+    }
+
+    static List<Item> items(Context c) {
+        List<Item> l = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(sp(c).getString("items", "[]"));
+            for (int i = 0; i < a.length(); i++) l.add(Item.of(a.getJSONObject(i)));
+        } catch (Exception ignored) {
+        }
+        return l;
+    }
+
+    static void save(Context c, List<Item> l) {
+        JSONArray a = new JSONArray();
+        for (Item it : l) a.put(it.json());
+        sp(c).edit().putString("items", a.toString()).apply();
+    }
+
+    static void upsert(Context c, Item n) {
+        List<Item> l = items(c);
+        boolean found = false;
+        for (int i = 0; i < l.size(); i++) {
+            if (l.get(i).id.equals(n.id)) {
+                // The edit dialog works on a snapshot; keep positions dragged in the meantime.
+                n.pos = l.get(i).pos;
+                l.set(i, n);
+                found = true;
+            }
+        }
+        if (!found) l.add(n);
+        save(c, l);
+    }
+
+    static void remove(Context c, String id) {
+        List<Item> l = items(c);
+        for (int i = l.size() - 1; i >= 0; i--) if (l.get(i).id.equals(id)) l.remove(i);
+        save(c, l);
+    }
+
+    static void savePos(Context c, String id, int slot, float x, float y) {
+        List<Item> l = items(c);
+        for (Item it : l) {
+            if (it.id.equals(id)) {
+                it.pos[slot * 2] = x;
+                it.pos[slot * 2 + 1] = y;
+            }
+        }
+        save(c, l);
+    }
+
+    static boolean edit(Context c) {
+        return sp(c).getBoolean("edit", false);
+    }
+
+    static void setEdit(Context c, boolean v) {
+        sp(c).edit().putBoolean("edit", v).apply();
+    }
+
+    static boolean wlOn(Context c) {
+        return sp(c).getBoolean("wlOn", false);
+    }
+
+    static void setWlOn(Context c, boolean v) {
+        sp(c).edit().putBoolean("wlOn", v).apply();
+    }
+
+    static Set<String> wl(Context c) {
+        return new HashSet<>(sp(c).getStringSet("wl", new HashSet<>()));
+    }
+
+    static void setWl(Context c, Set<String> s) {
+        sp(c).edit().putStringSet("wl", s).apply();
+    }
+
+    // ---- screen class (orientation x small/large) ----
+
+    @SuppressWarnings("deprecation")
+    static DisplayMetrics real(Context c) {
+        DisplayMetrics m = new DisplayMetrics();
+        Display d = ((DisplayManager) c.getSystemService(Context.DISPLAY_SERVICE)).getDisplay(Display.DEFAULT_DISPLAY);
+        d.getRealMetrics(m);
+        return m;
+    }
+
+    static boolean land(DisplayMetrics m) {
+        return m.widthPixels > m.heightPixels;
+    }
+
+    /** Shortest side >= 600dp: tablet or unfolded foldable inner screen. */
+    static boolean large(DisplayMetrics m) {
+        return Math.min(m.widthPixels, m.heightPixels) / m.density >= 600f;
+    }
+
+    static int slot(DisplayMetrics m) {
+        return (large(m) ? 2 : 0) + (land(m) ? 1 : 0);
+    }
+}

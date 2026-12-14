@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fallback (Android 8-11): static Material 3 baseline, light -->
+<resources>
+    <color name="md_primary">#6750A4</color>
+    <color name="md_on_primary">#FFFFFF</color>
+    <color name="md_primary_container">#EADDFF</color>
+    <color name="md_on_primary_container">#21005D</color>
+    <color name="md_surface">#FEF7FF</color>
+    <color name="md_on_surface">#1D1B20</color>
+    <color name="md_surface_container">#F3EDF7</color>
+    <color name="md_on_surface_variant">#49454F</color>
+    <color name="md_outline">#79747E</color>
+</resources>

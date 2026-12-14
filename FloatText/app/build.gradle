@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'app.lyi.floattext'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.lyi.floattext'
+        minSdk 26
+        targetSdk 35
+        // CI sets GITHUB_RUN_NUMBER so every nightly is a valid in-place upgrade of the previous one.
+        versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+        versionName '1.0.0'
+        resourceConfigurations += ['en', 'zh']
+    }
+
+    // The standard Android *debug* key (alias androiddebugkey, password "android").
+    // It is committed on purpose so every build (local or CI) is signed by the same key.
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+// Zero third-party dependencies: only the Android framework is used.
+dependencies {
+}
