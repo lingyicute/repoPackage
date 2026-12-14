@@ -277,7 +277,7 @@
     transition: background-color .14s, transform .14s var(--ease-spring), box-shadow .2s;
   }
   .cell.hr:not(.f) { background: color-mix(in oklch, var(--card-face) 78%, var(--primary-container)); }
-  .cell:not(.f):not(.m):hover { background: color-mix(in oklch, var(--card-face) 60%, var(--primary-container)); }
+  @media (hover: hover) { .cell:not(.f):not(.m):hover { background: color-mix(in oklch, var(--card-face) 60%, var(--primary-container)); } }
   .cell.f { background: var(--primary); animation: fillin .18s var(--ease-spring); }
   .cell.m::before, .cell.m::after {
     content: ""; position: absolute; left: 27%; top: calc(50% - var(--mw, 1.5px) / 2);
@@ -661,11 +661,18 @@
     // pre/suf 两张 DP 表放在同一块可复用的扁平缓冲区里（避免每次调用分配 2×(k+1) 个数组）：
     //   pre[j][p] = T[j*W + p]，suf[j][p] = T[S + j*W + p]。每次调用只读取本次已写入的格子，因此无需清零。
     let _scratch = new Uint8Array(0);
+    // 同理复用 bad / diff / canFill / canEmpty 四块辅助缓冲区（只按需增长，每次调用前清零所用区段）
+    let _aux = { n: -1, bad: null, diff: null, canFill: null, canEmpty: null };
+    function auxBuffers(n) {
+      if (_aux.n < n) _aux = { n, bad: new Int32Array(n + 1), diff: new Int32Array(n + 1), canFill: new Uint8Array(n), canEmpty: new Uint8Array(n) };
+      return _aux;
+    }
     function solveLine(cells, clue) {
       const n = cells.length, k = clue.length, W = n + 2, S = (k + 1) * W;
       if (_scratch.length < S * 2) _scratch = new Uint8Array(S * 2);
       const T = _scratch, SK = S + k * W;
-      const bad = new Int32Array(n + 1);          // 前缀中「确定为空」的个数
+      const aux = auxBuffers(n), bad = aux.bad;   // 前缀中「确定为空」的个数
+      bad[0] = 0;
       for (let i = 0; i < n; i++) bad[i + 1] = bad[i] + (cells[i] === 2 ? 1 : 0);
       const noEmpty = (a, b) => bad[b] - bad[a] === 0;
       T[0] = 1;
@@ -701,7 +708,8 @@
         }
       }
       if (!T[k * W + n]) return null;
-      const diff = new Int32Array(n + 1), canFill = new Uint8Array(n), canEmpty = new Uint8Array(n);
+      const diff = aux.diff, canFill = aux.canFill, canEmpty = aux.canEmpty;
+      diff.fill(0, 0, n + 1); canFill.fill(0, 0, n); canEmpty.fill(0, 0, n);
       for (let j = 0; j < k; j++) {
         const len = clue[j];
         for (let s = 0; s + len <= n; s++) {
@@ -1084,6 +1092,7 @@
   let clues = { rows: [], cols: [] };
   let cellEls = [], rowEls = [], colEls = [], rowDone = [], colDone = [], cellSig = [], tabbed = 0, layoutKey = '';
   let target = 0, filled = 0, history = [];
+  let solStr = '', rowUnits = 1, colCount = 1, boardMax = '';
   let phase = 'ready'; // ready → playing → won
   let started = false, hintsLeft = 0, hintsUsed = 0, cursor = 0;
   let acc = 0, lastTs = null, tickId = 0, generation = 0;
@@ -1097,6 +1106,9 @@
   const hasProgress = () => started && st.some(v => v !== 0);
 
   const timeEl = $('#time'), leftEl = $('#left');
+  // 每次落子都会调用 updateHUD / updateButtons，把 DOM 查询提到外面
+  const subtitleEl = $('#subtitle'), undoBtnEl = $('#undoBtn'), hintBtnEl = $('#hintBtn'), hintBadgeEl = $('#hintBadge');
+  const toolBtns = [...$('#toolSeg').children];
   let timeText = '';
   function renderTime() { const t = fmt(acc); if (t !== timeText) { timeText = t; timeEl.textContent = t; } }
   function tick() {
@@ -1121,7 +1133,7 @@
     if (lastTs !== null) tick();   // 先把计时结算到此刻再存档
     if (phase === 'won' || (!started && !st.some(v => v))) delete store.games[diff];
     else store.games[diff] = {
-      sol: sol.join(''), st: st.join(''), lock: lock.join(''),
+      sol: solStr, st: st.join(''), lock: lock.join(''),
       t: Math.round(acc), hl: hintsLeft, hu: hintsUsed, s: started ? 1 : 0,
     };
     save();
@@ -1151,6 +1163,7 @@
   function loadGame(mode) {
     generation++;
     stopTicker();
+    cancelDrag();                       // 上一局未结束的拖动不能带进新棋盘
     const d = DIFFS[diff];
     N = d.n;
     const g = mode === 'new' ? null : store.games[diff];
@@ -1167,7 +1180,11 @@
     }
     if (mode === 'new' || mode === 'same') delete store.games[diff];
     clues = cluesOf(sol, N);
+    solStr = sol.join('');
     target = sol.reduce((a, v) => a + v, 0);
+    // 提示栏尺寸只取决于题目本身，不必在每次 resize 时重算
+    rowUnits = Math.max(1, ...clues.rows.map(cl => (cl.length ? cl : [0]).reduce((a, v) => a + String(v).length * 0.62, 0) + Math.max(0, (cl.length || 1) - 1) * 0.45 + 1.0));
+    colCount = Math.max(1, ...clues.cols.map(cl => cl.length || 1));
     history = []; lastTs = null; phase = 'ready'; cursor = 0;
     buildBoard();
     markChips();
@@ -1233,12 +1250,10 @@
     const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
     // 宽屏下棋盘底色的边长不能超过可用高度；其余情况由宽度决定。底色恒为正方形（aspect-ratio: 1），
     // 因此横向与纵向的可用空间相同，取 clientWidth 即可。
-    if (wideMQ.matches) wrapEl.style.setProperty('--board-max', Math.max(160, innerHeight - headerEl.offsetHeight - 36) + 'px');
-    else wrapEl.style.removeProperty('--board-max');
+    const bm = wideMQ.matches ? Math.max(160, innerHeight - headerEl.offsetHeight - 36) + 'px' : '';
+    if (bm !== boardMax) { boardMax = bm; if (bm) wrapEl.style.setProperty('--board-max', bm); else wrapEl.style.removeProperty('--board-max'); }
     const side = Math.min(cardEl.clientWidth - padX, cardEl.clientHeight - padY);
     const availW = side, availH = side;
-    const rowUnits = Math.max(1, ...clues.rows.map(cl => (cl.length ? cl : [0]).reduce((a, v) => a + String(v).length * 0.62, 0) + Math.max(0, (cl.length || 1) - 1) * 0.45 + 1.0));
-    const colCount = Math.max(1, ...clues.cols.map(cl => cl.length || 1));
     const blocks = Math.ceil(N / 5);
     const dims = (cell) => {
       const fs = Math.min(18, Math.max(8, cell * 0.56));
@@ -1306,19 +1321,19 @@
 
   function updateHUD() {
     const d = DIFFS[diff];
-    $('#subtitle').textContent = `${d.name} · ${d.n}×${d.n}`;
+    subtitleEl.textContent = `${d.name} · ${d.n}×${d.n}`;
     leftEl.textContent = Math.max(0, target - filled);
     renderTime();
   }
   function updateButtons() {
     const playing = phase === 'playing';
-    $('#undoBtn').disabled = !playing || !history.length;
-    const hb = $('#hintBtn');
+    undoBtnEl.disabled = !playing || !history.length;
+    const hb = hintBtnEl;
     hb.disabled = !playing || hintsLeft <= 0;
     const label = hintsLeft > 0 ? `提示（剩余 ${hintsLeft} 次）` : '提示次数已用完';
     hb.title = label; hb.setAttribute('aria-label', label);
-    $('#hintBadge').textContent = hintsLeft;
-    [...$('#toolSeg').children].forEach(b => b.setAttribute('aria-checked', b.dataset.tool === curTool));
+    hintBadgeEl.textContent = hintsLeft;
+    toolBtns.forEach(b => b.setAttribute('aria-checked', b.dataset.tool === curTool));
   }
   function afterChange() {
     lineChime = false;
@@ -1347,7 +1362,7 @@
     const tool = e.button === 2 ? (curTool === 'fill' ? 'mark' : 'fill') : curTool;
     const t = tool === 'fill' ? 1 : 2;
     const [r0, c0] = rcOf(i);
-    drag = { pid: e.pointerId, t, val: st[i] === t ? 0 : t, r0, c0, axis: null, last: null, changes: [] };
+    drag = { pid: e.pointerId, t, val: st[i] === t ? 0 : t, r0, c0, axis: null, last: null, lastEl: null, changes: [] };
     paintDrag(i, true);
     setHlFor(i);
     cursor = i; updateTabStops();
@@ -1369,7 +1384,8 @@
     // 在窗口外松开鼠标时 pointerup 不会送达；回到窗口后若已没有按键按下，就结算这一笔而不是继续涂格
     if (e.pointerType !== 'touch' && e.buttons === 0) { endDrag(e); return; }
     const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.cell');
-    if (!el) return;
+    if (!el || el === drag.lastEl) return;   // 仍在同一格内：没有新的格子需要处理
+    drag.lastEl = el;
     let [r, c] = rcOf(+el.dataset.i);
     if (!drag.axis) {
       if (r === drag.r0 && c === drag.c0) return;
@@ -1385,11 +1401,15 @@
     if (pos !== from || drag.last === null) drag.last = pos;
     setHlFor(r * N + c);
   }
-  function endDrag(e) {
-    if (e && drag && e.pointerId !== drag.pid) return;
+  function unbindDrag() {
     removeEventListener('pointermove', moveDrag);
     removeEventListener('pointerup', endDrag);
     removeEventListener('pointercancel', endDrag);
+  }
+  function cancelDrag() { unbindDrag(); drag = null; }
+  function endDrag(e) {
+    if (e && drag && e.pointerId !== drag.pid) return;
+    unbindDrag();
     const d = drag; drag = null;
     if (!d || !d.changes.length) return;
     pushHistory(d.changes);
@@ -1558,7 +1578,9 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Escape') { if (dialogOpen) closeDialog(); closePops(); return; }
     if (dialogOpen) return;
-    const k = (e.key || '').toLowerCase();
+    // 输入法开启（key 为 Process）或非拉丁键盘布局时 e.key 不是英文字母，退回到物理键位 e.code
+    let k = (e.key || '').toLowerCase();
+    if (!/^[a-z]$/.test(k) && /^Key[A-Z]$/.test(e.code || '')) k = e.code.slice(3).toLowerCase();
     const a = document.activeElement;
     const onCell = !!(a && a.classList && a.classList.contains('cell'));
     if (e.repeat && onCell && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return; }
