@@ -650,13 +650,15 @@
     .stage-hud {
       position: absolute;
       z-index: 3;
-      top: clamp(20px, 5%, 40px);
-      left: 0;
-      right: 0;
+      /* 左上角：让出顶部圆角（--arch）的弧度，文字不会被裁掉。 */
+      top: calc(var(--arch) * .3 + 6px);
+      left: calc(var(--arch) * .3 + 6px);
+      max-width: calc(100% - var(--arch) * .6 - 12px);
       display: flex;
       flex-direction: column;
-      align-items: center;
+      align-items: flex-start;
       gap: 7px;
+      text-align: left;
       pointer-events: none;
     }
     .stage-level {
@@ -1290,6 +1292,11 @@
         if (state.phase === 'done' || state.phase === 'over' || state.phase === 'ready' || !(state.level > 1 || state.elapsed > 0 || state.fails > 0)) { removeKey(STORAGE.game); return; }
         writeJSON(STORAGE.game, { mode: state.mode, level: state.level, elapsed: Math.round(state.elapsed), fails: state.fails, perfects: state.perfects, cleared: state.cleared });
       }
+      // 落刀动画期间（phase === 'cut'）如果页面被隐藏 / 关闭，rAF 会停掉，结算被推迟；
+      // 此时存档还停在落刀之前，会让无尽模式“失手后刷新页面又能接着玩”。先把这一刀结算掉再存档。
+      function settleCut() {
+        if (state.phase === 'cut' && cut) afterCut();
+      }
       function startLevel() {
         const p = params(levelIndex());
         const shape = makeShape(p);
@@ -1352,6 +1359,7 @@
         if (state.phase !== 'play' || state.paused || modalOpen || !cur) return;
         const rot = rotatePts(cur.pts, cur.angle);
         const total = polyArea(rot);
+        cur.spawn = 1;   // 出生动画未结束就落刀时，整图要先回到满尺寸，否则刀光期间的图形比切下来的两半小
         const left = clipHalf(rot, true), right = clipHalf(rot, false);
         const frac = polyArea(left) / total;
         const dev = Math.abs(frac - 0.5) * 100;
@@ -1766,6 +1774,7 @@
           if (modalOpen) return;
           const onControl = e.target instanceof Element && e.target !== els.stage && e.target.closest('button, a, input, [role="radio"]');
           const k = e.key.toLowerCase();
+          if ((k === 'p' || k === 'r') && e.repeat) { e.preventDefault(); return; }
           if (k === 'p') { e.preventDefault(); if (state.paused) resumeGame(); else pauseGame(); return; }
           if (k === 'r') { e.preventDefault(); requestRestart(); return; }
           if (onControl) return;
@@ -1777,8 +1786,8 @@
           }
         });
 
-        document.addEventListener('visibilitychange', () => { if (document.hidden) { pauseGame(); saveGame(); } });
-        window.addEventListener('pagehide', saveGame);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) { settleCut(); pauseGame(); saveGame(); } });
+        window.addEventListener('pagehide', () => { settleCut(); saveGame(); });
         window.addEventListener('resize', resizeCanvas);
         if ('ResizeObserver' in window) new ResizeObserver(resizeCanvas).observe(els.stage);
       }

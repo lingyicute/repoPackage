@@ -1,4 +1,8 @@
 <div align="center">
+<br>
+<br>
+<br>
+<br>
 
 <img src="assets/icon.svg" alt="YiSlice Logo" width="96" height="96">
 
@@ -14,6 +18,9 @@ Made with ❤️ by [lingyicute](https://github.com/lingyicute).
 [![Single File about 165 KB](https://img.shields.io/badge/Single%20File-about%20165%20KB-blue)](index.html)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#)
 [![No Ads No Tracking](https://img.shields.io/badge/Ads%20%26%20Trackers-Zero-brightgreen)](#)
+<br>
+<br>
+<br>
 
 </div>
 
