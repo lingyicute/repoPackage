@@ -1,0 +1,6 @@
+<svg width="96" height="96" xmlns="http://www.w3.org/2000/svg" aria-label="YiSlice">
+  <title>YiSlice</title>
+  <rect width="96" height="96" rx="22" fill="#683B9B"/>
+  <path d="M46 16 28 24 17 42l4 22 16 14 9 2Z" fill="#FFFFFF"/>
+  <path d="M52 16l17 9 11 18-5 20-14 14-9 1Z" fill="#FFFFFF" fill-opacity="0.62"/>
+</svg>
