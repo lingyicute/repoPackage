@@ -4,7 +4,8 @@
 
   pip install -r requirements-dev.txt
   python3 scripts/subset_font.py                      # 子集化并原子更新 index.html
-  python3 scripts/subset_font.py --check              # 只报告，不写文件
+  python3 scripts/subset_font.py --check              # 只报告，不写文件；内嵌字体过期时退出码为 1（可用于 CI）
+  python3 scripts/subset_font.py --force              # 即使字符集没变也重新生成（例如调整了子集化参数）
   python3 scripts/subset_font.py --ttf Nebulove.woff2 # 使用本地完整字体，不下载
 
 做法：收集页面里所有可能渲染出来的字符（正文、属性、JS 字符串；会去掉 CSS/JS 注释），
@@ -35,6 +36,9 @@ BLOCK_RE = re.compile(
 CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 JS_LINE_COMMENT_RE = re.compile(r"^\s*//.*$", re.M)
+# 行尾注释：`//` 前必须是空白（排除 https://），且注释内不含引号 / 反引号（排除字符串里的 " // "）。
+JS_TRAIL_COMMENT_RE = re.compile(r"(?<=\s)//[^\n'\"`]*$", re.M)
+FONT_DATA_RE = re.compile(r"data:font/woff2;[^,]*;base64,([A-Za-z0-9+/=]+)")
 
 
 def collect_chars(html: str) -> set:
@@ -43,8 +47,21 @@ def collect_chars(html: str) -> set:
     body = HTML_COMMENT_RE.sub("", body)
     body = CSS_COMMENT_RE.sub("", body)
     body = JS_LINE_COMMENT_RE.sub("", body)
+    body = JS_TRAIL_COMMENT_RE.sub("", body)
     chars = {ch for ch in body if ord(ch) > 126 and ch not in "\r\n\t"}
     return chars | ASCII | PUNCT
+
+
+def embedded_codepoints(html: str):
+    """读出页面里当前内嵌字体实际包含的码点；读不出来（没有内嵌 / 缺 fontTools 依赖）返回 None。"""
+    m = BLOCK_RE.search(html)
+    d = FONT_DATA_RE.search(m.group(0)) if m else None
+    if not d:
+        return None
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(io.BytesIO(base64.b64decode(d.group(1))))
+    return {chr(c) for c in font.getBestCmap()}
 
 
 def load_font(path):
@@ -67,6 +84,10 @@ def subset(font, chars: set) -> bytes:
     options.name_IDs = [1, 2, 3, 4, 6]
     options.notdef_outline = True
     options.glyph_names = False
+    # 页面只在现代浏览器的屏幕渲染里使用：去掉 TrueType 指令（hinting）可以减小体积，
+    # DSIG / gasp 这类只对旧式光栅化有意义的表也不需要。
+    options.hinting = False
+    options.drop_tables = list(options.drop_tables) + [t for t in ("DSIG", "gasp") if t not in options.drop_tables]
     sub = ftsubset.Subsetter(options)
     sub.populate(unicodes=[ord(c) for c in sorted(chars)])
     sub.subset(font)
@@ -97,7 +118,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--html", default=str(DEFAULT_HTML), help="目标页面（默认 ../index.html）")
     ap.add_argument("--ttf", help="本地完整字体（woff2/ttf），不下载")
-    ap.add_argument("--check", action="store_true", help="只报告，不写入")
+    ap.add_argument("--check", action="store_true", help="只报告，不写入；内嵌字体过期则退出码为 1")
+    ap.add_argument("--force", action="store_true", help="字符集未变化时也重新生成")
     args = ap.parse_args()
 
     html_path = Path(args.html)
@@ -118,8 +140,22 @@ def main() -> int:
     if missing:
         print("缺字示例：" + "".join(missing[:60]))
     print(f"子集 {len(woff2) / 1024:.1f} KB woff2（原始 {size / 1024:.1f} KB）。")
+    have = embedded_codepoints(html)
+    want = {c for c in covered}
+    stale = have is None or not want <= have or bool(have - want - {chr(0)})
+    if have is not None:
+        lack = sorted(want - have)
+        extra = sorted(have - want - {chr(0)})
+        print(f"当前内嵌字体：{len(have)} 个码点；缺少 {len(lack)} 个、多余 {len(extra)} 个。")
+        if lack:
+            print("  缺少：" + "".join(lack[:60]))
+        if extra:
+            print("  多余：" + "".join(extra[:60]))
     if args.check:
-        print("--check：未写入任何文件。")
+        print("--check：未写入任何文件。" + ("内嵌字体已过期，请运行 scripts/subset_font.py。" if stale else "内嵌字体是最新的。"))
+        return 1 if stale else 0
+    if not stale and not args.force:
+        print("字体已是最新，无需改动（需要强制重新生成请加 --force）。")
         return 0
 
     new_html = BLOCK_RE.sub(lambda _m: block, html, count=1)

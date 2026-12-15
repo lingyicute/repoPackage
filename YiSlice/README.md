@@ -15,7 +15,7 @@ Made with ❤️ by [lingyicute](https://github.com/lingyicute).
 \[🇺🇸 English\] • [🇨🇳 简体中文](README.zh-CN.md) • [🌐 Source Code](index.html) • [🐛 Report Bug](https://github.com/lingyicute/YiSlice/issues)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-orange.svg)](#-license)
-[![Single File about 165 KB](https://img.shields.io/badge/Single%20File-about%20165%20KB-blue)](index.html)
+[![Single File about 164 KB](https://img.shields.io/badge/Single%20File-about%20164%20KB-blue)](index.html)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#)
 [![No Ads No Tracking](https://img.shields.io/badge/Ads%20%26%20Trackers-Zero-brightgreen)](#)
 <br>
@@ -71,7 +71,7 @@ An irregular shape spins around its centre of mass with a vertical blade standin
 1. **Why a shape always has a solution.** With θ the rotation and f(θ) the left area fraction, f is continuous and f(θ + π) = 1 − f(θ), so f hits 50% at least twice per turn. The real question is whether the window is wide enough.
 2. **Calibrating by window, not just by parameters.** Shrinking the tolerance alone doesn't work: a near-regular polygon is balanced at every angle. Difficulty is therefore speed + irregularity (including a three-lobe term that sets how far the split swings) + tolerance, and shape generation rejects candidates by widest window and hit share.
 3. **A resolution-independent world.** The stage is always **400 logical units** wide; the canvas is scaled to fit (DPR capped at 2.5).
-4. **Synthesised audio, embedded type.** The "Nebulove" typeface is embedded as a **~54 KB subset** produced by `scripts/subset_font.py`.
+4. **Synthesised audio, embedded type.** The "Nebulove" typeface is embedded as a **~51 KB subset** produced by `scripts/subset_font.py`.
 
 ## 🚀 Play It Now
 

@@ -15,7 +15,7 @@ Made with ❤️ by [lingyicute](https://github.com/lingyicute).
 [🇺🇸 English](README.md) • 🇨🇳 简体中文 • [🌐 源码](index.html) • [🐛 反馈问题](https://github.com/lingyicute/YiSlice/issues)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-orange.svg)](#-许可证)
-[![Single File about 165 KB](https://img.shields.io/badge/Single%20File-about%20165%20KB-blue)](index.html)
+[![Single File about 164 KB](https://img.shields.io/badge/Single%20File-about%20164%20KB-blue)](index.html)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#)
 [![No Ads No Tracking](https://img.shields.io/badge/Ads%20%26%20Trackers-Zero-brightgreen)](#)
 <br>
@@ -102,7 +102,7 @@ Made with ❤️ by [lingyicute](https://github.com/lingyicute).
 
 ### 4. 现场合成的音效，内嵌的字体
 
-声音由 Web Audio API 生成。“Nebulove”字体以约 **54 KB 的子集** 内嵌，由 `scripts/subset_font.py` 根据页面实际渲染的字形生成，所以连字体都不用联网获取。
+声音由 Web Audio API 生成。“Nebulove”字体以约 **51 KB 的子集** 内嵌，由 `scripts/subset_font.py` 根据页面实际渲染的字形生成，所以连字体都不用联网获取。
 
 ## 🚀 现在就玩
 
