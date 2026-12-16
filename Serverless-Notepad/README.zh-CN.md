@@ -1,3 +1,7 @@
+<br>
+<br>
+<br>
+<br>
 <div align="center">
 
 # 📝 小小记事本 Pro
@@ -14,8 +18,9 @@
 **[🌐介绍站点](https://introduce.np.92li.uk)  ·  [🚀 在线体验](https://np.92li.uk)**
 
 </div>
-
----
+<br>
+<br>
+<br>
 
 ## ✨ 这是什么？
 

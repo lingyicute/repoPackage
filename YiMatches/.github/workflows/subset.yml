@@ -1,7 +1,7 @@
 name: Font Subset
 
 # 自动维护 index.html 内嵌的 Nebulove（XNN）字体子集。
-# 触发：页面或子集脚本变化时；每周一次（跟进 Nebulove 上游字体更新）；也可手动运行。
+# 触发：页面或子集脚本变化时；也可手动运行。
 # 只有"字形集合"真的变化才会提交，避免因 fonttools 版本/时间戳不同造成的无意义提交。
 on:
   push:
@@ -10,8 +10,6 @@ on:
       - "index.html"
       - "scripts/subset_font.py"
       - ".github/workflows/subset.yml"
-  schedule:
-    - cron: "23 3 * * 1"
   workflow_dispatch:
 
 permissions:

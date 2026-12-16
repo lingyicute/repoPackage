@@ -41,14 +41,21 @@ JS_TOKEN_RE = re.compile(
 )
 
 
+# 只通过 aria-label 暴露给读屏软件、从不绘制到页面上的文案：
+#   PALETTES 里的 `label: '紫'` 等只拼进 aria-label（'配色·' + label），色块本身是纯色圆点。
+# 不把这些字收进子集；其余位置若真的把它们渲染出来，仍会经由别处的文本被收录。
+ARIA_ONLY_LABEL_RE = re.compile(r"(\bid:\s*'[a-z]+',\s*label:\s*)'[^']*'")
+
+
 def strip_non_render_text(html: str) -> str:
-    """剔除不会渲染的文字：HTML 注释、<meta>、<style>、<script> 中的注释，并还原字符实体。"""
+    """剔除不会渲染的文字：HTML 注释、<meta>、<style>、<script> 中的注释、仅供读屏的调色板标签，并还原字符实体。"""
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
     html = re.sub(r"<style\b[^>]*>.*?</style>", "", html, flags=re.S | re.I)
     html = re.sub(r"<meta\b[^>]*>", "", html, flags=re.S | re.I)
 
     def _js(m: re.Match) -> str:
-        return JS_TOKEN_RE.sub(lambda tok: tok.group(1) or " ", m.group(1))
+        code = JS_TOKEN_RE.sub(lambda tok: tok.group(1) or " ", m.group(1))
+        return ARIA_ONLY_LABEL_RE.sub(r"\1''", code)
 
     stripped = re.sub(r"<script\b[^>]*>(.*?)</script>", _js, html, flags=re.S | re.I)
     return html_lib.unescape(stripped)
