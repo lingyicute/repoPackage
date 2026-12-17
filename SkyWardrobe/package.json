@@ -1,0 +1,22 @@
+{
+  "name": "sky-wardrobe",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "光遇衣柜：浏览器里的 3D 换装预览",
+  "scripts": {
+    "assets": "node tools/build-assets.mjs",
+    "dev": "vite",
+    "build": "node tools/build-assets.mjs && vite build",
+    "preview": "vite preview"
+  },
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "dependencies": {
+    "sharp": "^0.35.6",
+    "three": "^0.187.0",
+    "vite": "^8.4.4"
+  }
+}

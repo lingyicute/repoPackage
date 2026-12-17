@@ -1,0 +1,5 @@
+node_modules/
+dist/
+# 构建产物：npm run assets 生成
+public/assets/
+.DS_Store

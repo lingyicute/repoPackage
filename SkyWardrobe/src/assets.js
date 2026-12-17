@@ -1,0 +1,141 @@
+// 资源加载：catalog、网格、贴图、动画库。
+//
+// - 下载/解码走 Worker；
+// - 同一个 URL 只请求一次（缓存的是 Promise）；
+// - 贴图总共只有几十张，常驻；几何体做 LRU，当前穿着的不会被淘汰；
+// - prefetch() 给「悬停预取」用，只下载和构建，不占 GPU（首次渲染时才上传）。
+import * as THREE from 'three';
+import { fetchBuffer, fetchBitmap } from './asset-io.js';
+
+const ROOT = new URL('assets/', document.baseURI).href;
+export const assetUrl = (rel) => ROOT + rel;
+export const iconUrl = (name) => (name ? assetUrl('i/' + name) : '');
+
+// Worker 客户端
+let worker = null;
+let nextId = 1;
+const pending = new Map();
+try {
+  worker = new Worker(new URL('./asset-worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = ({ data: { id, result, error } }) => {
+    const p = pending.get(id);
+    pending.delete(id);
+    if (error) p.reject(new Error(error)); else p.resolve(result);
+  };
+  worker.onerror = () => { // Worker 挂了：让后续请求走主线程
+    worker = null;
+    for (const p of pending.values()) p.reject(new Error('worker crashed'));
+    pending.clear();
+  };
+} catch { worker = null; }
+
+function request(kind, relUrl) {
+  const url = assetUrl(relUrl);
+  if (!worker) return kind === 'bitmap' ? fetchBitmap(url) : fetchBuffer(url);
+  return new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, kind, url });
+  });
+}
+
+// catalog
+export async function loadCatalog() {
+  const res = await fetch(assetUrl('catalog.json'));
+  if (!res.ok) throw new Error('catalog.json 加载失败 ' + res.status);
+  return res.json();
+}
+
+// 贴图（常驻）
+const textures = new Map();
+export function loadTexture(rel) {
+  if (!rel) return Promise.resolve(null);
+  let p = textures.get(rel);
+  if (!p) {
+    p = request('bitmap', rel).then((bitmap) => {
+      const tex = new THREE.Texture(bitmap);
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.flipY = false; // 位图第一行 = v 的起点，和构建时的 RGBA 行序一致
+      tex.generateMipmaps = false;
+      tex.minFilter = tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      tex.userData.url = rel;
+      tex.onUpdate = () => bitmap.close(); // 上传完 GPU 就不需要 CPU 侧的位图了
+      return tex;
+    });
+    p.catch(() => textures.delete(rel));
+    textures.set(rel, p);
+  }
+  return p;
+}
+
+// 几何体（LRU）
+const MAX_GEOMETRIES = 48;
+const geometries = new Map();   // rel → { promise, refs }
+
+function buildGeometry(buf) {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== 0x314d4b53) throw new Error('不是 SKM 文件'); // 'SKM1'
+  const headerLen = dv.getUint32(4, true);
+  const h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, headerLen)));
+  const base = 8 + headerLen;
+  const n = h.count;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, base + h.at.position, n * 3), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(buf, base + h.at.normal, n * 4), 4, true));
+  if (h.uv === 'f16') geo.setAttribute('uv', new THREE.Float16BufferAttribute(new Uint16Array(buf, base + h.at.uv, n * 2), 2));
+  else if (h.uv === 'f32') geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(buf, base + h.at.uv, n * 2), 2));
+  if (h.uv1) geo.setAttribute('auv1', new THREE.Float16BufferAttribute(new Uint16Array(buf, base + h.at.uv1, n * 2), 2));
+  if (h.skinned) {
+    geo.setAttribute('boneIndices', new THREE.BufferAttribute(new Uint8Array(buf, base + h.at.bone, n * 4), 4));
+    geo.setAttribute('boneWeights', new THREE.BufferAttribute(new Uint8Array(buf, base + h.at.weight, n * 4), 4, true));
+  }
+  const IndexArray = h.index32 ? Uint32Array : Uint16Array;
+  geo.setIndex(new THREE.BufferAttribute(new IndexArray(buf, base + h.at.index, h.indexCount), 1));
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3(...h.bbox.slice(0, 3)), new THREE.Vector3(...h.bbox.slice(3)));
+  geo.userData.url = null;
+  return geo;
+}
+
+export function loadGeometry(rel) {
+  let e = geometries.get(rel);
+  if (e) { geometries.delete(rel); geometries.set(rel, e); return e.promise; } // 刷新 LRU 位置
+  e = { refs: 0, promise: null };
+  e.promise = request('buffer', rel).then(buildGeometry).then((g) => { g.userData.url = rel; return g; });
+  e.promise.catch(() => geometries.delete(rel));
+  geometries.set(rel, e);
+  trim();
+  return e.promise;
+}
+export const retainGeometry = (rel) => { const e = geometries.get(rel); if (e) e.refs++; };
+export function releaseGeometry(rel) {
+  const e = geometries.get(rel);
+  if (e) e.refs = Math.max(0, e.refs - 1);
+  trim();
+}
+function trim() {
+  if (geometries.size <= MAX_GEOMETRIES) return;
+  for (const [rel, e] of geometries) {
+    if (geometries.size <= MAX_GEOMETRIES) break;
+    if (e.refs > 0) continue;
+    geometries.delete(rel);
+    e.promise.then((g) => g.dispose(), () => {});
+  }
+}
+
+// 动画库
+const banks = new Map();
+/** 返回 Float32Array：[帧][骨槽][16] */
+export function loadBank(rel) {
+  if (!banks.has(rel)) banks.set(rel, request('buffer', rel).then((b) => new Float32Array(b)));
+  return banks.get(rel);
+}
+
+// 悬停预取
+export function prefetch(item) {
+  if (!item || item.none) return;
+  loadGeometry(item.mesh).catch(() => {});
+  loadTexture(item.diffuse).catch(() => {});
+  loadTexture(item.light).catch(() => {});
+}
