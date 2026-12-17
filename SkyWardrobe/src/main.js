@@ -23,13 +23,13 @@ function presetToLighting(p) {
 
 async function main() {
   const catalog = await loadCatalog();
+  // 槽位以 catalog 的分组为准（兼容缺少 type 字段的旧 catalog / 缓存）
+  for (const s of catalog.slots) for (const it of s.items) it.type = s.key;
   const slotItems = (key) => catalog.slots.find((s) => s.key === key)?.items ?? [];
 
-  // 初始穿搭：默认身体 + 第一个发型
-  const defaultOutfit = () => ({
-    body: slotItems('body').find((i) => i.isDefault && !i.none),
-    hair: slotItems('hair').find((i) => !i.none),
-  });
+  // 初始穿搭：默认身体 + 默认发型
+  const defaultOf = (key) => slotItems(key).find((i) => i.isDefault && !i.none) ?? slotItems(key).find((i) => !i.none);
+  const defaultOutfit = () => ({ body: defaultOf('body'), hair: defaultOf('hair') });
 
   // viewer / character 在 UI 之后创建（FPS 指示器要用 ui），回调里用到它们时都已经就绪
   let viewer, character;
@@ -37,13 +37,15 @@ async function main() {
     onHover: prefetch,
     async onPick(item) {
       playSfx('ObjectSelect');
-      await wear(item.none ? null : item, item.type);
+      const slot = item.type;
+      // 身体不能空着：选「无」时换回默认款
+      await wear(item.none ? (slot === 'body' ? defaultOf('body') : null) : item, slot);
       playSfx('cloth_3_' + (1 + Math.floor(Math.random() * 4)));
-      character.playActFor(item.type);
+      character.playActFor(slot);
     },
     async onUnwear(slot) {
       // 身体不能空着，脱下就换回默认款
-      await wear(slot === 'body' ? defaultOutfit().body : null, slot);
+      await wear(slot === 'body' ? defaultOf('body') : null, slot);
     },
   });
 

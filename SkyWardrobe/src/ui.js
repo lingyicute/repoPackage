@@ -85,7 +85,8 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
   }
 
   function markActive() {
-    const id = worn[category]?.id;
+    // 该分类没穿东西时，高亮「无」选项
+    const id = worn[category]?.id ?? itemsOf.get(category)?.find((i) => i.none)?.id;
     for (const [bid, btn] of buttons) {
       const active = bid === id;
       btn.classList.toggle('is-active', active);

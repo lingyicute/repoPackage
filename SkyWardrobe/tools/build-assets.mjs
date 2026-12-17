@@ -185,6 +185,7 @@ for (const key of SLOTS) {
     const o = it.offsets || {};
     list.push(clean({
       id: it.name,
+      type: key, // 槽位：前端靠它决定穿到哪个部位，缺了会导致所有物品挤进同一个槽
       label: it.label || it.name,
       none: it.none || undefined,
       isDefault: it.isDefault || undefined,
