@@ -6,7 +6,7 @@ export async function exportOBJ(character) {
   const pose = character.player.data;
   const textures = new Map(); // texture → 文件名
   const files = [];
-  let obj = '# SKY 衣柜 OBJ 导出\nmtllib model.mtl\n';
+  let obj = '# Sky 衣橱 OBJ 导出\nmtllib model.mtl\n';
   let mtl = '';
   let offset = 0;
 

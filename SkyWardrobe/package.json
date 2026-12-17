@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "光遇衣柜：浏览器里的 3D 换装预览",
+  "description": "光遇衣橱：浏览器里的 3D 换装预览",
   "scripts": {
     "assets": "node tools/build-assets.mjs",
     "dev": "vite",

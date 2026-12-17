@@ -9,7 +9,7 @@ const round6 = (v) => Math.round(v * 1e6) / 1e6;
 
 class GlbWriter {
   json = {
-    asset: { version: '2.0', generator: 'SKY 衣柜' }, scene: 0, scenes: [{ nodes: [] }],
+    asset: { version: '2.0', generator: 'Sky 衣橱' }, scene: 0, scenes: [{ nodes: [] }],
     nodes: [], meshes: [], skins: [], materials: [], textures: [], images: [],
     samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }],
     buffers: [{ byteLength: 0 }], bufferViews: [], accessors: [],

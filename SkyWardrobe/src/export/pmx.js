@@ -58,7 +58,7 @@ export async function exportPMX(character) {
   w.f32(2.0);
   w.u8(8); w.u8(0); w.u8(0);               // 8 个配置字节：UTF-16LE，无附加 UV
   for (let i = 0; i < 6; i++) w.u8(4);     // 各类索引宽度 4 字节
-  for (const s of ['SKY 衣柜', 'SKY Wardrobe', 'Sky outfit export', 'Exported from SKY Wardrobe']) w.str(s);
+  for (const s of ['Sky 衣橱', 'SKY Wardrobe', 'Sky outfit export', 'Exported from SKY Wardrobe']) w.str(s);
 
   // 顶点
   w.u32(baked.reduce((n, p) => n + p.b.count, 0));
