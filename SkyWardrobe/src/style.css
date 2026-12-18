@@ -369,6 +369,8 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   gap: 6px;
   padding: 8px;
   align-content: start;
+  /* 行高按内容（图标是正方形）撑开；否则网格高度确定时 auto 行会被压扁，所有物品挤成一团 */
+  grid-auto-rows: max-content;
   scrollbar-width: thin;
   scrollbar-color: rgba(232,226,208,.12) transparent;
 }
@@ -402,7 +404,9 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   cursor: pointer;
   transition: border-color .12s, background .12s, transform .12s;
   padding: 0;
+  /* 不能用 overflow:hidden：它会让网格子项的自动最小高度变成 0，行被压扁；clip 不会 */
   overflow: hidden;
+  overflow: clip;
 }
 .item-btn:hover {
   background: rgba(232,226,208,.1);
