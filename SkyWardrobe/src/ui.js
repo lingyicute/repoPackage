@@ -374,6 +374,14 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-pressed', String(on));
     },
+    setQuality(tier) {
+      const btn = $('#btnQuality');
+      if (!btn || !tier) return;
+      btn.textContent = `画质 ${tier.label}`;
+      btn.className = `tool-btn tool-btn--label tool-btn--quality is-${tier.id}`;
+      btn.title = `当前画质：${tier.label}（${tier.desc}），点击切换`;
+      btn.setAttribute('aria-label', btn.title);
+    },
     bind(id, fn) { $('#' + id).addEventListener('click', fn); },
     toggleAspect(force) {
       const portrait = force === undefined

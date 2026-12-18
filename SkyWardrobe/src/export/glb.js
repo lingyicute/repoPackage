@@ -43,7 +43,7 @@ class GlbWriter {
   indices(idx) {
     let maxIdx = 0;
     for (let i = 0; i < idx.length; i++) if (idx[i] > maxIdx) maxIdx = idx[i];
-    const big = maxIdx > 65535;
+    const big = maxIdx >= 65535;
     return this.accessor(big ? Uint32Array.from(idx) : Uint16Array.from(idx), big ? UINT : USHORT, 'SCALAR', idx.length);
   }
   image(png) {

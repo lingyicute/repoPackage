@@ -10,11 +10,11 @@ import { Bloom } from './postfx.js';
 import { sharedUniforms } from './materials.js';
 import { IDLE_ANIM_LINGER } from './config.js';
 
-// 画质档位。帧率持续偏低就自动往下掉一档
-const TIERS = [
-  { pixelRatio: 1.5, bloom: true },
-  { pixelRatio: 1.0, bloom: true },
-  { pixelRatio: 0.75, bloom: false },
+// 画质档位。未手动锁定时，帧率持续偏低会自动往下掉一档
+export const QUALITY_TIERS = [
+  { id: 'high', label: '高', pixelRatio: 1.5, bloom: true, samples: 4, desc: '1.5x 分辨率 · 泛光 · 4x MSAA' },
+  { id: 'medium', label: '中', pixelRatio: 1.0, bloom: true, samples: 2, desc: '1.0x 分辨率 · 泛光 · 2x MSAA' },
+  { id: 'low', label: '低', pixelRatio: 0.75, bloom: false, samples: 0, desc: '0.75x 分辨率 · 关闭泛光' },
 ];
 
 const CAMERA_HOME = [0, 0.5, -2.2];
@@ -26,10 +26,12 @@ function detectLowEnd() {
   return mem <= 4 || cores <= 4 || matchMedia('(pointer: coarse)').matches;
 }
 
-export function createViewer(canvas, container, { onFps, onContextRestored } = {}) {
+export function createViewer(canvas, container, { onFps, onContextRestored, onQualityChange, quality } = {}) {
   THREE.ColorManagement.enabled = false; // 着色器自己做 tonemap 和 sRGB 编码
   const lowEnd = detectLowEnd();
-  let tier = lowEnd ? 1 : 0;
+  const hasInitialQuality = Number.isInteger(quality) && quality >= 0 && quality < QUALITY_TIERS.length;
+  let tier = hasInitialQuality ? quality : (lowEnd ? 1 : 0);
+  let autoDowngrade = !hasInitialQuality;
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !lowEnd, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -74,16 +76,17 @@ export function createViewer(canvas, container, { onFps, onContextRestored } = {
   let bloom = null;
   let wantGlow = false;
   let dirty = true, raf = 0, inFrame = false, keepGoing = false, asleep = true;
-  let last = performance.now(), lastActive = last, lastFx = 0, fxTime = 0;
+  let last = performance.now(), lastActive = last, lastFx = 0, fxTime = 0, appliedFxTime = 0;
   const animatedMaterials = new Set();   // 只有这些材质的 uTime 会被更新
   let tick = () => false;                // 角色的逐帧更新，返回是否还要继续
 
   let slowFrames = 0, fpsFrames = 0, fpsSince = last;
 
   function applyQuality() {
-    const q = TIERS[tier];
+    const q = QUALITY_TIERS[tier];
+    const samples = q.samples;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pixelRatio));
-    if (!q.bloom && bloom) {
+    if (bloom && (!q.bloom || bloom.samples !== samples)) {
       bloom.dispose();
       bloom = null;
     }
@@ -139,21 +142,30 @@ export function createViewer(canvas, container, { onFps, onContextRestored } = {
       fxTime += Math.min(dt, 0.05);
       if (now - lastFx >= 33) { // 布料/星光 30fps 就够了
         lastFx = now;
-        for (const m of animatedMaterials) m.uniforms.uTime.value = fxTime;
+        appliedFxTime = fxTime;
+        for (const m of animatedMaterials) m.uniforms.uTime.value = appliedFxTime;
         dirty = true;
       }
     }
 
     if (dirty) {
+      for (const m of animatedMaterials) {
+        if (m.uniforms.uTime.value !== appliedFxTime) m.uniforms.uTime.value = appliedFxTime;
+      }
       dirty = false;
       draw();
       fpsFrames++;
     }
 
-    // 全速渲染时统计帧率；持续低于 ~36fps 就降档
-    if (spinning || animating) {
+    // 全速渲染时统计帧率；未手动锁定时，持续低于 ~36fps 就降档
+    if (autoDowngrade && (spinning || animating)) {
       slowFrames = dt > 0.045 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
-      if (slowFrames > 60 && tier < TIERS.length - 1) { tier++; slowFrames = 0; applyQuality(); }
+      if (slowFrames > 60 && tier < QUALITY_TIERS.length - 1) {
+        tier++;
+        slowFrames = 0;
+        applyQuality();
+        onQualityChange?.(tier, QUALITY_TIERS[tier]);
+      }
     } else slowFrames = 0;
 
     if (now - fpsSince >= 500) {
@@ -171,9 +183,10 @@ export function createViewer(canvas, container, { onFps, onContextRestored } = {
   }
 
   function draw() {
-    const useBloom = TIERS[tier].bloom && wantGlow;
+    const q = QUALITY_TIERS[tier];
+    const useBloom = q.bloom && wantGlow;
     if (useBloom) {
-      bloom ??= new Bloom(renderer, { samples: lowEnd ? 2 : 4 });
+      bloom ??= new Bloom(renderer, { samples: q.samples });
       bloom.render(scene, camera);
     } else {
       renderer.setRenderTarget(null);
@@ -193,6 +206,8 @@ export function createViewer(canvas, container, { onFps, onContextRestored } = {
   const onCtxRestored = () => {
     // 先让调用方把依赖旧上下文的资源准备好（同步部分），再重绘
     const ready = Promise.resolve(onContextRestored?.()).catch(() => {});
+    bloom?.dispose();
+    bloom = null;
     applyQuality();
     invalidate();
     ready.then(invalidate);
@@ -243,6 +258,17 @@ export function createViewer(canvas, container, { onFps, onContextRestored } = {
       renderer.dispose();
     },
     resize,
+    setQuality(nextTier, { auto = false } = {}) {
+      const clamped = Math.max(0, Math.min(QUALITY_TIERS.length - 1, Number(nextTier) || 0));
+      autoDowngrade = auto;
+      slowFrames = 0;
+      if (clamped !== tier) {
+        tier = clamped;
+        applyQuality();
+        onQualityChange?.(tier, QUALITY_TIERS[tier]);
+      }
+      return tier;
+    },
     get quality() { return tier; },
   };
 }

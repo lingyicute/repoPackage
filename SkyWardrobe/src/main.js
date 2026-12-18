@@ -1,11 +1,13 @@
 import './style.css';
 import { loadCatalog, prefetch, restoreTextures } from './assets.js';
-import { createViewer } from './viewer.js';
+import { createViewer, QUALITY_TIERS } from './viewer.js';
 import { Character } from './character.js';
 import { createUi } from './ui.js';
 import { createLightPanel } from './light-panel.js';
 import { playSfx, isMuted, setMuted } from './sfx.js';
 import { ENV_ORDER, ENV_PRESETS } from './config.js';
+
+const QUALITY_KEY = 'sky-wardrobe-quality';
 
 const $ = (s) => document.querySelector(s);
 
@@ -64,7 +66,20 @@ async function main() {
     },
   });
 
-  viewer = createViewer($('#canvas'), $('.viewport'), { onFps: (v) => ui.setFps(v), onContextRestored: restoreTextures });
+  let savedQuality = null;
+  try {
+    const raw = localStorage.getItem(QUALITY_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed < QUALITY_TIERS.length) savedQuality = parsed;
+    }
+  } catch {}
+  viewer = createViewer($('#canvas'), $('.viewport'), {
+    onFps: (v) => ui.setFps(v),
+    onContextRestored: restoreTextures,
+    quality: savedQuality,
+    onQualityChange: (_, t) => ui.setQuality(t),
+  });
   character = new Character(viewer, catalog.anim);
 
   async function wear(item, slot) {
@@ -103,11 +118,17 @@ async function main() {
   let spinning = viewer.controls.autoRotate;
   ui.setSpin(spinning);
   ui.setMute(isMuted());
+  ui.setQuality(QUALITY_TIERS[viewer.quality]);
   ui.bind('btnEnv', () => selectEnv((envIndex + 1) % ENV_ORDER.length));
   ui.bind('btnLight', () => panel.toggle());
   ui.bind('btnSpin', () => { spinning = !spinning; viewer.setSpin(spinning); ui.setSpin(spinning); });
   ui.bind('btnReset', () => viewer.resetCamera());
   ui.bind('btnMute', () => ui.setMute(setMuted(!isMuted())));
+  ui.bind('btnQuality', () => {
+    const next = (viewer.quality + 1) % QUALITY_TIERS.length;
+    viewer.setQuality(next);
+    try { localStorage.setItem(QUALITY_KEY, String(next)); } catch {}
+  });
   ui.bind('btnAspect', () => {
     if (window.innerWidth <= 768) return;
     ui.toggleAspect();

@@ -192,6 +192,12 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   background: rgba(255,190,80,.15);
   box-shadow: 0 0 0 1.5px rgba(255,210,130,.3);
 }
+.tool-btn--quality.is-high {
+  border-color: rgba(224,195,157,.55);
+  color: var(--highlight);
+}
+.tool-btn--quality.is-medium { border-color: rgba(232,226,208,.28); }
+.tool-btn--quality.is-low { color: var(--muted); }
 
 /* 光影调节面板：贴在视口左上工具栏下方，不遮挡右侧衣橱 */
 .light-panel {
