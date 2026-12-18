@@ -18,7 +18,7 @@ export const SLOT_ORDER = ['body', 'mask', 'hair', 'hat', 'horn', 'face', 'neck'
 export const ENV_ORDER = ['dawn', 'day', 'afternoon', 'night'];
 export const ENV_PRESETS = {
   dawn: { label: '黎明', bg: 0x2b2431, ambient: 0x616b85, ambientInt: 0.55, key: 0xff8c47, keyInt: 1.15, keyPos: [-5, 7, -6], fill: 0x5973b3, fillInt: 0.32 },
-  day: { label: '白天', bg: 0x4a6072, ambient: 0x808c94, ambientInt: 0.6, key: 0xfff2dc, keyInt: 1.5, keyPos: [-4, 8, -5], fill: 0x7ab3e6, fillInt: 0.5 },
+  day: { label: '白天', bg: 0x4a6072, ambient: 0x808c94, ambientInt: 1, key: 0xfff2dc, keyInt: 5, keyPos: [-4, 8, -5], fill: 0x7ab3e6, fillInt: 0.5 },
   afternoon: { label: '午后', bg: 0x54473a, ambient: 0x6b666b, ambientInt: 0.5, key: 0xffad59, keyInt: 1.35, keyPos: [5, 6, -4], fill: 0x617ab3, fillInt: 0.34 },
   night: { label: '夜晚', bg: 0x0d1122, ambient: 0x384061, ambientInt: 0.38, key: 0x7394ff, keyInt: 0.85, keyPos: [-4, 7, -5], fill: 0x334073, fillInt: 0.25 },
 };

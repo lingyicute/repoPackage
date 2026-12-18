@@ -81,8 +81,10 @@ export function bakePart(mesh, pose) {
   const nrm = srcN && new Float32Array(srcN.length);
   const v = new THREE.Vector3(), n = new THREE.Vector3();
   const skin = new THREE.Matrix4(), se = skin.elements;
+  // Matrix4.set 是行主序：平移在第 4 列（n14/n24/n34）。此前把 liftY 写在第 4 行，
+  // 会污染 w 分量，穿厚底鞋（footY ≠ 0）时导出的 OBJ 会整体变形。
   const world = new THREE.Matrix4().set(
-    GROUP[0], 0, 0, 0, 0, GROUP[5], 0, 0, 0, 0, GROUP[10], 0, 0, liftY, 0, 1)
+    GROUP[0], 0, 0, 0, 0, GROUP[5], 0, liftY, 0, 0, GROUP[10], 0, 0, 0, 0, 1)
     .multiply(new THREE.Matrix4().makeTranslation(t.x, t.y, t.z));
   for (let i = 0; i < count; i++) {
     v.fromArray(src, i * 3);
