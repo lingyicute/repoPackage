@@ -361,7 +361,8 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
 
 /* 图标网格 */
 .item-grid {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
@@ -393,6 +394,7 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
 .item-btn {
   position: relative;
   display: flex; align-items: center; justify-content: center;
+  width: 100%;
   aspect-ratio: 1;
   border-radius: 4px;
   border: 1px solid rgba(232,226,208,.06);
@@ -556,14 +558,20 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   position: static;
   width: 100%; min-width: 0;
   flex: 0 0 auto;
-  max-height: min(260px, 38dvh);
+  height: min(320px, 44dvh);
+  max-height: 50dvh;
   border-radius: 12px 12px 0 0;
   border-left: none; border-top: 1px solid rgba(232,226,208,.12);
   background: rgba(12,11,10,.46);
   backdrop-filter: blur(8px) saturate(1.25);
   -webkit-backdrop-filter: blur(8px) saturate(1.25);
 }
+.stage--portrait .wardrobe-head { padding: 8px 10px 6px; }
+.stage--portrait .cat-bar { padding: 2px 8px 6px; }
+.stage--portrait .search { padding: 2px 8px 6px; }
+.stage--portrait .worn-wrap { max-height: 84px; }
 .stage--portrait .wardrobe.is-hidden {
+  height: 0;
   max-height: 0;
   border-width: 0;
   opacity: 0;
@@ -600,8 +608,8 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   .hide-panel-btn { display: inline-flex; }
   .cat-bar { padding: 2px 8px 6px; }
   .search { padding: 2px 8px 6px; }
-  .item-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 5px; }
-  .worn-wrap { max-height: 108px; }
+  .item-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 5px; min-height: min(96px, 20dvh); }
+  .worn-wrap { max-height: min(96px, 18dvh); }
   .stage-hint { display: none; }
   #btnAspect { display: none; }
   .stage-tools { top: 8px; left: 8px; gap: 4px; max-width: calc(100% - 16px); }
