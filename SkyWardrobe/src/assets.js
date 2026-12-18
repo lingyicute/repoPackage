@@ -51,6 +51,30 @@ export async function loadCatalog() {
 
 // 贴图（常驻）
 const textures = new Map();
+const created = new Map(); // rel → THREE.Texture，上下文恢复时要用
+
+/** 上传完 GPU 就不需要 CPU 侧的位图了，及时释放 */
+function attachBitmap(tex, bitmap) {
+  tex.image = bitmap;
+  tex.needsUpdate = true;
+  tex.onUpdate = () => { bitmap.close(); tex.onUpdate = null; };
+}
+
+/**
+ * WebGL 上下文丢失后，three 会用 tex.image 重新上传，而位图早已 close()，
+ * 会抛 InvalidStateError 或得到空白贴图。先同步换成 1x1 占位图，再重新下载位图。
+ */
+export function restoreTextures() {
+  return Promise.all([...created].map(async ([rel, tex]) => {
+    if (tex.onUpdate) return; // 还没上传过，位图仍然有效
+    const holder = document.createElement('canvas');
+    holder.width = holder.height = 1;
+    tex.image = holder;
+    tex.needsUpdate = true;
+    try { attachBitmap(tex, await request('bitmap', rel)); } catch { /* 保持占位图 */ }
+  }));
+}
+
 export function loadTexture(rel) {
   if (!rel) return Promise.resolve(null);
   let p = textures.get(rel);
@@ -65,6 +89,7 @@ export function loadTexture(rel) {
       tex.needsUpdate = true;
       tex.userData.url = rel;
       tex.onUpdate = () => { bitmap.close(); tex.onUpdate = null; }; // 上传完 GPU 就不需要 CPU 侧的位图了
+      created.set(rel, tex);
       return tex;
     });
     p.catch(() => textures.delete(rel));

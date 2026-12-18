@@ -95,7 +95,7 @@ export async function exportGLB(character) {
   const material = async (mesh) => {
     const m = materialInfo(mesh);
     const texKey = m.texture?.userData?.url ?? '';
-    const key = `${texKey}|${m.color.join(',')}|${m.transparent ? m.opacity : 1}|${m.alphaTest}`;
+    const key = `${texKey}|${m.color.join(',')}|${m.transparent ? m.opacity : 1}|${m.alphaTest}|${m.transparent ? 1 : 0}`;
     if (materialIds.has(key)) return materialIds.get(key);
     const pbr = { metallicFactor: 0, roughnessFactor: 1, baseColorFactor: [...m.color.map(srgbToLinear), m.transparent ? m.opacity : 1] };
     if (texKey) {

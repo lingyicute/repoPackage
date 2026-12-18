@@ -1,5 +1,5 @@
 import './style.css';
-import { loadCatalog, prefetch } from './assets.js';
+import { loadCatalog, prefetch, restoreTextures } from './assets.js';
 import { createViewer } from './viewer.js';
 import { Character } from './character.js';
 import { createUi } from './ui.js';
@@ -64,7 +64,7 @@ async function main() {
     },
   });
 
-  viewer = createViewer($('#canvas'), $('.viewport'), { onFps: (v) => ui.setFps(v) });
+  viewer = createViewer($('#canvas'), $('.viewport'), { onFps: (v) => ui.setFps(v), onContextRestored: restoreTextures });
   character = new Character(viewer, catalog.anim);
 
   async function wear(item, slot) {

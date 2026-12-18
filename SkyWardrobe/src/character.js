@@ -57,15 +57,18 @@ export class Character {
     if (!item || item.none) { this.#unmount(slot); this.#refresh(); return true; }
 
     const skinned = !!item.skinned;
+    const geoReq = loadGeometry(item.mesh, { retain: true });
     let geo, mat;
     try {
       [geo, mat] = await Promise.all([
-        loadGeometry(item.mesh, { retain: true }),
+        geoReq,
         getMaterial(item, skinned, this.player.texture),
         this.#ensurePoses(), // 蒙皮部件需要先有姿势，否则会闪一下 T-pose
       ]);
     } catch (err) {
-      releaseGeometry(item.mesh);
+      // 几何体自己加载失败时缓存条目已被移除，不能 release（会误减同名新条目的引用）；
+      // 是材质/姿势失败的话，几何体仍会加载完成，要等它完成后释放这次持有的引用，否则永远无法被淘汰
+      geoReq.then(() => releaseGeometry(item.mesh), () => {});
       console.warn('部件加载失败，保留旧部件:', slot, item.id, err);
       return false;
     }

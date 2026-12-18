@@ -8,7 +8,8 @@ export async function exportOBJ(character) {
   const files = [];
   const objLines = ['# Sky 衣橱 OBJ 导出', 'mtllib model.mtl'];
   const mtlLines = [];
-  let offset = 0;
+  // v / vt / vn 在 OBJ 里是三套独立的全局编号，缺 uv 或法线的部件不能占用对应编号
+  let offV = 0, offT = 0, offN = 0;
 
   let i = 0;
   for (const { mesh } of collectParts(character)) {
@@ -38,13 +39,15 @@ export async function exportOBJ(character) {
     }
     const mode = b.uv && b.nrm ? 3 : b.nrm ? 2 : b.uv ? 1 : 0;
     const ref = (k) => {
-      const v = k + 1 + offset;
-      return mode === 3 ? `${v}/${v}/${v}` : mode === 2 ? `${v}//${v}` : mode === 1 ? `${v}/${v}` : `${v}`;
+      const v = k + 1 + offV, t = k + 1 + offT, n = k + 1 + offN;
+      return mode === 3 ? `${v}/${t}/${n}` : mode === 2 ? `${v}//${n}` : mode === 1 ? `${v}/${t}` : `${v}`;
     };
     for (let j = 0; j < b.idx.length; j += 3) {
       objLines.push(`f ${ref(b.idx[j])} ${ref(b.idx[j + 1])} ${ref(b.idx[j + 2])}`);
     }
-    offset += b.count;
+    offV += b.count;
+    if (b.uv) offT += b.count;
+    if (b.nrm) offN += b.count;
 
     const [r, g, bl] = mat.color;
     mtlLines.push(`newmtl mat_${i}`, 'Ka 0.05 0.05 0.05', `Kd ${num(r)} ${num(g)} ${num(bl)}`, 'Ks 0 0 0', 'illum 2');

@@ -206,9 +206,9 @@ function decodePlanar(bhi, blo) {
     G0b = (bhi >>> 17) & 0x3f;
   const G0 = (G0a << 6) | G0b;
   const B0a = (bhi >>> 16) & 0x01,
-    B0b = (bhi >>> 11) & 0x07,
+    B0b = (bhi >>> 11) & 0x03, // 位 44..43，只有 2 位；位 45 是溢出标志的一部分
     B0c = (bhi >>> 7) & 0x07;
-  const B0 = (B0a << 5) | (B0b << 2) | B0c;
+  const B0 = (B0a << 5) | (B0b << 3) | B0c;
   const RH1 = (bhi >>> 2) & 0x1f,
     RH0 = (bhi >>> 0) & 0x01;
   const RH = (RH1 << 1) | RH0;

@@ -26,7 +26,7 @@ function detectLowEnd() {
   return mem <= 4 || cores <= 4 || matchMedia('(pointer: coarse)').matches;
 }
 
-export function createViewer(canvas, container, { onFps } = {}) {
+export function createViewer(canvas, container, { onFps, onContextRestored } = {}) {
   THREE.ColorManagement.enabled = false; // 着色器自己做 tonemap 和 sRGB 编码
   const lowEnd = detectLowEnd();
   let tier = lowEnd ? 1 : 0;
@@ -190,7 +190,13 @@ export function createViewer(canvas, container, { onFps } = {}) {
   };
   document.addEventListener('visibilitychange', onVis);
   const onCtxLost = (e) => { e.preventDefault(); cancelAnimationFrame(raf); raf = 0; asleep = true; };
-  const onCtxRestored = () => { applyQuality(); invalidate(); };
+  const onCtxRestored = () => {
+    // 先让调用方把依赖旧上下文的资源准备好（同步部分），再重绘
+    const ready = Promise.resolve(onContextRestored?.()).catch(() => {});
+    applyQuality();
+    invalidate();
+    ready.then(invalidate);
+  };
   canvas.addEventListener('webglcontextlost', onCtxLost);
   canvas.addEventListener('webglcontextrestored', onCtxRestored);
   applyQuality();
