@@ -19,8 +19,10 @@ export function materialFx(item, slot) {
   else if (/OceanCaustics/.test(sh)) set(1.2, 0.88);
   else if (/Glitter/.test(sh)) set(1.4, 1);
   else if (/Glass/.test(sh)) set(1.6, 0.7);
-  else if (/AlphaTest/.test(sh)) set(0.9, 0.85);
+  else if (/AlphaTest/.test(sh)) set(0.9, 1, { alphaTest: 0.5 });
+  else if (/Translucent/.test(sh)) set(0.8, 0.55);
   else if (/Alpha/.test(sh)) set(1.1, 0.65);
+  else if (/ElderMask/.test(sh)) set(1.1, 1);
 
   // 星月项链：深蓝星空 + 白色星点 + 流动光带
   if (/AP31Starry/.test(name)) set(2.0, 0.7, { sparkle: true, flowTrail: 1.4, flowSpeed: 1.2, flowColor: 0x8fd4ff });

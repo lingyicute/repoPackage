@@ -1,23 +1,38 @@
 // MMD PMX 2.0（zip：model.pmx + 贴图 PNG）。顶点 = 绑定姿势，骨架同 GLB，权重一律写 BDEF4
 // （mmd_tools 对 BDEF1/BDEF2 的读取和规范有出入，统一用 BDEF4 最稳）。
-import { collectParts, bakePart, materialInfo, texturePng, loadRig, concat, zip, download } from './common.js';
+import { collectParts, bakePart, materialInfo, texturePng, loadRig, zip, download } from './common.js';
 import { buildSkeleton } from './skeleton.js';
 
-function writer() {
-  const chunks = [];
-  const view = (n, fn) => { const b = new Uint8Array(n); fn(new DataView(b.buffer)); chunks.push(b); };
+function writer(initial = 65536) {
+  let buf = new Uint8Array(initial);
+  let dv = new DataView(buf.buffer);
+  let pos = 0;
+  const ensure = (n) => {
+    if (pos + n <= buf.length) return;
+    let nextLen = buf.length;
+    while (nextLen < pos + n) nextLen *= 2;
+    const next = new Uint8Array(nextLen);
+    next.set(buf.subarray(0, pos));
+    buf = next;
+    dv = new DataView(buf.buffer);
+  };
   const w = {
-    u8: (v) => chunks.push(new Uint8Array([v & 255])),
-    u16: (v) => view(2, (d) => d.setUint16(0, v, true)),
-    u32: (v) => view(4, (d) => d.setUint32(0, v >>> 0, true)),
-    f32: (v) => view(4, (d) => d.setFloat32(0, v, true)),
-    raw: (b) => chunks.push(b),
+    u8: (v) => { ensure(1); buf[pos++] = v & 255; },
+    u16: (v) => { ensure(2); dv.setUint16(pos, v, true); pos += 2; },
+    u32: (v) => { ensure(4); dv.setUint32(pos, v >>> 0, true); pos += 4; },
+    f32: (v) => { ensure(4); dv.setFloat32(pos, v, true); pos += 4; },
+    raw: (b) => { ensure(b.length); buf.set(b, pos); pos += b.length; },
     str(s) { // UTF-16LE，长度前缀是字节数
-      const b = new Uint8Array(s.length * 2);
-      for (let i = 0; i < s.length; i++) { b[i * 2] = s.charCodeAt(i) & 255; b[i * 2 + 1] = s.charCodeAt(i) >> 8; }
-      w.u32(b.length); chunks.push(b);
+      const len = s.length * 2;
+      w.u32(len);
+      ensure(len);
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        buf[pos++] = c & 255;
+        buf[pos++] = c >> 8;
+      }
     },
-    out: () => concat(chunks),
+    out: () => buf.subarray(0, pos),
   };
   return w;
 }
@@ -38,11 +53,11 @@ export async function exportPMX(character) {
   for (const { mesh } of parts) {
     const m = materialInfo(mesh);
     let file = null;
-    if (m.texture) {
+    if (m.texture?.userData?.url) {
       if (!textureFiles.has(m.texture)) textureFiles.set(m.texture, { file: `tex${textureFiles.size}.png`, data: await texturePng(m.texture) });
       file = textureFiles.get(m.texture).file;
     }
-    const key = (file ?? '') + '|' + m.color.join(',') + '|' + m.opacity;
+    const key = (file ?? '') + '|' + m.color.join(',') + '|' + (m.transparent ? m.opacity : 1);
     if (!materialOf.has(key)) {
       materialOf.set(key, materials.length);
       materials.push({ name: 'mat_' + materials.length, color: m.color, alpha: m.transparent ? m.opacity : 1, file, tris: 0 });
@@ -53,7 +68,7 @@ export async function exportPMX(character) {
   baked.sort((a, b) => a.mat - b.mat);
   for (const p of baked) materials[p.mat].tris += p.b.idx.length / 3;
 
-  const w = writer();
+  const w = writer(1 << 20);
   w.raw(new TextEncoder().encode('PMX '));
   w.f32(2.0);
   w.u8(8); w.u8(0); w.u8(0);               // 8 个配置字节：UTF-16LE，无附加 UV
@@ -75,26 +90,35 @@ export async function exportPMX(character) {
       w.f32(b.uv ? b.uv[i * 2] : 0); w.f32(b.uv ? b.uv[i * 2 + 1] : 0);
       const ids = [0, 0, 0, 0], ws = [1, 0, 0, 0];
       if (bi) {
-        const active = [];
+        let activeCount = 0, sum = 0;
+        const base4 = i * 4;
         for (let k = 0; k < 4; k++) {
-          const bone = sk.slotToBone[bi[i * 4 + k]], weight = bw[i * 4 + k] / 255;
-          if (bone >= 0 && weight > 0) active.push([bone, weight]);
+          const bone = sk.slotToBone[bi[base4 + k]], weight = bw[base4 + k] / 255;
+          if (bone < 0 || weight <= 0) continue;
+          let dup = -1;
+          for (let u = 0; u < activeCount; u++) if (ids[u] === bone) { dup = u; break; }
+          if (dup >= 0) ws[dup] += weight;
+          else { ids[activeCount] = bone; ws[activeCount] = weight; activeCount++; }
+          sum += weight;
         }
-        const sum = active.reduce((s, a) => s + a[1], 0);
         if (sum > 0) {
-          ws.fill(0);
-          active.forEach(([bone, weight], k) => { ids[k] = bone; ws[k] = weight / sum; });
+          for (let k = 0; k < activeCount; k++) ws[k] /= sum;
+          for (let k = activeCount; k < 4; k++) { ids[k] = 0; ws[k] = 0; }
         }
       }
       w.u8(2);                              // BDEF4
-      ids.forEach(w.u32); ws.forEach(w.f32);
+      w.u32(ids[0]); w.u32(ids[1]); w.u32(ids[2]); w.u32(ids[3]);
+      w.f32(ws[0]); w.f32(ws[1]); w.f32(ws[2]); w.f32(ws[3]);
       w.f32(0);                             // 边缘倍率
     }
   }
 
   // 面
   w.u32(baked.reduce((n, p) => n + p.b.idx.length, 0));
-  baked.forEach(({ b }, k) => { for (const v of b.idx) w.u32(base[k] + v); });
+  baked.forEach(({ b }, k) => {
+    const off = base[k], idx = b.idx;
+    for (let j = 0; j < idx.length; j++) w.u32(off + idx[j]);
+  });
 
   // 贴图表
   const texNames = [...textureFiles.values()].map((t) => t.file);

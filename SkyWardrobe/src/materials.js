@@ -10,6 +10,9 @@ export const sharedUniforms = {
   uFill: { value: new THREE.Vector3(0.5, 0.5, 0.5) },
 };
 
+const FALLBACK_TEX = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+FALLBACK_TEX.needsUpdate = true;
+
 // hsv: h 0-360, s 0-100, v 0-100
 function hsvToRgb([h, s, v]) {
   const f = (n) => {
@@ -53,12 +56,13 @@ async function create(item, skinned, boneTexture) {
     depthWrite: !transparent,
     uniforms: {
       ...sharedUniforms,
-      uTex: { value: tex },
+      uTex: { value: tex ?? FALLBACK_TEX },
       uHasTex: { value: !!tex },
       uLightTex: { value: lightTex },
       uTint: { value: item.hsv ? hsvToRgb(item.hsv) : new THREE.Vector3(1, 1, 1) },
       uOverride: { value: !!item.override },
       uOpacity: { value: fx.opacity ?? 1 },
+      uAlphaTest: { value: fx.alphaTest ?? 0 },
       uEmissive: { value: fx.emissive ?? 0 },
       uSparkle: { value: !!fx.sparkle },
       uFlowTrail: { value: fx.flowTrail ?? 0 },

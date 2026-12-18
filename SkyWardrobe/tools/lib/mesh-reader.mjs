@@ -1,6 +1,8 @@
 // 光遇 .mesh (version 0x20) 读取器，只在构建期使用。
 // 数据集里的 1029 个文件全是 0x20，所以旧版本（0x17 ~ 0x1E）的解析器已经删掉了。
 
+const _f32View = new DataView(new ArrayBuffer(4));
+
 export function halfToFloat(h) {
   const sign = (h >> 15) & 1;
   let exp = (h >> 10) & 0x1f;
@@ -13,9 +15,8 @@ export function halfToFloat(h) {
     return mant ? NaN : (sign ? -Infinity : Infinity);
   }
   const bits = (sign << 31) | ((exp + 112) << 23) | (mant << 13);
-  const buf = new DataView(new ArrayBuffer(4));
-  buf.setUint32(0, bits >>> 0);
-  return buf.getFloat32(0);
+  _f32View.setUint32(0, bits >>> 0);
+  return _f32View.getFloat32(0);
 }
 
 /** LZ4 block 解压。expected 是解压后的精确长度；遇到越界数据直接截断返回。 */
@@ -116,7 +117,7 @@ export function readMesh(buffer) {
       const y = (u8[p + i * 4 + 1] << 24 >> 24) / 127;
       const z = (u8[p + i * 4 + 2] << 24 >> 24) / 127;
       const len = Math.hypot(x, y, z) || 1;
-      normals.set([x / len, y / len, z / len], i * 3);
+      normals[i * 3] = x / len; normals[i * 3 + 1] = y / len; normals[i * 3 + 2] = z / len;
     }
     p += vertCount * 4;
   }

@@ -97,7 +97,7 @@ const isNpc = (it) => /^(NPC_|CharSkyNPC_)/.test(it.name) || /^CharSkyNPC_/.test
 const items = [];
 for (const slot of defs.slots) {
   if (!SLOTS.includes(slot.key)) continue;
-  for (const it of slot.items) if (!isNpc(it)) items.push(it);
+  for (const it of slot.items) if (!isNpc(it) && !(slot.key === 'body' && it.none)) items.push(it);
 }
 
 // 网格
@@ -106,27 +106,85 @@ const unmappedBones = new Map();
 const needLight = new Set(items.filter((i) => i.attrib && !i.none).map((i) => i.meshFile));
 let meshBytesIn = 0, meshBytesOut = 0, skipped = 0;
 
-for (const file of new Set(items.filter((i) => !i.none && i.meshFile).map((i) => i.meshFile))) {
+const swapLR = (n) => n.replace(/(^|:)(L|R)_/, (_, p, side) => p + (side === 'L' ? 'R_' : 'L_'));
+function mapBoneArray(m, mirror = false) {
+  const bones = new Uint8Array(m.boneIndices.length);
+  for (let i = 0; i < bones.length; i++) {
+    if (m.boneWeights[i] <= 0) continue;
+    const rawName = m.boneNames[m.boneIndices[i]] ?? '';
+    const name = mirror ? swapLR(rawName) : rawName;
+    const b = mapBone(name);
+    if (b === boneCount) unmappedBones.set(name, (unmappedBones.get(name) || 0) + 1);
+    bones[i] = b;
+  }
+  return bones;
+}
+function duplicateMirrorX(m, bones) {
+  const vc = m.positions.length / 3;
+  const positions = new Float32Array(vc * 6);
+  positions.set(m.positions, 0);
+  for (let i = 0; i < vc; i++) {
+    positions[(vc + i) * 3] = -m.positions[i * 3];
+    positions[(vc + i) * 3 + 1] = m.positions[i * 3 + 1];
+    positions[(vc + i) * 3 + 2] = m.positions[i * 3 + 2];
+  }
+  let normals = null;
+  if (m.normals) {
+    normals = new Float32Array(vc * 6);
+    normals.set(m.normals, 0);
+    for (let i = 0; i < vc; i++) {
+      normals[(vc + i) * 3] = -m.normals[i * 3];
+      normals[(vc + i) * 3 + 1] = m.normals[i * 3 + 1];
+      normals[(vc + i) * 3 + 2] = m.normals[i * 3 + 2];
+    }
+  }
+  const dup2 = (src) => {
+    if (!src) return null;
+    const d = new Float32Array(src.length * 2);
+    d.set(src, 0);
+    d.set(src, src.length);
+    return d;
+  };
+  const indices = new Uint32Array(m.indices.length * 2);
+  indices.set(m.indices, 0);
+  const ic = m.indices.length;
+  for (let i = 0; i < ic; i += 3) {
+    indices[ic + i] = m.indices[i] + vc;
+    indices[ic + i + 1] = m.indices[i + 2] + vc;
+    indices[ic + i + 2] = m.indices[i + 1] + vc;
+  }
+  let boneSlots = null, boneWeights = null;
+  if (bones) {
+    const mirrorBones = mapBoneArray(m, true);
+    boneSlots = new Uint8Array(bones.length * 2);
+    boneSlots.set(bones, 0);
+    boneSlots.set(mirrorBones, bones.length);
+    boneWeights = dup2(m.boneWeights);
+  }
+  return { ...m, positions, normals, uv0: dup2(m.uv0), uv1: dup2(m.uv1), indices, boneSlots, boneWeights };
+}
+
+const meshKeys = new Map();
+for (const it of items) {
+  if (it.none || !it.meshFile) continue;
+  const k = it.meshFile + (it.mirrorX ? '|mirror' : '');
+  if (!meshKeys.has(k)) meshKeys.set(k, { file: it.meshFile, mirror: !!it.mirrorX });
+}
+for (const [k, { file, mirror }] of meshKeys) {
   const src = path.join(RAW, 'meshes', file);
   if (!fs.existsSync(src)) { skipped++; continue; }
   const buf = fs.readFileSync(src);
   const m = readMesh(buf);
   const skinned = !!(m.animated && m.boneNames && m.boneIndices);
-  let bones = null;
-  if (skinned) {
-    bones = new Uint8Array(m.boneIndices.length);
-    for (let i = 0; i < bones.length; i++) {
-      if (m.boneWeights[i] <= 0) continue;
-      const name = m.boneNames[m.boneIndices[i]] ?? '';
-      const b = mapBone(name);
-      if (b === boneCount) unmappedBones.set(name, (unmappedBones.get(name) || 0) + 1);
-      bones[i] = b;
-    }
-  }
+  const bones = skinned ? mapBoneArray(m, false) : null;
   const useUv1 = !!m.uv1 && needLight.has(file);
-  const out = writeSkm({ ...m, boneSlots: bones, uv1: useUv1 ? m.uv1 : null });
-  const url = emit('m', path.basename(file, '.mesh').replace(/(_(StripAnim|CompOcc|ZipPos|ZipUvs|StripUv13|StripNorm))+$/, ''), 'skm', out);
-  meshOut.set(file, { url, skinned, hasUv1: useUv1 });
+  const payload = mirror
+    ? duplicateMirrorX({ ...m, uv1: useUv1 ? m.uv1 : null }, bones)
+    : { ...m, boneSlots: bones, uv1: useUv1 ? m.uv1 : null };
+  const out = writeSkm(payload);
+  const baseName = path.basename(file, '.mesh').replace(/(_(StripAnim|CompOcc|ZipPos|ZipUvs|StripUv13|StripNorm))+$/, '');
+  const url = emit('m', mirror ? baseName + '_Mirror' : baseName, 'skm', out);
+  meshOut.set(k, { url, skinned, hasUv1: useUv1 });
   meshBytesIn += buf.length; meshBytesOut += out.length;
 }
 log(`网格: ${meshOut.size} 个 (${(meshBytesIn / 1e6).toFixed(1)}MB → ${(meshBytesOut / 1e6).toFixed(1)}MB 未压缩), 跳过缺失 ${skipped}`);
@@ -176,7 +234,7 @@ let textureFail = 0;
 for (const key of SLOTS) {
   const list = [];
   for (const it of items.filter((i) => i.type === key)) {
-    const mesh = it.none ? null : meshOut.get(it.meshFile);
+    const mesh = it.none ? null : meshOut.get(it.meshFile + (it.mirrorX ? '|mirror' : ''));
     if (!it.none && !mesh) continue;
     const diffuse = it.diffuse ? await convertTexture(it.diffuse) : null;
     if (it.diffuse && !diffuse) textureFail++;
@@ -201,6 +259,7 @@ for (const key of SLOTS) {
       off: clean({ neck: validOffset(o.neck), wing: validOffset(o.wing), footY: o.footY || undefined }),
     }));
   }
+  list.sort((a, b) => (b.none ? 1 : 0) - (a.none ? 1 : 0));
   slots.push({ key, items: list });
 }
 function clean(obj) {
@@ -212,10 +271,14 @@ if (failedTextures.size) log('警告: 以下贴图缺失或无法解码，相关
 
 // 图标
 let iconCount = 0;
-await Promise.all([...iconSet].filter((f) => f.endsWith('.png')).map(async (f) => {
-  await sharp(path.join(RAW, 'icons', f)).webp({ quality: 88, alphaQuality: 100, effort: 5 }).toFile(path.join(OUT, 'i', f.replace(/\.png$/, '.webp')));
-  iconCount++;
-}));
+const iconFiles = [...iconSet].filter((f) => f.endsWith('.png'));
+const ICON_CONCURRENCY = 16;
+for (let i = 0; i < iconFiles.length; i += ICON_CONCURRENCY) {
+  await Promise.all(iconFiles.slice(i, i + ICON_CONCURRENCY).map(async (f) => {
+    await sharp(path.join(RAW, 'icons', f)).webp({ quality: 88, alphaQuality: 100, effort: 5 }).toFile(path.join(OUT, 'i', f.replace(/\.png$/, '.webp')));
+    iconCount++;
+  }));
+}
 log(`图标: ${iconCount} 个`);
 
 for (const f of fs.readdirSync(path.join(RAW, 'sfx'))) fs.copyFileSync(path.join(RAW, 'sfx', f), path.join(OUT, 'sfx', f));

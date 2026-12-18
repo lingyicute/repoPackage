@@ -1652,6 +1652,28 @@ function decodeKtx(bytes) {
     }
   }
 
+  // 未压缩 RGBA8 / RGB8（如 glaciersh.ktx）
+  if (glInternalFormat === 0x8058 || glInternalFormat === 0x8c43) {
+    if (imageSize < width * height * 4) return null;
+    return {
+      width,
+      height,
+      data: raw.slice(offset, offset + width * height * 4),
+      srgb: glInternalFormat === 0x8c43,
+    };
+  }
+  if (glInternalFormat === 0x8051 || glInternalFormat === 0x8c41) {
+    if (imageSize < width * height * 3) return null;
+    const out = new Uint8Array(width * height * 4);
+    for (let i = 0, j = 0; i < width * height * 3; i += 3, j += 4) {
+      out[j] = raw[offset + i];
+      out[j + 1] = raw[offset + i + 1];
+      out[j + 2] = raw[offset + i + 2];
+      out[j + 3] = 255;
+    }
+    return { width, height, data: out, srgb: glInternalFormat === 0x8c41 };
+  }
+
   const hasAlpha = glInternalFormat === GL_ETC2_RGBA || glInternalFormat === GL_ETC2_SRGBA;
   const isEtc2 = glInternalFormat === GL_ETC2_RGB || glInternalFormat === GL_ETC2_SRGB || hasAlpha;
   if (!isEtc2) return null; // 只软解 ETC2 系列

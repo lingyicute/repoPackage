@@ -1,6 +1,6 @@
 // 带骨骼的 GLB：顶点保持游戏原始坐标系，绑定姿势 = 部件本身的绑定姿势，骨骼层级用 MMD 基础骨架（腰/上半身/首/頭/手/足…）
 // 加上光遇的附加骨骼，导进 Blender 可以直接摆姿势。
-import { collectParts, floats, materialInfo, texturePng, loadRig, invert, multiply, translation, concat, download } from './common.js';
+import { collectParts, floats, materialInfo, texturePng, loadRig, invert, multiply, translation, concat, download, srgbToLinear } from './common.js';
 import { buildSkeleton } from './skeleton.js';
 
 const FLOAT = 5126, USHORT = 5123, UINT = 5125;
@@ -31,14 +31,19 @@ class GlbWriter {
   }
   position(pos) {
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < pos.length; i++) {
-      min[i % 3] = Math.min(min[i % 3], pos[i]);
-      max[i % 3] = Math.max(max[i % 3], pos[i]);
+    for (let i = 0; i < pos.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        const v = pos[i + k];
+        if (v < min[k]) min[k] = v;
+        if (v > max[k]) max[k] = v;
+      }
     }
     return this.accessor(pos, FLOAT, 'VEC3', pos.length / 3, { min, max });
   }
   indices(idx) {
-    const big = idx.length && idx.reduce((m, v) => Math.max(m, v), 0) > 65535;
+    let maxIdx = 0;
+    for (let i = 0; i < idx.length; i++) if (idx[i] > maxIdx) maxIdx = idx[i];
+    const big = maxIdx > 65535;
     return this.accessor(big ? Uint32Array.from(idx) : Uint16Array.from(idx), big ? UINT : USHORT, 'SCALAR', idx.length);
   }
   image(png) {
@@ -89,14 +94,19 @@ export async function exportGLB(character) {
   const textureIds = new Map();
   const material = async (mesh) => {
     const m = materialInfo(mesh);
-    const key = (m.texture?.userData.url ?? m.color.join(',')) + (m.transparent ? ':a' : '');
+    const texKey = m.texture?.userData?.url ?? '';
+    const key = `${texKey}|${m.color.join(',')}|${m.transparent ? m.opacity : 1}|${m.alphaTest}`;
     if (materialIds.has(key)) return materialIds.get(key);
-    const pbr = { metallicFactor: 0, roughnessFactor: 1, baseColorFactor: [...m.color, m.transparent ? m.opacity : 1] };
-    if (m.texture) {
+    const pbr = { metallicFactor: 0, roughnessFactor: 1, baseColorFactor: [...m.color.map(srgbToLinear), m.transparent ? m.opacity : 1] };
+    if (texKey) {
       if (!textureIds.has(m.texture)) textureIds.set(m.texture, w.image(await texturePng(m.texture)));
       pbr.baseColorTexture = { index: textureIds.get(m.texture) };
     }
-    w.json.materials.push({ pbrMetallicRoughness: pbr, doubleSided: true, alphaMode: m.transparent ? 'BLEND' : 'OPAQUE' });
+    const matDef = { pbrMetallicRoughness: pbr, doubleSided: true };
+    if (m.transparent) matDef.alphaMode = 'BLEND';
+    else if (m.alphaTest > 0) { matDef.alphaMode = 'MASK'; matDef.alphaCutoff = m.alphaTest; }
+    else matDef.alphaMode = 'OPAQUE';
+    w.json.materials.push(matDef);
     materialIds.set(key, w.json.materials.length - 1);
     return w.json.materials.length - 1;
   };
@@ -115,18 +125,26 @@ export async function exportGLB(character) {
       const joints = [];                 // 这个部件用到的 MMD 骨骼
       const jointPos = new Map();
       const J = new Uint16Array(count * 4), W = new Float32Array(count * 4);
+      const mapJoint = (bone) => {
+        if (!jointPos.has(bone)) { jointPos.set(bone, joints.length); joints.push(bone); }
+        return jointPos.get(bone);
+      };
       for (let i = 0; i < count; i++) {
-        let sum = 0;
+        let sum = 0, used = 0;
+        const base4 = i * 4;
         for (let k = 0; k < 4; k++) {
-          const bone = sk.slotToBone[bi[i * 4 + k]];
-          const weight = bw[i * 4 + k] / 255;
+          const bone = sk.slotToBone[bi[base4 + k]];
+          const weight = bw[base4 + k] / 255;
           if (bone < 0 || !weight) continue;
-          if (!jointPos.has(bone)) { jointPos.set(bone, joints.length); joints.push(bone); }
-          J[i * 4 + k] = jointPos.get(bone);
-          W[i * 4 + k] = weight;
+          const jIdx = mapJoint(bone);
+          let dup = -1;
+          for (let u = 0; u < used; u++) if (J[base4 + u] === jIdx) { dup = u; break; }
+          if (dup >= 0) W[base4 + dup] += weight;
+          else { J[base4 + used] = jIdx; W[base4 + used] = weight; used++; }
           sum += weight;
         }
-        if (sum > 0) for (let k = 0; k < 4; k++) W[i * 4 + k] /= sum;
+        if (sum > 0) for (let k = 0; k < used; k++) W[base4 + k] /= sum;
+        else { J[base4] = mapJoint(0); W[base4] = 1; } // 无权重顶点挂到根骨，避免塌陷
       }
       if (!joints.length) joints.push(0);
       // 穿戴偏移（斗篷/鞋/颈饰）在游戏里是蒙皮之后再平移的，这里直接加进绑定姿势的顶点

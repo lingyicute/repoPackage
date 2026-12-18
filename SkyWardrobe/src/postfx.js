@@ -13,7 +13,8 @@ export class Bloom {
   constructor(renderer, { samples = 4, strength = 1.2, threshold = 0.85 } = {}) {
     this.renderer = renderer;
     this.samples = samples;
-    const opts = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false };
+    const hdr = renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float');
+    const opts = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType };
     this.scene = new THREE.WebGLRenderTarget(2, 2, { ...opts, depthBuffer: true, samples });
     this.ping = new THREE.WebGLRenderTarget(2, 2, opts);
     this.pong = new THREE.WebGLRenderTarget(2, 2, opts);
@@ -42,8 +43,9 @@ export class Bloom {
 
   resize() {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-    this.scene.setSize(size.x, size.y);
     const w = Math.max(2, size.x >> 1), h = Math.max(2, size.y >> 1);
+    if (this.size && this.scene.width === size.x && this.scene.height === size.y && this.size[0] === w && this.size[1] === h) return;
+    this.scene.setSize(size.x, size.y);
     this.ping.setSize(w, h);
     this.pong.setSize(w, h);
     this.size = [w, h];

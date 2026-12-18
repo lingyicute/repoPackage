@@ -2,7 +2,7 @@
 //
 // - 下载/解码走 Worker；
 // - 同一个 URL 只请求一次（缓存的是 Promise）；
-// - 贴图总共只有几十张，常驻；几何体做 LRU，当前穿着的不会被淘汰；
+// - 贴图总共只有几十张，常驻；几何体做 LRU，当前穿着与加载中的不会被淘汰；
 // - prefetch() 给「悬停预取」用，只下载和构建，不占 GPU（首次渲染时才上传）。
 import * as THREE from 'three';
 import { fetchBuffer, fetchBitmap } from './asset-io.js';
@@ -19,12 +19,15 @@ try {
   worker = new Worker(new URL('./asset-worker.js', import.meta.url), { type: 'module' });
   worker.onmessage = ({ data: { id, result, error } }) => {
     const p = pending.get(id);
+    if (!p) return;
     pending.delete(id);
     if (error) p.reject(new Error(error)); else p.resolve(result);
   };
-  worker.onerror = () => { // Worker 挂了：让后续请求走主线程
+  worker.onerror = () => { // Worker 挂了：把挂起与后续请求全部无缝回退到主线程
     worker = null;
-    for (const p of pending.values()) p.reject(new Error('worker crashed'));
+    for (const p of pending.values()) {
+      (p.kind === 'bitmap' ? fetchBitmap(p.url) : fetchBuffer(p.url)).then(p.resolve, p.reject);
+    }
     pending.clear();
   };
 } catch { worker = null; }
@@ -34,7 +37,7 @@ function request(kind, relUrl) {
   if (!worker) return kind === 'bitmap' ? fetchBitmap(url) : fetchBuffer(url);
   return new Promise((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { kind, url, resolve, reject });
     worker.postMessage({ id, kind, url });
   });
 }
@@ -61,7 +64,7 @@ export function loadTexture(rel) {
       tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
       tex.needsUpdate = true;
       tex.userData.url = rel;
-      tex.onUpdate = () => bitmap.close(); // 上传完 GPU 就不需要 CPU 侧的位图了
+      tex.onUpdate = () => { bitmap.close(); tex.onUpdate = null; }; // 上传完 GPU 就不需要 CPU 侧的位图了
       return tex;
     });
     p.catch(() => textures.delete(rel));
@@ -71,8 +74,8 @@ export function loadTexture(rel) {
 }
 
 // 几何体（LRU）
-const MAX_GEOMETRIES = 48;
-const geometries = new Map();   // rel → { promise, refs }
+const MAX_GEOMETRIES = 64;
+const geometries = new Map();   // rel → { promise, refs, inflight }
 
 function buildGeometry(buf) {
   const dv = new DataView(buf);
@@ -98,27 +101,39 @@ function buildGeometry(buf) {
   return geo;
 }
 
-export function loadGeometry(rel) {
+export function loadGeometry(rel, { retain = false } = {}) {
   let e = geometries.get(rel);
-  if (e) { geometries.delete(rel); geometries.set(rel, e); return e.promise; } // 刷新 LRU 位置
-  e = { refs: 0, promise: null };
-  e.promise = request('buffer', rel).then(buildGeometry).then((g) => { g.userData.url = rel; return g; });
-  e.promise.catch(() => geometries.delete(rel));
+  if (e) {
+    geometries.delete(rel);
+    geometries.set(rel, e); // 刷新 LRU 位置
+    if (retain) e.refs++;
+    return e.promise;
+  }
+  e = { refs: retain ? 1 : 0, inflight: 1, promise: null };
+  e.promise = request('buffer', rel)
+    .then(buildGeometry)
+    .then((g) => { g.userData.url = rel; return g; });
+  e.promise.then(
+    () => { e.inflight = 0; trim(); },
+    () => { e.inflight = 0; geometries.delete(rel); },
+  );
   geometries.set(rel, e);
   trim();
   return e.promise;
 }
+
 export const retainGeometry = (rel) => { const e = geometries.get(rel); if (e) e.refs++; };
 export function releaseGeometry(rel) {
   const e = geometries.get(rel);
   if (e) e.refs = Math.max(0, e.refs - 1);
   trim();
 }
+
 function trim() {
   if (geometries.size <= MAX_GEOMETRIES) return;
   for (const [rel, e] of geometries) {
     if (geometries.size <= MAX_GEOMETRIES) break;
-    if (e.refs > 0) continue;
+    if (e.refs > 0 || e.inflight > 0) continue;
     geometries.delete(rel);
     e.promise.then((g) => g.dispose(), () => {});
   }
@@ -128,7 +143,11 @@ function trim() {
 const banks = new Map();
 /** 返回 Float32Array：[帧][骨槽][16] */
 export function loadBank(rel) {
-  if (!banks.has(rel)) banks.set(rel, request('buffer', rel).then((b) => new Float32Array(b)));
+  if (!banks.has(rel)) {
+    const p = request('buffer', rel).then((b) => new Float32Array(b));
+    p.catch(() => banks.delete(rel));
+    banks.set(rel, p);
+  }
   return banks.get(rel);
 }
 

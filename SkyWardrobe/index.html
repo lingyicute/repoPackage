@@ -6,14 +6,14 @@
 <meta name="theme-color" content="#1C2119">
 <meta name="description" content="Sky 衣橱：在浏览器里给光崽试穿 900 多件衣物，纯静态、无后端。">
 <title>Sky 衣橱</title>
-<link rel="icon" href="https://92li.uk/static/img/favicon.png">
+<link rel="icon" href="./assets/i/UiMenuBuffBoat_100.webp">
 <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
 <noscript>Sky 衣橱需要启用 JavaScript 和 WebGL 才能运行。</noscript>
 
 <header class="app-head">
-  <div class="brand-mark"><img class="brand-logo" src="/assets/i/UiMenuBuffBoat_100.webp" alt=""></div>
+  <div class="brand-mark"><img class="brand-logo" src="./assets/i/UiMenuBuffBoat_100.webp" alt=""></div>
   <div class="brand-text">
     <div class="brand-title">Sky 衣橱</div>
     <div class="brand-sub">Made with ❤️ by lingyicute</div>
@@ -22,7 +22,7 @@
     <span class="stat-pill" title="实际渲染帧率；没有变化时渲染会休眠">FPS <b id="fpsLabel">…</b></span>
     <span class="stat-pill">物品 <b id="itemCount">…</b></span>
     <span class="stat-pill">环境 <b id="envLabel">白天</b></span>
-    <img class="head-coin" src="/assets/i/UiMenuCurrencyColorWhiteSymbol_100.webp" alt="">
+    <img class="head-coin" src="./assets/i/UiMenuCurrencyColorWhiteSymbol_100.webp" alt="">
   </div>
 </header>
 
@@ -33,20 +33,21 @@
       <div class="viewport">
         <canvas id="canvas"></canvas>
         <div class="stage-tools" id="stageTools">
-          <button id="btnTools" class="tool-btn tool-btn--tools" title="折叠 / 展开工具栏" aria-label="折叠 / 展开工具栏">▾</button>
+          <button id="btnTools" class="tool-btn tool-btn--tools" title="折叠 / 展开工具栏" aria-label="折叠 / 展开工具栏" aria-expanded="true">▾</button>
           <button id="btnEnv" class="tool-btn tool-btn--env is-day" title="切换环境光照预设" aria-label="切换环境光照预设">🌗</button>
-          <button id="btnLight" class="tool-btn tool-btn--light" title="自由调节光影" aria-label="自由调节光影">☀</button>
-          <button id="btnSpin" class="tool-btn is-active" title="旋转/停止" aria-label="旋转/停止">⟳</button>
+          <button id="btnLight" class="tool-btn tool-btn--light" title="自由调节光影" aria-label="自由调节光影" aria-pressed="false">☀</button>
+          <button id="btnSpin" class="tool-btn is-active" title="旋转/停止" aria-label="旋转/停止" aria-pressed="true">⟳</button>
           <button id="btnReset" class="tool-btn" title="重置视角" aria-label="重置视角">◎</button>
-          <button id="btnAspect" class="tool-btn" title="横竖版切换" aria-label="横竖版切换">⛶</button>
+          <button id="btnMute" class="tool-btn" title="音效开关" aria-label="音效开关" aria-pressed="false">🔊</button>
+          <button id="btnAspect" class="tool-btn" title="横竖版切换" aria-label="横竖版切换" aria-pressed="false">⛶</button>
           <button id="btnExportObj" class="tool-btn tool-btn--label" title="导出当前穿搭为 OBJ（含贴图，zip）" aria-label="导出当前穿搭为 OBJ（含贴图，zip）">导出 OBJ</button>
-          <button id="btnExportGlb" class="tool-btn tool-btn--label" title="导出为带骨骼的 GLB（当前站姿，可在 Blender 里编辑）" aria-label="导出为带骨骼的 GLB（当前站姿，可在 Blender 里编辑）">导出 GLB</button>
+          <button id="btnExportGlb" class="tool-btn tool-btn--label" title="导出为带骨骼的 GLB（绑定姿势，可在 Blender 里编辑）" aria-label="导出为带骨骼的 GLB（绑定姿势，可在 Blender 里编辑）">导出 GLB</button>
           <button id="btnExportPmx" class="tool-btn tool-btn--label" title="导出为 MMD PMX（含骨骼，zip）" aria-label="导出为 MMD PMX（含骨骼，zip）">导出 PMX</button>
         </div>
         <div class="stage-hint">拖拽旋转 · 滚轮缩放 · 右键平移</div>
         <div class="viewport-loading is-loading">
           <div class="loading-ring"></div>
-          <div class="loading-text">光崽正在穿衣服（ > < ）</div>
+          <div class="loading-text">光崽正在穿衣服（ &gt; &lt; ）</div>
         </div>
       </div>
 
@@ -54,17 +55,18 @@
         <div class="wardrobe-head">
           <span class="wardrobe-title">服装</span>
           <span class="wardrobe-count" id="panelCount">0</span>
+          <button id="btnResetOutfit" class="head-action-btn" title="重置为默认穿搭" aria-label="重置为默认穿搭">↺</button>
           <button id="btnHidePanel" class="hide-panel-btn" title="隐藏面板" aria-label="隐藏面板">×</button>
         </div>
-        <div class="cat-bar"></div>
+        <div class="cat-bar" role="tablist" aria-label="服装分类"></div>
         <div class="search">
-          <input class="search-input" type="search" placeholder="搜索物品…" autocomplete="off">
+          <input class="search-input" type="search" placeholder="搜索物品（支持多关键词）…" autocomplete="off">
         </div>
         <div class="item-grid" role="listbox"></div>
         <div class="worn-wrap"><div class="worn-list"></div></div>
       </aside>
 
-      <button id="btnShowPanel" class="show-panel-btn" title="打开衣橱" aria-label="打开衣橱"><img src="/assets/i/UiOutfitPropHarp_100.webp" alt=""> 衣橱</button>
+      <button id="btnShowPanel" class="show-panel-btn" title="打开衣橱" aria-label="打开衣橱"><img src="./assets/i/UiOutfitPropHarp_100.webp" alt=""> 衣橱</button>
     </div>
   </section>
 </main>

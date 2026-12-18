@@ -22,20 +22,24 @@ self.addEventListener('activate', (e) => {
   })());
 });
 
+const putSafe = (cache, req, res) => {
+  if (res.ok) cache.put(req, res.clone()).catch(() => {});
+};
+
 const cacheFirst = async (req) => {
   const cache = await caches.open(IMMUTABLE);
   const hit = await cache.match(req);
   if (hit) return hit;
   const res = await fetch(req);
-  if (res.ok) cache.put(req, res.clone());
+  putSafe(cache, req, res);
   return res;
 };
 
-const staleWhileRevalidate = async (req) => {
+const staleWhileRevalidate = async (req, event) => {
   const cache = await caches.open(MUTABLE);
   const hit = await cache.match(req);
-  const refresh = fetch(req).then((res) => { if (res.ok) cache.put(req, res.clone()); return res; });
-  if (hit) { refresh.catch(() => {}); return hit; }
+  const refresh = fetch(req).then((res) => { putSafe(cache, req, res); return res; });
+  if (hit) { event.waitUntil(refresh.catch(() => {})); return hit; }
   return refresh;
 };
 
@@ -43,7 +47,7 @@ const networkFirst = async (req) => {
   const cache = await caches.open(MUTABLE);
   try {
     const res = await fetch(req);
-    if (res.ok) cache.put(req, res.clone());
+    putSafe(cache, req, res);
     return res;
   } catch (err) {
     const hit = await cache.match(req);
@@ -59,7 +63,7 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== location.origin) return;
   if (request.headers.has('range')) return;
   if (HASHED.test(url.pathname)) e.respondWith(cacheFirst(request));
-  else if (SWR.test(url.pathname)) e.respondWith(staleWhileRevalidate(request));
+  else if (SWR.test(url.pathname)) e.respondWith(staleWhileRevalidate(request, e));
   else if (CATALOG.test(url.pathname)) e.respondWith(networkFirst(request));
   else if (request.mode === 'navigate') e.respondWith(networkFirst(request));
 });

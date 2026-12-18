@@ -143,55 +143,97 @@ function decodeClip(u8, bc, version, comp) {
 }
 
 // ---- 烘焙：逐帧展开成「最终骨矩阵」= 世界矩阵 × 逆绑定矩阵 ----
-function compose(t, r, s, out, o) {
-  const [x, y, z, w] = r;
-  const xx = x * x, yy = y * y, zz = z * z, xy = x * y, xz = x * z, yz = y * z, wx = w * x, wy = w * y, wz = w * z;
-  out.set([
-    (1 - 2 * (yy + zz)) * s[0], 2 * (xy + wz) * s[0], 2 * (xz - wy) * s[0], 0,
-    2 * (xy - wz) * s[1], (1 - 2 * (xx + zz)) * s[1], 2 * (yz + wx) * s[1], 0,
-    2 * (xz + wy) * s[2], 2 * (yz - wx) * s[2], (1 - 2 * (xx + yy)) * s[2], 0,
-    t[0], t[1], t[2], 1,
-  ], o);
+function compose(tx, ty, tz, rx, ry, rz, rw, sx, sy, sz, out, o) {
+  const xx = rx * rx, yy = ry * ry, zz = rz * rz;
+  const xy = rx * ry, xz = rx * rz, yz = ry * rz;
+  const wx = rw * rx, wy = rw * ry, wz = rw * rz;
+  out[o] = (1 - 2 * (yy + zz)) * sx;
+  out[o + 1] = 2 * (xy + wz) * sx;
+  out[o + 2] = 2 * (xz - wy) * sx;
+  out[o + 3] = 0;
+  out[o + 4] = 2 * (xy - wz) * sy;
+  out[o + 5] = (1 - 2 * (xx + zz)) * sy;
+  out[o + 6] = 2 * (yz + wx) * sy;
+  out[o + 7] = 0;
+  out[o + 8] = 2 * (xz + wy) * sz;
+  out[o + 9] = 2 * (yz - wx) * sz;
+  out[o + 10] = (1 - 2 * (xx + yy)) * sz;
+  out[o + 11] = 0;
+  out[o + 12] = tx;
+  out[o + 13] = ty;
+  out[o + 14] = tz;
+  out[o + 15] = 1;
 }
 
 // out = a × b，列主序
 function mul(a, ao, b, bo, out, oo) {
   for (let c = 0; c < 4; c++) {
+    const b0 = b[bo + c * 4], b1 = b[bo + c * 4 + 1], b2 = b[bo + c * 4 + 2], b3 = b[bo + c * 4 + 3];
     for (let r = 0; r < 4; r++) {
-      let sum = 0;
-      for (let k = 0; k < 4; k++) sum += a[ao + k * 4 + r] * b[bo + c * 4 + k];
-      out[oo + c * 4 + r] = sum;
+      out[oo + c * 4 + r] = a[ao + r] * b0 + a[ao + 4 + r] * b1 + a[ao + 8 + r] * b2 + a[ao + 12 + r] * b3;
     }
   }
 }
 
-/**
- * 某个分量缺帧时：用前面最近的有效帧，前面没有就用后面最近的，都没有返回 null。
- */
-function pick(pack, bone, frame, at, len) {
-  const { frames, frameCount: fc } = pack;
-  const get = (f) => {
-    const o = (bone * fc + f) * 10 + at;
-    return Number.isNaN(frames[o]) ? null : Array.from(frames.subarray(o, o + len));
+/** 预填充缺失帧（先向后沿用最近有效帧，再向前补齐，全缺则填入 base），使 bakeFrame 为 O(bc) 直接查表。 */
+function ensureResolved(pack) {
+  if (pack._resolved || !pack.frames) return;
+  const { frames, frameCount: fc, base } = pack;
+  const bc = pack.bones.length;
+  const fillChan = (boneBase, at, len, fallback) => {
+    let last = -1;
+    for (let f = 0; f < fc; f++) {
+      const o = boneBase + f * 10 + at;
+      if (!Number.isNaN(frames[o])) last = o;
+      else if (last >= 0) for (let k = 0; k < len; k++) frames[o + k] = frames[last + k];
+    }
+    if (last < 0) {
+      for (let f = 0; f < fc; f++) {
+        const o = boneBase + f * 10 + at;
+        for (let k = 0; k < len; k++) frames[o + k] = fallback[k];
+      }
+      return;
+    }
+    let next = -1;
+    for (let f = fc - 1; f >= 0; f--) {
+      const o = boneBase + f * 10 + at;
+      if (!Number.isNaN(frames[o])) next = o;
+      else if (next >= 0) for (let k = 0; k < len; k++) frames[o + k] = frames[next + k];
+    }
   };
-  for (let f = frame; f >= 0; f--) { const v = get(f); if (v) return v; }
-  for (let f = frame + 1; f < fc; f++) { const v = get(f); if (v) return v; }
-  return null;
+  for (let i = 0; i < bc; i++) {
+    const b = base[i], boneBase = i * fc * 10;
+    fillChan(boneBase, 0, 3, b.s);
+    fillChan(boneBase, 3, 4, b.r);
+    fillChan(boneBase, 7, 3, b.t);
+  }
+  pack._resolved = true;
 }
 
 /** 返回 (boneCount + 1) × 16 个 float；最后一个槽位是单位矩阵，给"没有对应骨骼"的顶点用。 */
 export function bakeFrame(pack, frame) {
+  ensureResolved(pack);
   const bc = pack.bones.length;
   const local = new Float32Array(bc * 16);
   const world = new Float32Array(bc * 16);
   const out = new Float32Array((bc + 1) * 16);
   const f = pack.frames ? Math.max(0, Math.min(frame, pack.frameCount - 1)) : 0;
-  for (let i = 0; i < bc; i++) {
-    const b = pack.base[i];
-    const r = pack.frames ? pick(pack, i, f, 3, 4) ?? b.r : b.r;
-    const t = pack.frames ? pick(pack, i, f, 7, 3) ?? b.t : b.t;
-    const s = pack.frames ? pick(pack, i, f, 0, 3) ?? b.s : b.s;
-    compose(t, r, s, local, i * 16);
+  if (pack.frames) {
+    const fc = pack.frameCount;
+    for (let i = 0; i < bc; i++) {
+      const o = (i * fc + f) * 10;
+      compose(
+        pack.frames[o + 7], pack.frames[o + 8], pack.frames[o + 9],
+        pack.frames[o + 3], pack.frames[o + 4], pack.frames[o + 5], pack.frames[o + 6],
+        pack.frames[o], pack.frames[o + 1], pack.frames[o + 2],
+        local, i * 16,
+      );
+    }
+  } else {
+    for (let i = 0; i < bc; i++) {
+      const b = pack.base[i];
+      compose(b.t[0], b.t[1], b.t[2], b.r[0], b.r[1], b.r[2], b.r[3], b.s[0], b.s[1], b.s[2], local, i * 16);
+    }
   }
   for (let i = 0; i < bc; i++) {
     const parent = pack.bones[i].parent;

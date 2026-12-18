@@ -18,7 +18,6 @@ export class AnimPlayer {
     this.time = 0;
     this.shown = -1;  // 当前已写入骨骼纹理的帧
     this.rest = null; // 站姿帧
-    this.onFinish = null;
   }
 
   /** 摆一个静态姿势 */
@@ -35,23 +34,28 @@ export class AnimPlayer {
   play(bank, clip) {
     this.clip = { bank, ...clip };
     this.time = 0;
-    this.shown = -1;
+    this.shown = 0;
+    this.pose(bank, clip.start);
   }
 
   get playing() { return !!this.clip; }
 
-  /** @returns {boolean} 是否还在播放（需要继续渲染） */
+  /** @returns {0|1|2} 0: 未播放; 1: 播放中但当前帧未变; 2: 骨骼已更新需重绘 */
   update(dt) {
     const c = this.clip;
-    if (!c) return false;
+    if (!c) return 0;
     this.time += dt;
     const f = Math.floor(this.time * FRAME_RATE);
     if (f >= c.frames) {
       this.clip = null;
       if (this.rest) this.pose(this.rest.bank, this.rest.frame);
-      return true; // 最后一次变化，还要渲染一帧
+      return 2; // 最后一次变化，还要渲染一帧
     }
-    if (f !== this.shown) { this.shown = f; this.pose(c.bank, c.start + f); }
-    return true;
+    if (f !== this.shown) {
+      this.shown = f;
+      this.pose(c.bank, c.start + f);
+      return 2;
+    }
+    return 1;
   }
 }
