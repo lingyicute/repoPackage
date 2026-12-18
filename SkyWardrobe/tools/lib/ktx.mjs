@@ -257,12 +257,11 @@ function decodeEacBlock(dv, off) {
   const lo = (dv.getUint8(off + 5) << 16) | (dv.getUint8(off + 6) << 8) | dv.getUint8(off + 7);
   const alpha = new Array(16);
   const tbl = EAC_MODIFIER[tblIdx];
-  const m = mult === 0 ? 1 : mult;
   for (let i = 0; i < 16; i++) {
     // 像素顺序同 ETC：列优先
     const shift = 45 - i * 3;
     const idx = shift >= 24 ? (hi >>> (shift - 24)) & 0x07 : (lo >>> shift) & 0x07;
-    alpha[i] = clamp255(base + tbl[idx] * m);
+    alpha[i] = clamp255(base + tbl[idx] * mult);
   }
   return alpha;
 }
@@ -425,7 +424,7 @@ const astcDecode = (function () {
     return clamp(Math.round(f * 255.0), 0.0, 255.0);
   }
   function halfToByte(ptr) {
-    return floatToByte(halfToFloat((ptr[1] << 8) | ptr[0]) & 0xffff);
+    return floatToByte(halfToFloat(((ptr[1] << 8) | ptr[0]) & 0xffff));
   }
   function readBitsBig(bytes, bit, len) {
     let value = 0n,

@@ -55,6 +55,9 @@ const created = new Map(); // rel → THREE.Texture，上下文恢复时要用
 
 /** 上传完 GPU 就不需要 CPU 侧的位图了，及时释放 */
 function attachBitmap(tex, bitmap) {
+  if (typeof ImageBitmap !== 'undefined' && tex.image instanceof ImageBitmap && tex.image !== bitmap) {
+    tex.image.close();
+  }
   tex.image = bitmap;
   tex.needsUpdate = true;
   tex.onUpdate = () => { bitmap.close(); tex.onUpdate = null; };

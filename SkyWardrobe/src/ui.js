@@ -268,6 +268,7 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       btn.classList.remove('is-located');
       void btn.offsetWidth;
       btn.classList.add('is-located');
+      btn.addEventListener('animationend', () => btn.classList.remove('is-located'), { once: true });
     }
   }
 
