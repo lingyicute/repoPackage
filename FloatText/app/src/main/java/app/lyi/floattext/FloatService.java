@@ -14,6 +14,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -23,10 +24,12 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -47,6 +50,7 @@ import java.util.Set;
 public class FloatService extends Service implements SharedPreferences.OnSharedPreferenceChangeListener {
     static final String TOGGLE = "app.lyi.floattext.TOGGLE", STOP = "app.lyi.floattext.STOP";
     static volatile boolean running;
+    static volatile Runnable stateListener;
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private final Map<String, TextView> views = new HashMap<>();
@@ -55,6 +59,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private String fg = "";
     private long lastQuery;
     private boolean screenOn = true;
+    private boolean fgDirty = true;
     private int W, H, slot;
     private float density = 1f;
 
@@ -62,7 +67,8 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
-            if (screenOn && Store.wlOn(FloatService.this) && !Store.edit(FloatService.this)) {
+            if (!running || !screenOn || !Store.wlOn(FloatService.this) || Store.edit(FloatService.this)) return;
+            if (hasUsage(FloatService.this)) {
                 String f = foreground();
                 if (f != null && !f.equals(fg)) {
                     fg = f;
@@ -75,15 +81,33 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private final DisplayManager.DisplayListener dl = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) {}
         @Override public void onDisplayRemoved(int id) {}
-        @Override public void onDisplayChanged(int id) { schedule(); }
+        @Override public void onDisplayChanged(int id) {
+            if (id == Display.DEFAULT_DISPLAY) schedule();
+        }
     };
     private final BroadcastReceiver rx = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
             screenOn = Intent.ACTION_SCREEN_ON.equals(i.getAction());
-            if (screenOn) schedule();
+            if (screenOn) {
+                fgDirty = true;
+                schedule();
+            }
+            updatePoll();
         }
     };
+
+    private void notifyState() {
+        Runnable l = stateListener;
+        if (l != null) h.post(l);
+    }
+
+    private void updatePoll() {
+        h.removeCallbacks(poll);
+        if (running && screenOn && Store.wlOn(this) && !Store.edit(this)) {
+            h.post(poll);
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -91,15 +115,18 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         running = true;
         wm = getSystemService(WindowManager.class);
         dm = getSystemService(DisplayManager.class);
+        PowerManager pm = getSystemService(PowerManager.class);
+        screenOn = pm == null || pm.isInteractive();
         getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel("fg", getString(R.string.channel), NotificationManager.IMPORTANCE_LOW));
         Store.sp(this).registerOnSharedPreferenceChangeListener(this);
-        dm.registerDisplayListener(dl, h);
+        if (dm != null) dm.registerDisplayListener(dl, h);
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
         registerReceiver(rx, f);
-        h.post(poll);
+        updatePoll();
         schedule();
+        notifyState();
     }
 
     @Override
@@ -123,8 +150,9 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     public void onDestroy() {
         running = false;
         h.removeCallbacksAndMessages(null);
+        notifyState();
         Store.sp(this).unregisterOnSharedPreferenceChangeListener(this);
-        dm.unregisterDisplayListener(dl);
+        if (dm != null) dm.unregisterDisplayListener(dl);
         try {
             unregisterReceiver(rx);
         } catch (Exception ignored) {
@@ -141,8 +169,21 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (running) {
+            startFg();
+            schedule();
+        }
+    }
+
+    @Override
     public void onSharedPreferenceChanged(SharedPreferences p, String key) {
         if ("edit".equals(key)) startFg();
+        if ("edit".equals(key) || "wlOn".equals(key)) {
+            fgDirty = true;
+            updatePoll();
+        }
         schedule();
     }
 
@@ -165,15 +206,22 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         slot = Store.slot(m);
         boolean land = Store.land(m), large = Store.large(m);
         boolean edit = Store.edit(this);
-        boolean allowed = edit || !Store.wlOn(this) || Store.wl(this).contains(fg);
+        boolean wlOn = Store.wlOn(this);
+        if (!edit && wlOn && fgDirty && hasUsage(this)) {
+            fgDirty = false;
+            String f = foreground();
+            if (f != null) fg = f;
+        }
+        boolean allowed = edit || !wlOn || Store.wl(this).contains(fg);
 
         List<Store.Item> items = Store.items(this);
         Set<String> keep = new HashSet<>();
+        int visIdx = 0;
         for (int i = 0; i < items.size(); i++) {
             Store.Item it = items.get(i);
             if (!allowed || it.text.isEmpty() || !it.fits(land, large)) continue;
             keep.add(it.id);
-            show(it, i, edit);
+            show(it, visIdx++, edit);
         }
         for (Iterator<Map.Entry<String, TextView>> e = views.entrySet().iterator(); e.hasNext(); ) {
             Map.Entry<String, TextView> en = e.next();
@@ -209,9 +257,14 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
             g.setCornerRadius(dp(6));
             g.setStroke(dp(1), 0xFFFFFFFF, dp(4), dp(3));
             tv.setBackground(g);
-            tv.setOnTouchListener(new Drag(it.id));
+            if (!(tv.getTag() instanceof Drag)) {
+                Drag d = new Drag(it.id);
+                tv.setTag(d);
+                tv.setOnTouchListener(d);
+            }
         } else {
             tv.setBackground(null);
+            tv.setTag(null);
             tv.setOnTouchListener(null);
         }
 
@@ -257,6 +310,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         private final String id;
         private float dx, dy;
         private int sx, sy;
+        private boolean down;
 
         Drag(String id) {
             this.id = id;
@@ -267,12 +321,14 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
             WindowManager.LayoutParams lp = (WindowManager.LayoutParams) v.getLayoutParams();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    down = true;
                     sx = lp.x;
                     sy = lp.y;
                     dx = e.getRawX();
                     dy = e.getRawY();
                     break;
                 case MotionEvent.ACTION_MOVE:
+                    if (!down) break;
                     lp.x = clamp(sx + Math.round(e.getRawX() - dx), 0, W - v.getWidth());
                     lp.y = clamp(sy + Math.round(e.getRawY() - dy), 0, H - v.getHeight());
                     try {
@@ -282,7 +338,11 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    Store.savePos(FloatService.this, id, slot, lp.x / (float) W, lp.y / (float) H);
+                    if (!down) break;
+                    down = false;
+                    if (W > 0 && H > 0) {
+                        Store.savePos(FloatService.this, id, slot, lp.x / (float) W, lp.y / (float) H);
+                    }
                     break;
                 default:
                     break;
@@ -296,6 +356,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     @SuppressWarnings("deprecation")
     private String foreground() {
         UsageStatsManager u = getSystemService(UsageStatsManager.class);
+        if (u == null) return null;
         long now = System.currentTimeMillis();
         UsageEvents ev = u.queryEvents(Math.max(lastQuery, now - 86400000L), now);
         lastQuery = now - 3000;
@@ -311,6 +372,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     @SuppressWarnings("deprecation")
     static boolean hasUsage(Context c) {
         AppOpsManager a = c.getSystemService(AppOpsManager.class);
+        if (a == null) return false;
         int mode = Build.VERSION.SDK_INT >= 29
                 ? a.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName())
                 : a.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
@@ -329,8 +391,10 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     }
 
     private Notification notif() {
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
-                PendingIntent.FLAG_IMMUTABLE);
+        Intent openIntent = new Intent(this, MainActivity.class)
+                .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent open = PendingIntent.getActivity(this, 0, openIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, "fg")
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(getString(R.string.app_name))

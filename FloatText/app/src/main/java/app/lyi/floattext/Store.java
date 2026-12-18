@@ -56,11 +56,11 @@ final class Store {
             Item it = new Item();
             it.id = o.optString("id", it.id);
             it.text = o.optString("text", "");
-            it.size = o.optInt("size", 22);
+            it.size = Math.max(8, Math.min(72, o.optInt("size", 22)));
             it.color = o.optInt("color", 0xFFFFFFFF);
-            it.alpha = o.optInt("alpha", 100);
-            it.orient = o.optInt("orient", 0);
-            it.screen = o.optInt("screen", 0);
+            it.alpha = Math.max(20, Math.min(100, o.optInt("alpha", 100)));
+            it.orient = Math.max(0, Math.min(2, o.optInt("orient", 0)));
+            it.screen = Math.max(0, Math.min(2, o.optInt("screen", 0)));
             it.bold = o.optBoolean("bold", false);
             JSONArray a = o.optJSONArray("pos");
             if (a != null) for (int i = 0; i < 8 && i < a.length(); i++) it.pos[i] = (float) a.optDouble(i, -1);
@@ -145,7 +145,7 @@ final class Store {
     }
 
     static void setWl(Context c, Set<String> s) {
-        sp(c).edit().putStringSet("wl", s).apply();
+        sp(c).edit().putStringSet("wl", new HashSet<>(s)).apply();
     }
 
     // ---- screen class (orientation x small/large) ----
@@ -153,8 +153,10 @@ final class Store {
     @SuppressWarnings("deprecation")
     static DisplayMetrics real(Context c) {
         DisplayMetrics m = new DisplayMetrics();
-        Display d = ((DisplayManager) c.getSystemService(Context.DISPLAY_SERVICE)).getDisplay(Display.DEFAULT_DISPLAY);
-        d.getRealMetrics(m);
+        DisplayManager dm = (DisplayManager) c.getSystemService(Context.DISPLAY_SERVICE);
+        Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        if (d != null) d.getRealMetrics(m);
+        else m.setTo(c.getResources().getDisplayMetrics());
         return m;
     }
 

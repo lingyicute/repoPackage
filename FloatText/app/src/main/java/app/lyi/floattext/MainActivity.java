@@ -1,14 +1,17 @@
 package app.lyi.floattext;
 
 import android.Manifest;
+import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -21,10 +24,12 @@ import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
+import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -34,6 +39,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -47,6 +53,12 @@ public class MainActivity extends Activity {
             0xFF4CAF50, 0xFF00BCD4, 0xFF2196F3, 0xFF9C27B0, 0xFFE91E63};
 
     private LinearLayout root;
+    private LinearLayout modeSeg;
+    private Switch masterSwitch;
+    private CompoundButton.OnCheckedChangeListener masterListener;
+    private boolean started;
+    private boolean selfEdit;
+    private boolean pickingApps;
 
     @Override
     protected void onCreate(Bundle s) {
@@ -59,32 +71,68 @@ public class MainActivity extends Activity {
         setContentView(sv);
         sv.setOnApplyWindowInsetsListener((v, in) -> {
             int p = dp(16);
-            root.setPadding(p + in.getSystemWindowInsetLeft(), p + in.getSystemWindowInsetTop(),
-                    p + in.getSystemWindowInsetRight(), p + in.getSystemWindowInsetBottom());
+            if (Build.VERSION.SDK_INT >= 30) {
+                applyInsets30(root, in, p);
+            } else {
+                root.setPadding(p + in.getSystemWindowInsetLeft(), p + in.getSystemWindowInsetTop(),
+                        p + in.getSystemWindowInsetRight(), p + in.getSystemWindowInsetBottom());
+            }
             return in;
         });
         boolean light = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 != Configuration.UI_MODE_NIGHT_YES;
+        applySystemBarAppearance(light);
+    }
+
+    @TargetApi(30)
+    private static void applyInsets30(View target, WindowInsets in, int p) {
+        Insets ins = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        target.setPadding(p + ins.left, p + ins.top, p + ins.right, p + ins.bottom);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarAppearance(boolean light) {
         if (Build.VERSION.SDK_INT >= 30) {
-            int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            getWindow().getInsetsController().setSystemBarsAppearance(light ? m : 0, m);
+            WindowInsetsController ic = getWindow().getInsetsController();
+            if (ic != null) {
+                int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ic.setSystemBarsAppearance(light ? m : 0, m);
+            }
+        } else if (Build.VERSION.SDK_INT >= 27 && light) {
+            View decor = getWindow().getDecorView();
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
     }
 
-    /** Mode can also be switched from the notification: keep the UI in sync. */
+    /** Mode can also be switched from the notification: keep the UI in sync without rebuilding the screen. */
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (p, k) -> {
-        if ("edit".equals(k) && root != null && !isFinishing() && !isDestroyed()) render();
+        if ("edit".equals(k) && !selfEdit && modeSeg != null && started && !isFinishing() && !isDestroyed()) {
+            paintSeg(modeSeg, Store.edit(this) ? 0 : 1);
+        }
+    };
+
+    private final Runnable serviceStateListener = () -> {
+        if (!started || isFinishing() || isDestroyed() || masterSwitch == null) return;
+        if (masterSwitch.isChecked() != FloatService.running) {
+            masterSwitch.setOnCheckedChangeListener(null);
+            masterSwitch.setChecked(FloatService.running);
+            masterSwitch.setOnCheckedChangeListener(masterListener);
+        }
     };
 
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
         Store.sp(this).registerOnSharedPreferenceChangeListener(prefListener);
+        FloatService.stateListener = serviceStateListener;
     }
 
     @Override
     protected void onStop() {
+        started = false;
+        FloatService.stateListener = null;
         Store.sp(this).unregisterOnSharedPreferenceChangeListener(prefListener);
         super.onStop();
     }
@@ -95,11 +143,14 @@ public class MainActivity extends Activity {
         render();
     }
 
-    /** The service can be stopped from the notification shade; refresh the master switch when we regain focus. */
+    /** The service can be stopped from the notification shade; refresh state when we regain focus. */
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && root != null) render();
+        if (hasFocus && root != null) {
+            serviceStateListener.run();
+            if (modeSeg != null) paintSeg(modeSeg, Store.edit(this) ? 0 : 1);
+        }
     }
 
     @Override
@@ -126,7 +177,7 @@ public class MainActivity extends Activity {
 
         // master switch
         LinearLayout master = card();
-        master.addView(switchRow(R.string.sw_title, R.string.sw_desc, FloatService.running, (b, on) -> {
+        masterListener = (b, on) -> {
             if (on) {
                 if (!Settings.canDrawOverlays(this)) {
                     Toast.makeText(this, R.string.need_overlay, Toast.LENGTH_SHORT).show();
@@ -138,7 +189,8 @@ public class MainActivity extends Activity {
             } else {
                 stopService(new Intent(this, FloatService.class));
             }
-        }));
+        };
+        masterSwitch = addSwitchRow(master, R.string.sw_title, R.string.sw_desc, FloatService.running, masterListener);
 
         // permissions
         if (!canDraw || !usage || !notif) {
@@ -146,17 +198,20 @@ public class MainActivity extends Activity {
             pc.addView(text(getString(R.string.perm_title), 18, R.color.md_on_surface, true));
             if (!canDraw) pc.addView(permRow(R.string.perm_overlay, R.string.perm_overlay_d, this::openOverlaySettings));
             if (!usage) pc.addView(permRow(R.string.perm_usage, R.string.perm_usage_d,
-                    () -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))));
-            if (!notif) pc.addView(permRow(R.string.perm_notif, R.string.perm_notif_d,
-                    () -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1)));
+                    () -> startSafe(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))));
+            if (!notif) pc.addView(permRow(R.string.perm_notif, R.string.perm_notif_d, this::requestNotifPerm));
         }
 
         // mode
         LinearLayout mc = card();
         mc.addView(text(getString(R.string.mode_title), 18, R.color.md_on_surface, true));
         mc.addView(gap(10));
-        mc.addView(seg(new int[]{R.string.mode_edit, R.string.mode_lock}, Store.edit(this) ? 0 : 1,
-                i -> Store.setEdit(this, i == 0)));
+        modeSeg = seg(new int[]{R.string.mode_edit, R.string.mode_lock}, Store.edit(this) ? 0 : 1, i -> {
+            selfEdit = true;
+            Store.setEdit(this, i == 0);
+            selfEdit = false;
+        });
+        mc.addView(modeSeg);
         mc.addView(gap(10));
         mc.addView(text(getString(R.string.mode_hint), 13, R.color.md_on_surface_variant, false));
         DisplayMetrics m = Store.real(this);
@@ -171,10 +226,10 @@ public class MainActivity extends Activity {
 
         // whitelist
         LinearLayout wc = card();
-        wc.addView(switchRow(R.string.wl_title, R.string.wl_desc, Store.wlOn(this), (b, on) -> {
+        addSwitchRow(wc, R.string.wl_title, R.string.wl_desc, Store.wlOn(this), (b, on) -> {
             Store.setWlOn(this, on);
             root.post(this::render);
-        }));
+        });
         if (Store.wlOn(this)) {
             wc.addView(gap(10));
             LinearLayout r = new LinearLayout(this);
@@ -248,6 +303,7 @@ public class MainActivity extends Activity {
         EditText et = new EditText(this);
         et.setHint(R.string.hint_text);
         et.setText(w.text);
+        if (!isNew) et.setSelection(et.getText().length());
         et.setMaxLines(4);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         box.addView(et);
@@ -322,8 +378,11 @@ public class MainActivity extends Activity {
                 .setPositiveButton(R.string.save, null)
                 .setNegativeButton(R.string.cancel, null)
                 .create();
-        dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (dlg.getWindow() != null) {
+            int soft = isNew ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                    : WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+            dlg.getWindow().setSoftInputMode(soft | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
         dlg.show();
         if (isNew) et.requestFocus();
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -350,43 +409,77 @@ public class MainActivity extends Activity {
     }
 
     private void pickApps() {
+        if (pickingApps) return;
+        pickingApps = true;
         new Thread(() -> {
-            PackageManager pm = getPackageManager();
-            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
             List<String[]> apps = new ArrayList<>();
-            Set<String> seen = new HashSet<>();
-            for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
-                String pkg = ri.activityInfo.packageName;
-                if (seen.add(pkg)) apps.add(new String[]{ri.loadLabel(pm).toString(), pkg});
-            }
-            Collections.sort(apps, (a, b) -> a[0].compareToIgnoreCase(b[0]));
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                Set<String> sel = Store.wl(this);
-                String[] names = new String[apps.size()];
-                boolean[] on = new boolean[apps.size()];
-                for (int i = 0; i < names.length; i++) {
-                    names[i] = apps.get(i)[0];
-                    on[i] = sel.contains(apps.get(i)[1]);
+            try {
+                PackageManager pm = getPackageManager();
+                Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                Set<String> seen = new HashSet<>();
+                for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
+                    String pkg = ri.activityInfo.packageName;
+                    if (seen.add(pkg)) apps.add(new String[]{ri.loadLabel(pm).toString(), pkg});
                 }
-                new AlertDialog.Builder(this)
-                        .setTitle(R.string.wl_title)
-                        .setMultiChoiceItems(names, on, (d, i, c) -> {
-                            if (c) sel.add(apps.get(i)[1]);
-                            else sel.remove(apps.get(i)[1]);
-                        })
-                        .setPositiveButton(R.string.ok, (d, i) -> {
-                            Store.setWl(this, sel);
-                            render();
-                        })
-                        .setNegativeButton(R.string.cancel, null)
-                        .show();
-            });
+                Collator col = Collator.getInstance();
+                col.setStrength(Collator.PRIMARY);
+                Collections.sort(apps, (a, b) -> col.compare(a[0], b[0]));
+            } finally {
+                runOnUiThread(() -> {
+                    pickingApps = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    Set<String> sel = Store.wl(this);
+                    String[] names = new String[apps.size()];
+                    boolean[] on = new boolean[apps.size()];
+                    for (int i = 0; i < names.length; i++) {
+                        names[i] = apps.get(i)[0];
+                        on[i] = sel.contains(apps.get(i)[1]);
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle(R.string.wl_title)
+                            .setMultiChoiceItems(names, on, (d, i, c) -> {
+                                if (c) sel.add(apps.get(i)[1]);
+                                else sel.remove(apps.get(i)[1]);
+                            })
+                            .setPositiveButton(R.string.ok, (d, i) -> {
+                                Store.setWl(this, sel);
+                                render();
+                            })
+                            .setNegativeButton(R.string.cancel, null)
+                            .show();
+                });
+            }
         }).start();
     }
 
+    private void startSafe(Intent i) {
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException ignored) {
+        }
+    }
+
     private void openOverlaySettings() {
-        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+        startSafe(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+    }
+
+    private void requestNotifPerm() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        SharedPreferences sp = Store.sp(this);
+        if (sp.getBoolean("notifAsked", false)
+                && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            startSafe(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            return;
+        }
+        sp.edit().putBoolean("notifAsked", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (root != null && !isFinishing() && !isDestroyed()) render();
     }
 
     // ------------------------------------------------------------ view helpers
@@ -466,7 +559,7 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    private View seg(int[] labels, int sel, IntConsumer cb) {
+    private LinearLayout seg(int[] labels, int sel, IntConsumer cb) {
         LinearLayout row = new LinearLayout(this);
         for (int i = 0; i < labels.length; i++) {
             Button b = new Button(this);
@@ -502,19 +595,24 @@ public class MainActivity extends Activity {
         }
     }
 
-    private View switchRow(int title, int desc, boolean checked, android.widget.CompoundButton.OnCheckedChangeListener l) {
+    private Switch addSwitchRow(LinearLayout parent, int title, int desc, boolean checked,
+                                CompoundButton.OnCheckedChangeListener l) {
         LinearLayout r = new LinearLayout(this);
         r.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.addView(text(getString(title), 18, R.color.md_on_surface, true));
         col.addView(text(getString(desc), 13, R.color.md_on_surface_variant, false));
-        r.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.rightMargin = dp(12);
+        r.addView(col, lp);
         Switch s = new Switch(this);
         s.setChecked(checked);
         s.setOnCheckedChangeListener(l);
         r.addView(s);
-        return r;
+        r.setOnClickListener(v -> s.toggle());
+        parent.addView(r);
+        return s;
     }
 
     private View permRow(int title, int desc, Runnable grant) {
