@@ -15,7 +15,10 @@ export class Bloom {
     this.samples = samples;
     const hdr = renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float');
     const opts = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, type: hdr ? THREE.HalfFloatType : THREE.UnsignedByteType };
-    this.scene = new THREE.WebGLRenderTarget(2, 2, { ...opts, depthBuffer: true, samples });
+    // 场景绘制需要深度测试，后续全屏处理只读取解析后的颜色。
+    this.scene = new THREE.WebGLRenderTarget(2, 2, {
+      ...opts, depthBuffer: true, samples, resolveDepthBuffer: false, storeMultisampledDepthBuffer: false,
+    });
     this.ping = new THREE.WebGLRenderTarget(2, 2, opts);
     this.pong = new THREE.WebGLRenderTarget(2, 2, opts);
 

@@ -86,19 +86,25 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
   function applyQuality() {
     const q = QUALITY_TIERS[tier];
     const samples = q.samples;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pixelRatio));
     if (bloom && (!q.bloom || bloom.samples !== samples)) {
       bloom.dispose();
       bloom = null;
     }
     resize();
+    invalidate(); // 分辨率相同的档位也可能切换泛光或 MSAA
   }
 
+  const size = new THREE.Vector2();
   function resize() {
-    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    const ratio = Math.min(window.devicePixelRatio || 1, QUALITY_TIERS[tier].pixelRatio);
+    // three 会向下取整物理尺寸，低画质下 1 个 CSS 像素可能变成 0。
+    const minSize = Math.ceil(1 / ratio);
+    const w = Math.max(minSize, container.clientWidth), h = Math.max(minSize, container.clientHeight);
+    renderer.getSize(size);
+    if (size.x === w && size.y === h && renderer.getPixelRatio() === ratio && camera.aspect === w / h) return;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    renderer.setSize(w, h, false);
+    renderer.setDrawingBufferSize(w, h, ratio);
     bloom?.resize();
     invalidate();
   }

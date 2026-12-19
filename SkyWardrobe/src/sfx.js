@@ -8,6 +8,7 @@ try { muted = localStorage.getItem(STORAGE_KEY) === '1'; } catch {}
 export const isMuted = () => muted;
 export function setMuted(on) {
   muted = !!on;
+  if (muted) for (const audio of Object.values(cache)) audio.pause();
   try { localStorage.setItem(STORAGE_KEY, muted ? '1' : '0'); } catch {}
   return muted;
 }

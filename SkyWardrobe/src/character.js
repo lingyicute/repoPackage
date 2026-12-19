@@ -58,6 +58,7 @@ export class Character {
 
   // 选回当前穿搭也要让在途的换装请求失效。
   cancelWear(slot) {
+    if (!slot) this.actToken++;
     for (const key of slot ? [slot] : SLOT_ORDER) this.tokens[key] = (this.tokens[key] ?? 0) + 1;
   }
 
@@ -132,6 +133,8 @@ export class Character {
 
   /** 穿戴偏移 + 动画/发光状态：每次穿脱后统一重算 */
   #refresh() {
+    // 穿搭已变，动作库加载完成后不能再补播上一套的动作。
+    this.actToken++;
     const { body, neck, wing: wingItem, feet } = this.worn;
     const v = (arr) => (arr ? arr : [0, 0, 0]);
     // 斗篷偏移取颈饰的，没戴颈饰才取身体的

@@ -31,9 +31,11 @@ export const VERTEX = /* glsl */ `
     vec3 pos = position;
     vec3 nrm = normal;
     #ifdef SKY_SKINNED
-      mat4 skin =
-        boneMatrix(boneIndices.x) * boneWeights.x + boneMatrix(boneIndices.y) * boneWeights.y +
-        boneMatrix(boneIndices.z) * boneWeights.z + boneMatrix(boneIndices.w) * boneWeights.w;
+      // 每个骨矩阵要读取 4 个纹素，只取实际参与蒙皮的骨槽。
+      mat4 skin = boneMatrix(boneIndices.x) * boneWeights.x;
+      if (boneWeights.y > 0.0) skin += boneMatrix(boneIndices.y) * boneWeights.y;
+      if (boneWeights.z > 0.0) skin += boneMatrix(boneIndices.z) * boneWeights.z;
+      if (boneWeights.w > 0.0) skin += boneMatrix(boneIndices.w) * boneWeights.w;
       // 没有权重的顶点退化成单位阵，避免塌到原点
       if (dot(boneWeights, vec4(1.0)) < 0.0001) skin = mat4(1.0);
       pos = (skin * vec4(position, 1.0)).xyz;
@@ -72,7 +74,7 @@ export const FRAGMENT = /* glsl */ `
   uniform vec3 uLightDir, uAmbient, uKey, uFill;
   uniform sampler2D uTex;
   uniform bool uHasTex;
-  uniform vec3 uTint;          // 染色（HSV 已在 CPU 转成 RGB）
+  uniform vec3 uLinearTint;
   
   uniform float uOpacity;
   uniform float uAlphaTest;
@@ -124,15 +126,18 @@ export const FRAGMENT = /* glsl */ `
 
     vec3 vd = cameraPosition - vWorldPos;
     vec3 V = dot(vd, vd) > 1e-8 ? normalize(vd) : vec3(0.0, 0.0, 1.0);
-    vec3 H = normalize(L + V);
+    vec3 halfDir = L + V;
+    vec3 H = dot(halfDir, halfDir) > 1e-8 ? normalize(halfDir) : vec3(0.0);
     float spec = pow(max(dot(N, H), 0.0), SHININESS) * SPEC * NdotL;
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0) * FRESNEL;
+    // 浮点误差可能让点积略大于 1，pow 的底数不能为负。
+    float edge = 1.0 - clamp(dot(N, V), 0.0, 1.0);
+    float fres = pow(edge, 5.0) * FRESNEL;
     vec3 gloss = uKey * spec + uFill * fres;
 
-    base *= srgb2lin(uTint);
+    base *= uLinearTint;
     // 发光半透明斗篷：边缘用菲涅尔羽化，近似游戏里 noise+capeIntegrity 的渐变透明
     if (uEmissive > 0.01 && uOpacity < 0.99) {
-      alpha *= mix(1.0, 0.45, pow(1.0 - max(dot(N, V), 0.0), 3.0));
+      alpha *= mix(1.0, 0.45, pow(edge, 3.0));
     }
 
     float g = dot(base, vec3(0.2126, 0.7152, 0.0722));

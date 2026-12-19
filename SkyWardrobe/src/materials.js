@@ -47,6 +47,7 @@ async function create(item, skinned, boneTexture) {
   if (skinned) defines.SKY_SKINNED = '';
   if (lightTex) defines.SKY_LIGHTMAP = '';
 
+  const tint = item.hsv ? hsvToRgb(item.hsv) : new THREE.Vector3(1, 1, 1);
   const mat = new THREE.ShaderMaterial({
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
@@ -59,7 +60,8 @@ async function create(item, skinned, boneTexture) {
       uTex: { value: tex ?? FALLBACK_TEX },
       uHasTex: { value: !!tex },
       uLightTex: { value: lightTex },
-      uTint: { value: item.hsv ? hsvToRgb(item.hsv) : new THREE.Vector3(1, 1, 1) },
+      uTint: { value: tint }, // 导出保留 sRGB 原值
+      uLinearTint: { value: new THREE.Color(tint.x, tint.y, tint.z).convertSRGBToLinear() },
       uOverride: { value: !!item.override },
       uOpacity: { value: fx.opacity ?? 1 },
       uAlphaTest: { value: fx.alphaTest ?? 0 },

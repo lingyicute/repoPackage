@@ -63,6 +63,8 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       btn.title = item.none ? `脱下${CAT_LABEL.get(item.type) ?? ''}` : item.label;
       btn.setAttribute('aria-label', btn.title);
       btn.setAttribute('role', 'option');
+      const current = worn[item.type];
+      setActive(btn, current ? current.id === item.id : !!item.none);
       if (item.icon) {
         const img = iconImg(item.icon);
         img.loading = 'lazy';
@@ -206,7 +208,6 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
         appendCross(frag, `其他分类另有 ${cross.length} 件匹配：`);
       }
       grid.append(frag);
-      markActive();
       return;
     }
 
@@ -215,7 +216,6 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       const frag = document.createDocumentFragment();
       appendCross(frag, `${CAT_LABEL.get(category)}无匹配，其他分类找到 ${cross.length} 件：`);
       grid.append(frag);
-      markActive();
       return;
     }
 
@@ -223,17 +223,23 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
     grid.insertAdjacentHTML('beforeend', '<p class="grid-empty">没有找到物品</p>');
   }
 
-  function markActive() {
-    const activeIds = new Map();
-    for (const cat of CATEGORIES) {
-      activeIds.set(cat.id, worn[cat.id]?.id ?? itemsOf.get(cat.id)?.find((i) => i.none)?.id);
+  function setActive(btn, active) {
+    if (!btn) return;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+
+  function setWorn(next) {
+    // 缓存中的按钮跨搜索和分类复用，只同步变化槽位的新旧选项。
+    for (const { id } of CATEGORIES) {
+      if (worn[id]?.id === next[id]?.id) continue;
+      const none = itemsOf.get(id)?.find((i) => i.none);
+      const prev = worn[id] ?? none, cur = next[id] ?? none;
+      if (prev) setActive(btnCache.get(keyOf(prev)), false);
+      if (cur) setActive(btnCache.get(keyOf(cur)), true);
     }
-    for (const [key, btn] of buttons) {
-      const it = shown.get(key);
-      const active = !!it && activeIds.get(it.type) === it.id;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-selected', String(active));
-    }
+    worn = next;
+    renderWorn();
   }
 
   const itemOf = (e) => shown.get(e.target.closest('.item-btn')?.dataset.key);
@@ -348,7 +354,7 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
   renderWorn();
 
   return {
-    setWorn(next) { worn = next; markActive(); renderWorn(); },
+    setWorn,
     setLoading(on) { $('.viewport-loading').classList.toggle('is-loading', on); },
     setError(msg) {
       const box = $('.viewport-loading');
