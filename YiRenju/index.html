@@ -401,14 +401,14 @@ const LS={
       return d;
     }catch(e){return d;}
   },
-  set(k,v){try{localStorage.setItem('yirenju.'+k,JSON.stringify(v));}catch(e){}}
+  set(k,v){try{const raw=JSON.stringify(v);localStorage.setItem('yirenju.'+k,raw);return raw;}catch(e){}}
 };
 const ACCENTS={purple:'#a78bfa',blue:'#82aaff',teal:'#5edfd0',green:'#6fdc8c',yellow:'#ecc64f',orange:'#f6ad7b',pink:'#f17bb0',red:'#f27474'};
 /* 色名只出现在色块的 title / aria-label 里（浏览器提示与读屏播报，不经页面字体渲染）：
    写成转义序列，源码里不出现这些字，内嵌字体子集就不必为它们加字形 */
 const ACCENT_NAME={purple:'\u7d2b\u8272',blue:'\u84dd\u8272',teal:'\u9752\u8272',green:'\u7eff\u8272',yellow:'\u9ec4\u8272',orange:'\u6a59\u8272',pink:'\u7c89\u8272',red:'\u7ea2\u8272'};
 /* 只认自有键：ACCENTS[a] 对 'constructor'、'toString'、'__proto__' 等原型键也为真 */
-const isAccent=a=>Object.prototype.hasOwnProperty.call(ACCENTS,a);
+const isAccent=a=>typeof a==='string'&&Object.prototype.hasOwnProperty.call(ACCENTS,a);
 const MODE_LABEL={'ai-easy':'简单','ai-medium':'中等','ai-hard':'困难','ai-expert':'专家','pvp':'双人'};
 const SUBTITLE={'ai-easy':'人机对战 · 简单','ai-medium':'人机对战 · 中等','ai-hard':'人机对战 · 困难','ai-expert':'人机对战 · 专家','pvp':'双人同屏'};
 const DIFF_KEYS=['easy','medium','hard','expert'];
@@ -727,29 +727,25 @@ function canFive(x,y,p){
    返回 'win'（合法五连）/ 'overline'（长连）/ '44'（四四）/ '33'（三三）/ 'ok' */
 function blackMoveType(x,y,depth){
   depth=depth|0;
-  let overline=false,five=false,p4=0,p3=0,sameLine44=false;
-  const pot=[0,0,0,0];
+  let overline=false,p3=0,sameLine44=false;
+  /* WC 与 DIRS 同序，黑子偏移为 0。恰五、长连和同线双四都至少需要另四颗黑子。 */
+  const k=x*N+y;
   for(let i=0;i<4;i++){
-    const dx=DIRS[i][0],dy=DIRS[i][1];
-    const r=runInfo(x,y,dx,dy,BLACK)[0];
-    if(r>=6)overline=true;
-    else if(r===5)five=true;
-    const w=winCount(x,y,dx,dy,BLACK);
-    pot[i]=w;
-    if(w>=4)sameLine44=true; /* 同线双四的两组四子并集至少五子 */
-    if(w>=3)p4++;
+    const w=WC[i][k];
     if(w>=2)p3++;
+    if(w<4)continue;
+    sameLine44=true;
+    const r=runInfo(x,y,DIRS[i][0],DIRS[i][1],BLACK)[0];
+    if(r===5)return 'win'; /* RIF：五连优先于一切禁手（含长连） */
+    if(r>=6)overline=true;
   }
-  if(five)return 'win';        /* RIF：五连优先于一切禁手（含长连） */
   if(overline)return 'overline';
-  /* 本文件最大的热点：原版对每个候选点都要做全窗枚举（占单手可用时长的近一半），
-     而绝大多数点根本没有可能在两个方向上同时成四或成三。 */
-  if(p4<2&&p3<2&&!sameLine44)return 'ok';
+  if(p3<2&&!sameLine44)return 'ok';
   let fours=0,threes=0;
   let fourDirs=0;
   /* 先查全部四，再查三；不仅避免漏掉同线四四，也免去已是四四时的递归。 */
   for(let i=0;i<4;i++){
-    if(pot[i]<3)continue;
+    if(WC[i][k]<3)continue;
     const n=fourCountDir(x,y,DIRS[i][0],DIRS[i][1]);
     if(n)fourDirs|=1<<i;
     fours+=n;
@@ -757,7 +753,7 @@ function blackMoveType(x,y,depth){
   }
   if(p3<2)return 'ok';
   for(let i=0;i<4;i++){
-    if(!(fourDirs&(1<<i))&&pot[i]>=2&&isFreeThreeDir(x,y,DIRS[i][0],DIRS[i][1],depth)){
+    if(!(fourDirs&(1<<i))&&WC[i][k]>=2&&isFreeThreeDir(x,y,DIRS[i][0],DIRS[i][1],depth)){
       if(++threes>=2)return '33';
     }
   }
@@ -885,6 +881,14 @@ let qNodes=0;
    每深一层少 10 分。旧式 ±(9000000+qd*10) 恒高于叶结点的 ±9000000，
    视界处的慢胜反而压过速胜、速败反而优于慢败。 */
 function qMate(qd){return 9000000-(VCF_PLY-qd)*10;}
+function hasBlackMove(){
+  for(let x=0;x<N;x++)for(let y=0;y<N;y++){
+    if(board[x][y]!==EMPTY)continue;
+    /* 周围一格无子，无法形成连子，也不可能只补一子就得到直四。 */
+    if(!CAND1[x*N+y]||isLegalMoveAt(BLACK,x,y))return true;
+  }
+  return false;
+}
 function qNode(p,alpha,beta,qd,knownWins){
   qNodes++;
   /* 静默子树也受同一时限约束；不能等到第 1024 个结点才首次检查。 */
@@ -905,6 +909,8 @@ function qNode(p,alpha,beta,qd,knownWins){
     pushStone(b.x,b.y,EMPTY);
     return v;
   }
+  /* 没有强制应着也可能只剩禁手，不能以静态分代替判负。 */
+  if(p===BLACK&&!hasBlackMove())return -qMate(qd);
   const stand=evalDiff(p);
   if(qd<=0||stand>=beta)return stand;
   if(stand>alpha)alpha=stand;
@@ -1501,7 +1507,7 @@ const rawSettings=LS.get('settings',null);
 const settings=Object.assign({theme:null,accent:'purple',mode:'ai-easy',side:'B',sound:true},isPlainObj(rawSettings)?rawSettings:null);
 if(typeof settings.sound!=='boolean')settings.sound=true;
 mode=MODES_OK(settings.mode)?settings.mode:'ai-easy';
-function MODES_OK(m){return Object.prototype.hasOwnProperty.call(MODE_LABEL,m);}
+function MODES_OK(m){return typeof m==='string'&&Object.prototype.hasOwnProperty.call(MODE_LABEL,m);}
 /* 执子：humanP 为玩家执子，aiP 为 AI 执子（aiP=3-humanP） */
 let humanP=settings.side==='W'?WHITE:BLACK,aiP=3-humanP;
 function DEFREC(){return {easy:{w:0,l:0},medium:{w:0,l:0},hard:{w:0,l:0},expert:{w:0,l:0}};}
@@ -1735,8 +1741,8 @@ window.addEventListener('resize',()=>{clearTimeout(rszT);rszT=setTimeout(fitBoar
 window.addEventListener('orientationchange',()=>setTimeout(fitBoard,120));
 /* 离开页面前的存档挂在 pagehide 上：注册 beforeunload 的页面在 Firefox 里进不了往返缓存（bfcache），
    后退回来只能整页重载；pagehide 在关闭、刷新、跳转与进入 bfcache 时都会触发 */
-window.addEventListener('pagehide',()=>{if(history.length&&!over)saveSession();});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&history.length&&!over)saveSession();});
+window.addEventListener('pagehide',saveSessionOnHide);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)saveSessionOnHide();});
 
 /* ================= 计时 ================= */
 function fmt(t){
@@ -1832,10 +1838,21 @@ function updateHUD(){
 }
 
 /* ================= 存档 ================= */
+let lastSessionRaw;
+function saveSessionOnHide(){
+  if(!history.length||over)return;
+  /* 隐藏页面只补记用时，不能覆盖别页更新的棋谱，也不能复活别页已清除的对局。
+     主动清除写入字符串 'null'；键不存在时仍可补存。 */
+  try{
+    const raw=localStorage.getItem('yirenju.session');
+    if(raw!==null&&raw!==lastSessionRaw)return;
+  }catch(e){return;}
+  saveSession();
+}
 function saveSession(){
   syncElapsed();            /* 存档里的用时要是此刻的真实值，而不是上一次 tick 的值 */
   if(!history.length||over){LS.set('session',null);return;}
-  LS.set('session',{mode,moves:history.map(m=>({x:m.x,y:m.y})),elapsed,over,side:humanP===BLACK?'B':'W'});
+  lastSessionRaw=LS.set('session',{mode,moves:history.map(m=>({x:m.x,y:m.y})),elapsed,over,side:humanP===BLACK?'B':'W'});
 }
 
 /* ================= 音效与触感 ================= */
@@ -1924,6 +1941,7 @@ function updateSoundUI(){
 
 /* ================= 对局流程 ================= */
 function newGame(silent){
+  touchTap=null;
   clearBoard();
   /* 重开时旧搜索仍占着 Worker（专家档最长 3 秒），新一局的第一手会排在它后面白等；直接换一个新 Worker */
   if(aiThinking&&aiWorker){dropWorker();initAiWorker();}
@@ -1938,6 +1956,7 @@ function newGame(silent){
   }
 }
 function placeAt(x,y,p){
+  touchTap=null;
   setCell(x,y,p);
   history.push({x,y,p,at:performance.now()});
   playStoneSound(p===WHITE);
@@ -2076,6 +2095,7 @@ function canUndo(){
 }
 function undo(){
   if(!canUndo())return;
+  touchTap=null;
   if(over&&mode!=='pvp'&&recorded){
     syncRecords();
     const r=recOf(mode.slice(3));
@@ -2359,6 +2379,10 @@ function tryPlaceFromEvent(e){
    按下后移动超过阈值即判定为滑动翻页，取消落子且页面正常滚动 */
 let touchTap=null; /* {x0,y0,id} */
 const TAP_SLOP2=12*12; /* 允许 12px 以内的点击抖动 */
+function tapMoved(e){
+  const dx=e.clientX-touchTap.x0,dy=e.clientY-touchTap.y0;
+  return dx*dx+dy*dy>TAP_SLOP2;
+}
 canvas.addEventListener('pointerdown',e=>{
   if(e.pointerType==='touch'){
     /* 只有主指针（第一根手指）可能是点击；其余手指按下一律视为手势（如双指缩放），取消待定点击。
@@ -2374,10 +2398,7 @@ canvas.addEventListener('pointerdown',e=>{
 });
 canvas.addEventListener('pointermove',e=>{
   if(e.pointerType==='touch'){
-    if(touchTap&&e.pointerId===touchTap.id){
-      const dx=e.clientX-touchTap.x0,dy=e.clientY-touchTap.y0;
-      if(dx*dx+dy*dy>TAP_SLOP2)touchTap=null; /* 判定为滑动 */
-    }
+    if(touchTap&&e.pointerId===touchTap.id&&tapMoved(e))touchTap=null;
     return;
   }
   const c=eventCell(e);
@@ -2388,7 +2409,9 @@ canvas.addEventListener('pointermove',e=>{
 canvas.addEventListener('pointerup',e=>{
   if(e.pointerType!=='touch')return;
   if(touchTap&&e.pointerId===touchTap.id){
+    const moved=tapMoved(e); /* 最后一段位移不一定收到 pointermove */
     touchTap=null;
+    if(moved)return;
     canvas.focus({preventScroll:true});
     tryPlaceFromEvent(e);
   }

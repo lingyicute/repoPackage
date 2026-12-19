@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Bloom } from './postfx.js';
-import { sharedUniforms } from './materials.js';
+import { sharedUniforms, setLightDirection } from './materials.js';
 import { IDLE_ANIM_LINGER } from './config.js';
 
 // 画质档位。未手动锁定时，帧率持续偏低会自动往下掉一档
@@ -204,6 +204,16 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
   controls.addEventListener('change', invalidate);
   const ro = new ResizeObserver(resize);
   ro.observe(container);
+  // 跨屏时 CSS 尺寸可能不变，ResizeObserver 收不到像素比变化。
+  const resolutionQuery = () => matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+  let resolution = resolutionQuery();
+  function onResolutionChange() {
+    resolution.removeEventListener('change', onResolutionChange);
+    resolution = resolutionQuery();
+    resolution.addEventListener('change', onResolutionChange);
+    resize();
+  }
+  resolution.addEventListener('change', onResolutionChange);
   const onVis = () => {
     if (document.hidden) { cancelAnimationFrame(raf); raf = 0; asleep = true; }
     else invalidate();
@@ -219,11 +229,9 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
   };
   const onCtxRestored = () => {
     contextLost = false;
-    // 先让调用方把依赖旧上下文的资源准备好（同步部分），再重绘
-    const ready = Promise.resolve(onContextRestored?.()).catch(() => {});
+    // 先同步装好占位图，异步恢复的贴图按需请求重绘。
+    Promise.resolve(onContextRestored?.(invalidate)).catch(() => {});
     applyQuality();
-    invalidate();
-    ready.then(invalidate);
   };
   canvas.addEventListener('webglcontextlost', onCtxLost);
   canvas.addEventListener('webglcontextrestored', onCtxRestored);
@@ -238,7 +246,7 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
     sharedUniforms.uKey.value.set(...hex(s.key, s.keyInt));
     sharedUniforms.uFill.value.set(...hex(s.fill, s.fillInt));
     const az = (s.az * Math.PI) / 180, el = (s.el * Math.PI) / 180;
-    const dir = sharedUniforms.uLightDir.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    const dir = setLightDirection(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
     // 影子往主光反方向偏一点
     shadow.position.x = -dir.x * 0.12;
     shadow.position.z = -dir.z * 0.12;
@@ -264,6 +272,7 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
     dispose() {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      resolution.removeEventListener('change', onResolutionChange);
       document.removeEventListener('visibilitychange', onVis);
       canvas.removeEventListener('webglcontextlost', onCtxLost);
       canvas.removeEventListener('webglcontextrestored', onCtxRestored);

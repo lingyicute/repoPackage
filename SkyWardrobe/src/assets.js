@@ -68,7 +68,7 @@ function attachBitmap(tex, bitmap) {
  * 会抛 InvalidStateError 或得到空白贴图。占位图可能先上传，尺寸必须和原图一致，
  * 否则 WebGL 无法将原图写进已分配的不可变纹理存储。
  */
-export function restoreTextures() {
+export function restoreTextures(invalidate) {
   return Promise.all([...created].map(async ([rel, { tex, width, height }]) => {
     if (tex.onUpdate) return; // 还没上传过，位图仍然有效
     const holder = document.createElement('canvas');
@@ -76,7 +76,17 @@ export function restoreTextures() {
     holder.height = height;
     tex.image = holder;
     tex.needsUpdate = true;
-    try { attachBitmap(tex, await request('bitmap', rel)); } catch { /* 保持占位图 */ }
+    // 只为画过占位图的贴图补帧，不能等所有历史穿搭的贴图都下载完。
+    let shown = false;
+    tex.onUpdate = () => { shown = true; tex.onUpdate = null; };
+    let bitmap;
+    try { bitmap = await request('bitmap', rel); } catch {
+      if (tex.image === holder) tex.onUpdate = null;
+      return;
+    }
+    if (tex.image !== holder) { bitmap.close(); return; } // 期间再次恢复了上下文
+    attachBitmap(tex, bitmap);
+    if (shown) invalidate?.();
   }));
 }
 
@@ -127,6 +137,9 @@ function buildGeometry(buf) {
   const IndexArray = h.index32 ? Uint32Array : Uint16Array;
   geo.setIndex(new THREE.BufferAttribute(new IndexArray(buf, base + h.at.index, h.indexCount), 1));
   geo.boundingBox = new THREE.Box3(new THREE.Vector3(...h.bbox.slice(0, 3)), new THREE.Vector3(...h.bbox.slice(3)));
+  // 即使关闭视锥裁剪，three 首次排序也会求包围球。直接用 SKM 的包围盒，省去两遍顶点扫描。
+  geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());
+  geo.boundingSphere.radius += 1e-5; // 覆盖 bbox 保留五位小数的舍入误差
   geo.userData.url = null;
   return geo;
 }

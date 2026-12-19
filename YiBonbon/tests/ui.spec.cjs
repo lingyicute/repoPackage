@@ -21,10 +21,25 @@ const MULBERRY = Core.mulberry32.toString();
 
   await page.waitForSelector('#readyBtn', { state: 'visible' });
   assert.equal(await page.locator('.cell').count(), 36, '简单难度是 6×6');
+  await page.focus('#readyBtn');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.locator('.cell:focus').count(), 0, '开始前不能进入遮罩下的棋盘');
   await page.click('#readyBtn');
+  assert.equal(await page.locator('.cell:focus').getAttribute('data-i'), '0');
 
   const puzzle = Core.generate('easy', Core.mulberry32(SEED));
   const cells = page.locator('.cell');
+
+  // 关闭菜单或从菜单打开的对话框后，焦点应回到菜单按钮
+  await page.click('#menuBtn');
+  await page.focus('[data-act="help"]');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#menuBtn:focus').count(), 1);
+  await page.keyboard.press('Enter');
+  await page.click('[data-act="help"]');
+  await page.waitForSelector('#dActions button:focus');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#menuBtn:focus').count(), 1);
 
   // 1) 点击循环：空 → 标记 → 糖 → 空
   await cells.nth(0).click();
@@ -37,6 +52,10 @@ const MULBERRY = Core.mulberry32.toString();
   // 2) 冲突高亮 + 撤销
   const a = puzzle.solution[0];
   await cells.nth(a).click(); await cells.nth(a).click();
+  const tabCell = page.locator('.cell[tabindex="0"]');
+  assert.equal(await tabCell.getAttribute('data-i'), String(a));
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await tabCell.getAttribute('data-i'), String(a + 6));
   await cells.nth(a + (a % 6 < 5 ? 1 : -1)).click(); await cells.nth(a + (a % 6 < 5 ? 1 : -1)).click();
   assert.ok(await page.locator('.cell.bad').count() >= 2, '相邻的两颗糖要标红');
   await page.click('#resetBtn');
@@ -48,6 +67,7 @@ const MULBERRY = Core.mulberry32.toString();
   // 3) 提示：指向唯一解里的格子
   await page.click('#hintBtn');
   const hinted = await page.locator('.cell.hint').first().getAttribute('data-i');
+  assert.equal(await tabCell.getAttribute('data-i'), hinted, 'Tab 应回到提示格');
   assert.ok(puzzle.solution.some((c, r) => r * 6 + c === Number(hinted)), '提示格有糖');
   assert.equal(await page.locator('#hintBadge').textContent(), '2');
 
@@ -66,6 +86,25 @@ const MULBERRY = Core.mulberry32.toString();
   await page.click('#chips .chip:nth-child(3)');
   await page.waitForSelector('#readyBtn', { state: 'visible', timeout: 20000 });
   assert.equal(await page.locator('.cell').count(), 100);
+
+  // 6) 通关动画期间打开清除记录弹窗，结算不能覆盖它，也不能读取已清除的成绩
+  for (const clear of [true, false]) {
+    await page.reload();
+    await page.click('#readyBtn');
+    await page.evaluate(({ n, solution, clear }) => {
+      const cells = document.querySelectorAll('.cell');
+      solution.forEach((x, r) => {
+        const c = cells[r * n + x];
+        c.click(); c.click();
+      });
+      document.querySelector('#menuBtn').click();
+      document.querySelector('[data-act="clear"]').click();
+      if (clear) document.querySelector('#dActions .filled').click();
+    }, { ...puzzle, clear });
+    await page.waitForTimeout(1800);  // 等待 6×6 结算回调（1540 ms）
+    assert.equal(await page.locator('#scrim.open').count(), clear ? 0 : 1);
+    if (!clear) assert.equal(await page.locator('#dTitle').textContent(), '清除记录');
+  }
 
   assert.deepEqual(errors, [], '页面不应有报错');
   await browser.close();

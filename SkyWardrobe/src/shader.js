@@ -71,7 +71,7 @@ export const FRAGMENT = /* glsl */ `
     uniform sampler2D uLightTex;
   #endif
 
-  uniform vec3 uLightDir, uAmbient, uKey, uFill;
+  uniform vec3 uLightDir, uFillDir, uAmbient, uKey, uFill;
   uniform sampler2D uTex;
   uniform bool uHasTex;
   uniform vec3 uLinearTint;
@@ -112,10 +112,9 @@ export const FRAGMENT = /* glsl */ `
 
     vec3 N = dot(vNormalW, vNormalW) > 1e-8 ? normalize(vNormalW) : vec3(0.0, 1.0, 0.0);
     if (!gl_FrontFacing) N = -N;
-    vec3 L = normalize(uLightDir);
+    vec3 L = uLightDir;
     float NdotL = max(dot(N, L), 0.0);
-    vec3 fillDir = normalize(vec3(-L.z, L.y * 0.3, L.x));
-    float NdotF = max(dot(N, fillDir), 0.0) * 0.35;
+    float NdotF = max(dot(N, uFillDir), 0.0) * 0.35;
     vec3 keyC = uKey * NdotL, fillC = uFill * NdotF;
     vec3 lighting = uAmbient + keyC + fillC;
     #ifdef SKY_LIGHTMAP

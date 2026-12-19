@@ -171,3 +171,30 @@ test('求解器：困难/专家关卡也能解出，并且推动次数不小于�
     }
   }
 });
+
+test('死局检测：两个箱子沿边只能到达同一个目标，撤销后解除', () => {
+  const L = core.genLevel('easy', 3), s = core.initState(L);
+  for (const d of [3, 3, 2, 3, 0, 0, 0, 0]) assert.ok(core.tryMove(L, s, d));
+  assert.ok(!core.isDeadlocked(L, s));
+  const push = core.tryMove(L, s, 0);
+  assert.ok(push.push);
+  assert.ok(s.pos.every(b => L.dist[b] === 1));
+  assert.ok(core.isDeadlocked(L, s));
+  core.undoMove(s, push);
+  assert.ok(!core.isDeadlocked(L, s));
+});
+
+test('求解器：最后一次允许的展开找到解仍算成功', () => {
+  const L = core.genLevel('easy', 3), s = core.initState(L);
+  let last;
+  for (const d of L.sol) {
+    last = core.tryMove(L, s, d);
+    if (core.isSolved(L, s)) break;
+  }
+  core.undoMove(s, last);
+  const sv = solve(L, s, 1);
+  assert.equal(sv.status, 'done');
+  assert.equal(sv.nodes, 1);
+  assert.equal(sv.path.length, 1);
+  assert.equal(solve(L, core.initState(L), 1).status, 'fail');
+});

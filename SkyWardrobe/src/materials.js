@@ -4,11 +4,18 @@ import { loadTexture } from './assets.js';
 
 // 所有材质共享这几个 uniform 对象：换环境光只需要改一次值，不用遍历场景
 export const sharedUniforms = {
-  uLightDir: { value: new THREE.Vector3(-0.4, 0.8, -0.5).normalize() },
+  uLightDir: { value: new THREE.Vector3() },
+  uFillDir: { value: new THREE.Vector3() },
   uAmbient: { value: new THREE.Vector3(0.5, 0.5, 0.5) },
   uKey: { value: new THREE.Vector3(1, 1, 1) },
   uFill: { value: new THREE.Vector3(0.5, 0.5, 0.5) },
 };
+
+export function setLightDirection(x, y, z) {
+  sharedUniforms.uFillDir.value.set(-z, y * 0.3, x).normalize();
+  return sharedUniforms.uLightDir.value.set(x, y, z).normalize();
+}
+setLightDirection(-0.4, 0.8, -0.5);
 
 const FALLBACK_TEX = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
 FALLBACK_TEX.needsUpdate = true;

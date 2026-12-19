@@ -587,6 +587,12 @@ ok('黑方无合法落点时判负终局，弹窗与播报说明原因',await pa
 await page.evaluate(()=>{history.length=0;localStorage.clear();});
 
 /* 21. 离开页面时（关闭、刷新、跳转、进入 bfcache）由 pagehide 存档进行中的对局 */
+ok('pagehide 补存本页未被替换的棋局用时',await page.evaluate(()=>{
+  setMode('pvp');newGame(true);placeAt(7,7,turn);
+  timerLast-=60000;
+  window.dispatchEvent(new Event('pagehide'));
+  return LS.get('session').elapsed>=60;
+}));
 ok('pagehide 时存档进行中的对局',await page.evaluate(()=>{
   setMode('pvp');newGame(true);placeAt(7,7,turn);placeAt(8,8,turn);
   localStorage.removeItem('yirenju.session');
@@ -631,6 +637,18 @@ await page.evaluate(()=>{history.length=0;localStorage.clear();});
     const s=JSON.parse(localStorage.getItem('yirenju.settings'));
     return {live,kept:s.theme==='dark'&&s.accent==='teal'&&s.sound===false};
   });
+  await tabA.evaluate(()=>{setMode('pvp');newGame(true);placeAt(7,7,turn);});
+  await tabB.reload();
+  await tabB.evaluate(()=>placeAt(8,8,turn));
+  ok('旧页隐藏不回滚别页续下的棋局',await tabA.evaluate(()=>{
+    window.dispatchEvent(new Event('pagehide'));
+    return LS.get('session').moves.length===2;
+  }));
+  await tabB.evaluate(()=>newGame(true));
+  ok('旧页隐藏不复活别页清除的棋局',await tabA.evaluate(()=>{
+    window.dispatchEvent(new Event('pagehide'));
+    return LS.get('session')===null;
+  }));
   await ctx.close();
   ok('别的标签页改了主题/配色/音效：本页同步套用，回写不覆盖',r.live&&r.kept,JSON.stringify(r));
 }
@@ -721,6 +739,38 @@ ok('长按空格或回车触发的重复按键不会落子',await page.evaluate(
   newGame(true);
   return empty;
 }));
+
+/* 29. 触摸抬起时再次确认位移与局面 */
+ok('滑动和跨局面的触摸不落子，轻点仍落子',await page.evaluate(()=>{
+  setMode('pvp');newGame(true);
+  const rect=canvas.getBoundingClientRect(),g=geom();
+  const touch=(type,x)=>canvas.dispatchEvent(new PointerEvent('pointer'+type,{
+    pointerType:'touch',pointerId:2,isPrimary:true,
+    clientX:rect.left+g.m+x*g.g,clientY:rect.top+g.m+7*g.g
+  }));
+  touch('down',5);touch('up',7); /* 无中间 move 事件 */
+  if(history.length)return false;
+  touch('down',6);newGame(true);touch('up',6);
+  if(history.length)return false;
+  touch('down',6);placeAt(7,7,turn);touch('up',6);
+  if(history.length!==1)return false;
+  touch('down',6);undo();touch('up',6);
+  if(history.length)return false;
+  touch('down',7);touch('up',7);
+  return history.length===1&&board[7][7]===BLACK;
+}));
+await page.evaluate(()=>newGame(true));
+
+/* 30. 存储里的数组不能靠隐式转字符串命中模式或配色键 */
+await page.evaluate(()=>{
+  LS.set('settings',{mode:['pvp'],accent:['blue'],side:'B'});
+  LS.set('session',{mode:['ai-hard'],moves:[{x:7,y:7}],over:false});
+});
+await page.reload();
+ok('模式与配色只接受字符串，异常存档不影响开局',await page.evaluate(()=>
+  mode==='ai-easy'&&settings.accent==='purple'&&history.length===0
+  &&!MODES_OK({toString:null})&&!isAccent({toString:null})
+));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 await browser.close();

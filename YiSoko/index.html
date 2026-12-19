@@ -304,7 +304,7 @@
   <footer>Made with love by lingyicute ❤️</footer>
 </div>
 
-<div class="scrim" id="scrim"><div class="dialog" id="dialog"></div></div>
+<div class="scrim" id="scrim" inert><div class="dialog" id="dialog" tabindex="-1" aria-labelledby="dialogTitle"></div></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -580,7 +580,10 @@ function hasDeadBox(L,occ,boxes){
   }
   return false;
 }
-function isDeadlocked(L,s){return hasDeadBox(L,s.occ,s.pos)}
+function isDeadlocked(L,s){
+  if(isSolved(L,s))return false;
+  return hasDeadBox(L,s.occ,s.pos)||lowerBound(L,s.pos)>=INF;
+}
 
 /* ---------- solver: 以“推一下”为单位的加权 A*，可分片运行 ---------- */
 function Heap(){
@@ -625,7 +628,7 @@ function Solver(L,s0,cap){
     run(ms){
       const t0=performance.now();
       while(self.status==='run'){
-        if(!heap.size||nodes>=cap){self.status='fail';break}
+        if(!heap.size){self.status='fail';break}
         if(performance.now()-t0>ms)break;
         const node=heap.pop(),boxes=node.b;
         if(boxes.every(b=>isGoal[b])){
@@ -633,6 +636,7 @@ function Solver(L,s0,cap){
           for(let x=node;x.par;x=x.par)path.push(x.mv);
           self.path=path.reverse();self.status='done';break;
         }
+        if(nodes>=cap){self.status='fail';break}
         occ.fill(-1);boxes.forEach((b,i)=>occ[b]=i);
         // 玩家当前能走到的所有格子；编号最小的那格当作这一片区域的代表
         stamp++;
@@ -750,7 +754,7 @@ const PLAYER_SVG = '<svg viewBox="0 0 100 100"><circle class="face" cx="50" cy="
 let endTimer=0,hintTok=0;               // hintTok 只增不减：旧对局遗留的求解任务不会被新对局误认
 function later(fn,ms){clearTimeout(endTimer);endTimer=setTimeout(fn,ms)}
 function startGame(mode){
-  clearTimeout(endTimer);stopWalk();closeDialog(true);
+  closeDialog(true);
   let seed,L=null;
   do{seed=(Math.random()*4294967296)>>>0;L=genLevel(mode,seed)}while(!L);   // 极端情况下生成失败就换个种子
   G={mode,L,seed};
@@ -758,10 +762,10 @@ function startGame(mode){
   resetAttempt();
 }
 function resetAttempt(){
-  clearTimeout(endTimer);stopWalk();clearHint();   // 通关弹窗还没弹出时重来，不能再弹出旧的结算
+  clearTimeout(endTimer);stopInput();clearHint();   // 通关弹窗还没弹出时重来，不能再弹出旧的结算
   G={
     mode:G.mode,L:G.L,seed:G.seed,
-    s:initState(G.L),hist:[],moves:0,pushes:0,elapsed:0,started:false,over:false,
+    s:initState(G.L),hist:[],moves:0,pushes:0,elapsed:0,lastTick:null,started:false,over:false,
     hints:HINTS,solving:false,lookD:1,dead:false
   };
   buildBoard();
@@ -831,7 +835,8 @@ function move(d,fromWalk){
     return false;
   }
   lastMoveAt=performance.now();
-  G.started=true;G.moves++;
+  if(!G.started){G.started=true;updateClock()}
+  G.moves++;
   if(r.push){G.pushes++;if(navigator.vibrate)try{navigator.vibrate(8)}catch(_){}}
   G.hist.push(r);
   clearHint();
@@ -859,7 +864,8 @@ function undo(){
   renderStats();
 }
 function onWin(){
-  G.over=true;stopWalk();clearHint();
+  updateClock();
+  G.over=true;stopInput();clearHint();
   playerEl.classList.add('happy');
   const prev=bests[G.mode];
   const rec=!prev||G.moves<prev;
@@ -938,6 +944,7 @@ function useHint(){
   const g=G,sv=Solver(g.L,g.s,HINT_CAP),tok=hintTok,fresh=!g.hist.length;
   const tick=()=>{
     if(tok!==hintTok||g!==G){g.solving=false;return}   // 期间走了一步 / 换了局：作废
+    if(document.hidden||scrim.classList.contains('show')){g.solving=false;return}
     const st=sv.run(14);
     if(st==='run'){setTimeout(tick,0);return}
     g.solving=false;
@@ -950,23 +957,36 @@ function useHint(){
 }
 
 /* ---------- dialog / toast ---------- */
-let scrim=null,dlg=null,dlgClosable=true;
+let scrim=null,dlg=null,dlgClosable=true,returnFocus=null;
 const ICON_STAR='<svg class="ico" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>';
 const ICON_INFO='<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
 const ICON_PALETTE='<svg class="ico" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.5-1.9-.3-1 .3-2.1 1.4-2.1H17a4 4 0 0 0 4-4c0-5-4-10-9-10z"/><circle cx="7.5" cy="11" r=".6" fill="currentColor"/><circle cx="10.5" cy="7.5" r=".6" fill="currentColor"/><circle cx="15" cy="7.5" r=".6" fill="currentColor"/></svg>';
 const ICON_CHECK='<svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 function showDialog({icon,title,body,actions,closable=true,onOpen}){
+  clearTimeout(endTimer);
+  stopInput();
   dlgClosable=closable;
-  dlg.innerHTML=`<div class="d-icon">${icon||ICON_INFO}</div><h2>${title}</h2><div class="d-body">${body}</div><div class="d-actions"></div>`;
+  dlg.innerHTML=`<div class="d-icon">${icon||ICON_INFO}</div><h2 id="dialogTitle">${title}</h2><div class="d-body">${body}</div><div class="d-actions"></div>`;
   const box=dlg.querySelector('.d-actions');
   (actions||[{label:'好的',fill:true}]).forEach(a=>{
     const b=document.createElement('button');b.className='btn'+(a.fill?' fill':'')+(a.danger?' danger':'');b.textContent=a.label;
     b.onclick=()=>{closeDialog(true);a.fn&&a.fn()};box.appendChild(b);
   });
+  if(!scrim.classList.contains('show'))returnFocus=document.activeElement;
+  $('.wrap').inert=true;
+  scrim.inert=false;
   scrim.classList.add('show');
+  dlg.focus({preventScroll:true});
   if(onOpen)onOpen(dlg);
 }
-function closeDialog(force){if(!force&&!dlgClosable)return;scrim.classList.remove('show')}
+function closeDialog(force){
+  if((!force&&!dlgClosable)||!scrim.classList.contains('show'))return;
+  scrim.classList.remove('show');
+  scrim.inert=true;
+  $('.wrap').inert=false;
+  if(returnFocus)returnFocus.focus({preventScroll:true});
+  returnFocus=null;
+}
 let toastT=0;
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
 
@@ -1011,6 +1031,9 @@ function showPalette(){
 }
 
 /* ---------- events ---------- */
+let ptr=null,rep=0,repDelay=0;
+function stopRep(){clearTimeout(repDelay);clearInterval(rep)}
+function stopInput(){ptr=null;stopRep();stopWalk()}
 function bindEvents(){
   dlg.setAttribute('role','dialog');dlg.setAttribute('aria-modal','true');
   scrim.addEventListener('pointerdown',e=>{if(e.target===scrim)closeDialog()});
@@ -1031,7 +1054,6 @@ function bindEvents(){
   });
 
   /* 滑动 = 走一步，轻点 = 自动走过去 */
-  let ptr=null;
   grid.addEventListener('pointerdown',e=>{
     if(e.pointerType==='mouse'&&e.button!==0)return;
     if(!e.isPrimary)return;
@@ -1048,12 +1070,12 @@ function bindEvents(){
   grid.addEventListener('pointercancel',()=>{ptr=null});
 
   /* 触屏方向键：按住连续移动 */
-  const pad=$('#dpad');let rep=0,repDelay=0;
-  const stopRep=()=>{clearTimeout(repDelay);clearInterval(rep)};
+  const pad=$('#dpad');
   pad.addEventListener('pointerdown',e=>{
     const b=e.target.closest('button');if(!b)return;
     e.preventDefault();
-    const d=+b.dataset.d;move(d);stopRep();
+    const d=+b.dataset.d;stopRep();move(d);
+    if(G.over)return;
     repDelay=setTimeout(()=>{rep=setInterval(()=>move(d),120)},320);
   });
   ['pointerup','pointercancel','pointerleave'].forEach(t=>pad.addEventListener(t,stopRep));
@@ -1080,14 +1102,21 @@ function bindEvents(){
     else if(k==='n')guard(()=>startGame(G.mode));
   });
 
-  /* 计时：第一次移动后才开始走，标签页隐藏时暂停 */
-  let lastTick=performance.now();
-  setInterval(()=>{
-    const now=performance.now(),dt=now-lastTick;lastTick=now;
-    if(!G||document.hidden)return;
-    if(G.started&&!G.over)G.elapsed+=dt;
-    $('#time').textContent=fmt(G.elapsed);
-  },100);
+  window.addEventListener('blur',stopInput);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)stopInput();
+    updateClock();
+  });
+  setInterval(updateClock,100);
+}
+
+/* 只累计首步到通关之间、页面可见的时间段。 */
+function updateClock(){
+  if(!G||!G.started||G.over)return;
+  const now=performance.now();
+  if(G.lastTick!==null)G.elapsed+=now-G.lastTick;
+  G.lastTick=document.hidden?null:now;
+  $('#time').textContent=fmt(G.elapsed);
 }
 
 /* ---------- init ---------- */

@@ -929,3 +929,51 @@ test('combo toast reports the same count as the HUD and the bonus formula', asyn
     return {first, second, hud: document.getElementById('comboVal').textContent};
   }), {first: '+100', second: '+150 · 1 连击', hud: '1'});
 });
+
+test('a slow diagonal drag is not a hard drop even without an axis lock', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const board = document.getElementById('board');
+    const fire = (type, x, y) => board.dispatchEvent(new PointerEvent(type,
+      {pointerId: 1, button: 0, clientX: x, clientY: y}));
+    const piece = __YT.G.cur;
+    let now = 0;
+    performance.now = () => now;
+    fire('pointerdown', 100, 100);
+    now = 500;
+    fire('pointermove', 165, 165);
+    fire('pointerup', 165, 165);
+    const afterDrag = __YT.G.cur === piece;
+    fire('pointerdown', 100, 100);
+    now += 50;
+    fire('pointerup', 100, 180);
+    return [afterDrag, __YT.G.cur !== piece];
+  }), [true, true]);
+});
+
+test('a stationary pointer on the held piece does not block a new board drag', async () => {
+  assert.equal(await page.evaluate(() => {
+    const board = document.getElementById('board');
+    const fire = (type, id, x) => board.dispatchEvent(new PointerEvent(type,
+      {pointerId: id, pointerType: 'touch', button: 0, clientX: x, clientY: 100}));
+    fire('pointerdown', 1, 100);
+    __YT.doHold();
+    const x = __YT.G.cur.x;
+    fire('pointerdown', 2, 100);
+    fire('pointerup', 1, 100);
+    fire('pointermove', 2, 200);
+    fire('pointerup', 2, 200);
+    return __YT.G.cur.x > x;
+  }), true);
+});
+
+test('Space hard-drops after mouse dismissal of a dialog and keyboard resume', async () => {
+  for (const [item, button] of [['how', 'data-ok'], ['clear', 'data-close']]) {
+    await page.evaluate(() => __YT.newGame());
+    await page.locator('#menuBtn').click();
+    await page.locator(`[data-menu="${item}"]`).click();
+    await page.locator(`#modal button[${button}]`).click();
+    await page.keyboard.press('p');
+    await page.keyboard.press('Space');
+    assert.equal(await page.evaluate(() => __YT.G.board.flat().filter(Boolean).length), 4, item);
+  }
+});

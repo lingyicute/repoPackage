@@ -120,10 +120,21 @@ const click = el => el.dispatchEvent(new window.MouseEvent('click', { bubbles: t
   assert($('diffRow').hidden && $('sideRow').hidden, '双人模式隐藏难度/执子行');
   assert($('titleSub').textContent === '双人同屏', '双人模式副标题：双人同屏');
   click(document.querySelector('.cell[data-x="3"][data-y="3"]'));
+  const openingRow = $('mList').firstElementChild;
   click(document.querySelector('.cell[data-x="4"][data-y="4"]'));
   assert(document.querySelectorAll('.cell.on').length === 2, '双人交替落子');
   click($('undoBtn'));
   assert(document.querySelectorAll('.cell.on').length === 1, '双人撤销一手');
+  assert($('mList').childElementCount === 1 &&
+    $('mList').firstElementChild === openingRow && openingRow.classList.contains('cur'),
+    '悔棋保留首手节点并恢复当前手标记');
+  click(document.querySelector('.cell[data-x="5"][data-y="5"]'));
+  const latestRow = $('mList').lastElementChild;
+  assert($('mList').firstElementChild === openingRow && !openingRow.classList.contains('cur') &&
+    latestRow.classList.contains('cur') && latestRow.textContent === '2. 白F6', '改走只追加新手并移动标记');
+  click(latestRow.querySelector('b'));
+  assert(document.querySelector('.cell[data-x="5"][data-y="5"]').classList.contains('flash'), '改走后高亮新落点');
+  click($('undoBtn'));
   click($('undoBtn'));
   assert(document.querySelectorAll('.cell.on').length === 0, '双人撤销到空盘');
   assert(window.eval('S.started === false && S.timerRun === false && S.acc === 0'),
@@ -453,6 +464,10 @@ const click = el => el.dispatchEvent(new window.MouseEvent('click', { bubbles: t
     const third = workers[2], request = third.messages[0];
     third.onmessage({ data: { id: request.id, mv: { x: 8, y: 7 } } });
     assert(d.querySelectorAll('.cell.on').length === 2 && !w.eval('S.aiThinking'), '新 Worker 应正常落子');
+    third.onmessage({ data: { id: request.id, mv: { x: 9, y: 7 } } });
+    assert(d.querySelectorAll('.cell.on').length === 2 && !w.eval('S.aiThinking'), '重复回复不能替玩家落子');
+    third.onmessage({ data: { id: request.id, mv: { x: 8, y: 7 } } });
+    assert(!third.terminated, '相同回复重发不能销毁空闲 Worker');
     assert(!activeURLs.has(third.url), '收到回复后释放 Blob URL');
     w.eval('undo()');
     assert(!third.terminated && workers.length === 3, '正常回复后悔棋应复用空闲 Worker');
@@ -819,6 +834,30 @@ const click = el => el.dispatchEvent(new window.MouseEvent('click', { bubbles: t
     document.dispatchEvent(ctrlHome);
     assert(!ctrlHome.defaultPrevented, '弹层内 Ctrl+Home 不应被拦截');
     key('Escape');
+  }
+
+  /* ---- 无法持久化时，手选主题在当前页仍应优先于系统偏好 ---- */
+  {
+    const mq = { matches: false, addEventListener(type, fn) { this.change = fn; } };
+    const { window: w } = new JSDOM(html, {
+      url: 'http://localhost/', runScripts: 'dangerously',
+      beforeParse(w) {
+        w.localStorage.setItem('yimoku:seenHelp', '1');
+        w.Storage.prototype.setItem = () => { throw new Error('storage full'); };
+        w.matchMedia = () => mq;
+      }
+    });
+    const root = w.document.documentElement, toggle = w.document.getElementById('themeBtn');
+    mq.matches = true; mq.change();
+    assert(root.dataset.theme === 'dark', '未手选时跟随系统深色');
+    toggle.click();
+    mq.matches = false; mq.change();
+    mq.matches = true; mq.change();
+    assert(root.dataset.theme === 'light' && toggle.getAttribute('aria-pressed') === 'false',
+      '写入失败后仍保留本页手选的浅色主题');
+    w.dispatchEvent(new w.StorageEvent('storage', { key: null }));
+    assert(root.dataset.theme === 'dark', '其他标签页清空偏好后重新跟随系统');
+    w.close();
   }
 
   /* ---- matchMedia 返回 null 或抛错时页面仍能正常初始化 ---- */
