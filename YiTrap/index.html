@@ -1076,6 +1076,7 @@
         save:  'yitrap-save'
       };
       const INF = 999999;
+      const MAX_WAYS = 1e9;
 
       /* ====================================================================
          CORE: HEX GRID / BFS / BOARD GEN / CAT AI / HINT SOLVER
@@ -1170,7 +1171,7 @@
               ways[v] = ways[u];
               q[tail++] = v;
             } else if (dist[v] === dNext) {
-              ways[v] = Math.min(1e9, ways[v] + ways[u]);
+              ways[v] = Math.min(MAX_WAYS, ways[v] + ways[u]);
             }
           }
         }
@@ -1286,6 +1287,18 @@
         };
       }
 
+      // 沿最短路逐层向出口推进。Map 按插入顺序遍历，处理某一格时，
+      // 上一层通往它的所有最短前缀均已计入。
+      function shortestPrefixes(nb, dist, start) {
+        const prefixes = new Map([[start, 1]]);
+        for (const [u, count] of prefixes) {
+          for (const v of nb[u]) {
+            if (dist[v] === dist[u] - 1) prefixes.set(v, (prefixes.get(v) || 0) + count);
+          }
+        }
+        return prefixes;
+      }
+
       function chooseCatMove(n, blocked, catIdx, ai, rnd = Math.random) {
         const nb = hexNeighborsTable(n);
         const cand = nb[catIdx].filter(v => !blocked[v]);
@@ -1361,19 +1374,19 @@
         for (const m of candidates) {
           // 最短路之外的封锁不影响距离和路径数，至多减少一个邻格，
           // 不会比封锁最短路上的第一个邻格更不利。沿距离递减方向收集全部威胁。
-          const routes = new Set([m]);
-          for (const u of routes) {
-            for (const v of nb[u]) {
-              if (dist[v] === dist[u] - 1) routes.add(v);
-            }
-          }
           let worstAfterBlock = Infinity;
-          for (const blk of routes) {
+          for (const [blk, count] of shortestPrefixes(nb, dist, m)) {
             if (blk === m) continue;
             blocked[blk] = 1;
-            const post = bfsFromEdges(n, blocked);
-            const d = post.dist[m];
-            const w = post.ways[m];
+            // 经过封锁格的最短路条数 = 前缀数 × 后缀数。
+            // 仅在最短路全断或原计数已截断时，才需重新寻路。
+            let d = dist[m];
+            let w = ways[m] - count * ways[blk];
+            if (w <= 0 || ways[m] >= MAX_WAYS) {
+              const post = bfsFromEdges(n, blocked);
+              d = post.dist[m];
+              w = post.ways[m];
+            }
             const val = (d >= INF ? -1e9 : -d * 100000 + Math.min(w, 9999) * 10) + openDegree(n, blocked, m);
             blocked[blk] = 0;
             if (val < worstAfterBlock) worstAfterBlock = val;
@@ -1398,19 +1411,24 @@
         const before = bfsFromEdges(n, blocked);
         const enclosed = before.dist[cat] >= INF;
 
+        const moves = nb[cat].filter(v => !blocked[v]);
+        if (moves.length === 1) return moves[0];
+
+        // 分别统计各最短首步的路径，保留原来按最强首步评分的规则。
+        const routes = [];
+        if (!enclosed && before.ways[cat] < MAX_WAYS) {
+          for (const m of moves) {
+            if (before.dist[m] === before.dist[cat] - 1) {
+              routes.push([m, shortestPrefixes(nb, before.dist, m)]);
+            }
+          }
+        }
+
         let bestCell = -1;
         let bestScore = -1e15;
-
         for (let idx = 0; idx < N; idx++) {
           if (blocked[idx] || idx === cat) continue;
           blocked[idx] = 1;
-
-          // 如果直接把小猫所有邻格封死 -> 立即胜利
-          const catMoves = nb[cat].filter(v => !blocked[v]);
-          if (catMoves.length === 0) {
-            blocked[idx] = 0;
-            return idx;
-          }
 
           let score = 0;
           if (enclosed) {
@@ -1419,24 +1437,24 @@
             const isAdj = nb[cat].includes(idx) ? 1 : 0;
             score = -pocket * 1000 + isAdj * 200;
           } else {
-            const after = bfsFromEdges(n, blocked);
-            const dCat = after.dist[cat];
-            if (dCat >= INF) {
-              // 这一步能彻底封锁全部出口！优先挑选让小猫口袋最小的一步
+            let minChildDist = before.dist[cat] - 1;
+            let maxChildWays = 0;
+            for (const [m, prefixes] of routes) {
+              const lost = (prefixes.get(idx) || 0) * before.ways[idx];
+              maxChildWays = Math.max(maxChildWays, before.ways[m] - lost);
+            }
+            // 所有最短首步都失效或路径数已截断，才重新搜索绕路。
+            if (!maxChildWays) {
+              const after = bfsFromEdges(n, blocked);
+              minChildDist = after.dist[cat] - 1;
+              for (const m of moves) {
+                if (after.dist[m] === minChildDist) maxChildWays = Math.max(maxChildWays, after.ways[m]);
+              }
+            }
+            if (!maxChildWays) {
               const pocket = catPocketSize(n, blocked, cat);
               score = 1e11 - pocket * 100;
             } else {
-              // 模拟小猫最优逃跑一步后的剩余逃生距离和路径数
-              let minChildDist = INF;
-              let maxChildWays = 0;
-              for (const m of catMoves) {
-                if (after.dist[m] < minChildDist) {
-                  minChildDist = after.dist[m];
-                  maxChildWays = after.ways[m];
-                } else if (after.dist[m] === minChildDist && after.ways[m] > maxChildWays) {
-                  maxChildWays = after.ways[m];
-                }
-              }
               const isAdj = nb[cat].includes(idx) ? 1 : 0;
               const isEdge = isEdgeCell((idx / n) | 0, idx % n, n) ? 1 : 0;
               score = minChildDist * 100000 - Math.min(maxChildWays, 9999) * 12 + isAdj * 40 - isEdge * 5;
@@ -1472,7 +1490,7 @@
         if (catCand.length === 0) {
           state.over = true;
           state.won = true;
-          return { result: 'win', movedTo: -1, sealedNow: true };
+          return { result: 'win', movedTo: -1, sealedNow: hadExit };
         }
 
         const nextCat = chooseCatMove(state.n, state.blocked, state.cat, state.board.ai, rnd);
@@ -1485,13 +1503,6 @@
           state.won = false;
           state.escapedExit = nextCat;
           return { result: 'escape', movedTo: nextCat };
-        }
-
-        const nextNeighbors = hexNeighborsTable(state.n)[state.cat].filter(v => !state.blocked[v]);
-        if (nextNeighbors.length === 0) {
-          state.over = true;
-          state.won = true;
-          return { result: 'win', movedTo: nextCat, sealedNow: true };
         }
 
         const afterCatBfs = bfsFromEdges(state.n, state.blocked);
@@ -2195,7 +2206,7 @@
         if (s.blocked[idx]) return;
 
         clearHint();
-        if (!timerStarted) lastTick = performance.now();
+        tickClock();
         timerStarted = true;
         const res = applyPlayerMove(s, idx);
         if (!res) return;
@@ -2370,6 +2381,7 @@
          ==================================================================== */
       function showDialog({ icon, title, body, actions, closable = true, onOpen }) {
         clearTimeout(resultTimer);
+        tickClock();
         dialogClosable = closable;
         const dlg = $('#dialog');
         dlg.innerHTML = `<div class="d-icon">${icon || ICON_INFO}</div><h2 id="dialogTitle">${title}</h2><div class="d-body">${body}</div><div class="d-actions"></div>`;
@@ -2392,6 +2404,7 @@
 
       function closeDialog(force) {
         if (!force && !dialogClosable) return;
+        tickClock();
         $('#scrim').classList.remove('show');
         $('header').inert = false;
         $('main').inert = false;
@@ -2409,7 +2422,8 @@
       }
 
       function guardAbandon(fn) {
-        if (G && !G.state.over && (G.state.moves > 0 || (G.mode === 'endless' && G.endlessLevel > 1))) {
+        const playing = G && !G.state.over && (G.state.moves > 0 || (G.mode === 'endless' && G.endlessLevel > 1));
+        if (playing || (G && canAdvance())) {
           showDialog({
             title: '放弃当前对局？',
             body: '<p style="text-align:center">当前棋盘进度将会丢失。</p>',
@@ -2548,6 +2562,14 @@
       /* ====================================================================
          EVENTS & INIT
          ==================================================================== */
+      function tickClock(hidden = document.hidden) {
+        const now = performance.now();
+        const dt = now - lastTick;
+        lastTick = now;
+        if (hidden || !timerStarted || !G || G.state.over || G.mode === 'endless') return;
+        if (!$('#scrim').classList.contains('show')) elapsedMs += dt;
+      }
+
       function bindEvents() {
         const grid = $('#diffGrid');
         DIFF_ORDER.forEach(k => {
@@ -2644,28 +2666,19 @@
         const val2El = $('#val2');
         lastTick = performance.now();
         document.addEventListener('visibilitychange', () => {
-          const now = performance.now();
-          const dt = now - lastTick;
-          lastTick = now;
+          // 结算切换前的时间段，恢复前台时跳过后台停留时间。
+          tickClock(!document.hidden);
           if (!document.hidden || !timerStarted || !G || G.state.over || G.mode === 'endless') return;
-          if (!$('#scrim').classList.contains('show')) elapsedMs += dt;
           // 切到后台时只更新本页的存档，不覆盖其他标签页的新进度。
           try {
             if (lastSave && localStorage.getItem(STORAGE.save) === lastSave) persistGame();
           } catch (_) {}
         });
         setInterval(() => {
-          const now = performance.now();
-          const dt = now - lastTick;
-          lastTick = now;
-          if (!G || document.hidden || $('#scrim').classList.contains('show')) return;
-          if (timerStarted && !G.state.over) {
-            elapsedMs += dt;
-            if (G.mode !== 'endless') {
-              const t = fmtTime(elapsedMs);
-              if (val2El.textContent !== t) val2El.textContent = t;
-            }
-          }
+          tickClock();
+          if (!G || document.hidden || !timerStarted || G.state.over || G.mode === 'endless') return;
+          const t = fmtTime(elapsedMs);
+          if (val2El.textContent !== t) val2El.textContent = t;
         }, 250);
       }
 

@@ -171,3 +171,38 @@ test('shim: wrapped constructors keep subclass prototypes and native call semant
 	assert.equal(run(`new window.Audio('clip.mp3').src`), 'https://proxy.example/https%3A%2F%2Fexample.com/dir/clip.mp3');
 	assert.ok(run(`new window.Audio() instanceof window.Audio`));
 });
+
+test('shim: double slashes in a Worker URL do not change the target host', () => {
+	const { ctx } = createBrowser();
+	const img = new ctx.Element('img');
+	const path = '//assets.example/image.png?v=2#icon';
+	img.setAttribute('src', origin + path);
+	assert.equal(img.getAttribute('src'), proxy(path));
+});
+
+test('shim: only the first HTML base with href controls dynamic URLs', () => {
+	const { ctx } = createBrowser();
+	const foreign = new ctx.Element('base');
+	foreign.namespaceURI = 'http://www.w3.org/2000/svg';
+	foreign.attrs.set('href', '/foreign/');
+	const first = new ctx.Element('base');
+	const second = new ctx.Element('base');
+	second.setAttribute('href', '/second/');
+	ctx.document.querySelectorAll = () => [foreign, first, second].filter(el =>
+		el.getAttribute('data-pe-base') !== null || el.getAttribute('href') !== null);
+	const src = () => {
+		const img = new ctx.Element('img');
+		img.setAttribute('src', 'a.png');
+		return img.getAttribute('src');
+	};
+	first.setAttribute('data-pe-base', '');
+	assert.equal(src(), proxy('/dir/a.png'));
+	first.setAttribute('href', 'javascript:void(0)');
+	assert.equal(src(), proxy('/dir/a.png'));
+	first.setAttributeNS(null, 'href', 'https://[');
+	assert.equal(src(), proxy('/dir/a.png'));
+	first.setAttribute('href', '/first/');
+	assert.equal(src(), proxy('/first/a.png'));
+	first.removeAttribute('href');
+	assert.equal(src(), proxy('/second/a.png'));
+});

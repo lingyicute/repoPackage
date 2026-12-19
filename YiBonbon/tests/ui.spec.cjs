@@ -25,6 +25,7 @@ const MULBERRY = Core.mulberry32.toString();
   await page.keyboard.press('Shift+Tab');
   assert.equal(await page.locator('.cell:focus').count(), 0, '开始前不能进入遮罩下的棋盘');
   await page.click('#readyBtn');
+  await page.focus('#readyBtn');  // 淡出中的遮罩不应再接收焦点
   assert.equal(await page.locator('.cell:focus').getAttribute('data-i'), '0');
 
   const puzzle = Core.generate('easy', Core.mulberry32(SEED));
@@ -34,11 +35,13 @@ const MULBERRY = Core.mulberry32.toString();
   await page.click('#menuBtn');
   await page.focus('[data-act="help"]');
   await page.keyboard.press('Escape');
+  await page.focus('[data-act="help"]');
   assert.equal(await page.locator('#menuBtn:focus').count(), 1);
   await page.keyboard.press('Enter');
   await page.click('[data-act="help"]');
   await page.waitForSelector('#dActions button:focus');
   await page.keyboard.press('Escape');
+  await page.focus('#dActions button');
   assert.equal(await page.locator('#menuBtn:focus').count(), 1);
 
   // 1) 点击循环：空 → 标记 → 糖 → 空
@@ -87,6 +90,17 @@ const MULBERRY = Core.mulberry32.toString();
   await page.waitForSelector('#readyBtn', { state: 'visible', timeout: 20000 });
   assert.equal(await page.locator('.cell').count(), 100);
 
+  // 从游戏中重开时遮罩立即可聚焦；出题期间主动移走的焦点不应被抢回
+  await page.waitForSelector('#readyBtn:focus');
+  await page.evaluate(() => {
+    document.querySelector('#restartBtn').click();
+    document.querySelector('#menuBtn').click();
+    document.querySelector('[data-act="help"]').focus();
+  });
+  await page.waitForSelector('#readyBtn');
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('[data-act="help"]:focus').count(), 1);
+
   // 6) 通关动画期间打开清除记录弹窗，结算不能覆盖它，也不能读取已清除的成绩
   for (const clear of [true, false]) {
     await page.reload();
@@ -105,6 +119,20 @@ const MULBERRY = Core.mulberry32.toString();
     assert.equal(await page.locator('#scrim.open').count(), clear ? 0 : 1);
     if (!clear) assert.equal(await page.locator('#dTitle').textContent(), '清除记录');
   }
+
+  // 旧页面切换主题不能恢复另一页已清除的成绩
+  const other = await ctx.newPage();
+  await other.goto('file://' + INDEX);
+  await other.click('#menuBtn');
+  await other.click('[data-act="clear"]');
+  await other.click('#dActions .filled');
+  await page.keyboard.press('Escape');
+  await page.click('#themeBtn');
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('yibonbon.web.v1')).records), {});
+  await page.click('#menuBtn');
+  await page.click('[data-act="records"]');
+  assert.equal(await page.locator('.rec-row .v b').count(), 0);
+  await other.close();
 
   assert.deepEqual(errors, [], '页面不应有报错');
   await browser.close();

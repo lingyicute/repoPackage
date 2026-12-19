@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
+import { CATEGORIES } from '../src/config.js';
 import { readMesh } from './lib/mesh-reader.mjs';
 import { decodeKtx } from './lib/ktx.mjs';
 import { parseAnimPack, bakeFrame } from './lib/animpack.mjs';
@@ -269,9 +270,13 @@ function clean(obj) {
 log(`贴图: ${texOut.size} 张（失败 ${failedTextures.size} 张，影响 ${textureFail} 件物品）`);
 if (failedTextures.size) log('警告: 以下贴图缺失或无法解码，相关物品会显示成白模:', [...failedTextures].join(', '));
 
-// 图标
+// 只转换衣橱用到的图标。分类栏和页面上的固定图标不一定出现在物品表里。
+const usedIcons = new Set(CATEGORIES.map((c) => `${c.icon}.webp`));
+for (const { items } of slots) for (const item of items) if (item.icon) usedIcons.add(item.icon);
+const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+for (const [, name] of html.matchAll(/assets\/i\/([\w.-]+\.webp)/g)) usedIcons.add(name);
+const iconFiles = [...usedIcons].map((name) => name.replace(/\.webp$/, '.png'));
 let iconCount = 0;
-const iconFiles = [...iconSet].filter((f) => f.endsWith('.png'));
 const ICON_CONCURRENCY = 16;
 for (let i = 0; i < iconFiles.length; i += ICON_CONCURRENCY) {
   await Promise.all(iconFiles.slice(i, i + ICON_CONCURRENCY).map(async (f) => {

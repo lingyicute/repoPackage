@@ -9,7 +9,7 @@ const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 let script = scripts[scripts.length - 1][1];
 script = script.replace(
   /\binit\(\);\s*\}\)\(\);\s*$/,
-  'globalThis.core = { MODES, DIFF_ORDER, ALL_MODES, INF, isEdgeCell, hexNeighborsTable, endlessSpec, getModeSpec, bfsFromEdges, catPocketSize, openDegree, generateBoard, createStateFromBoard, chooseCatMove, computeHint, applyPlayerMove, undoPlayerMove, endlessReward, mulberry32 };\n})();'
+  'globalThis.core = { MODES, DIFF_ORDER, ALL_MODES, INF, isEdgeCell, hexNeighborsTable, endlessSpec, getModeSpec, bfsFromEdges, catPocketSize, openDegree, generateBoard, createStateFromBoard, shortestPrefixes, chooseCatMove, computeHint, applyPlayerMove, undoPlayerMove, endlessReward, mulberry32 };\n})();'
 );
 assert.ok(script.includes('globalThis.core'), '未能定位 init() 结尾以导出核心函数');
 
@@ -188,4 +188,103 @@ test('专家前瞻会考虑相邻格以外的最短路瓶颈', () => {
   const move = core.chooseCatMove(13, blocked, 84, 'expert', () => 0);
   assert.deepEqual(blocked, original);
   assert.equal(move, 83);
+});
+
+test('无尽通关后切换难度仍需确认，失败后可直接切换', () => {
+  const ui = {};
+  vm.runInNewContext(script.replace('globalThis.core =', `
+    showDialog = options => { globalThis.dialog = options; };
+    globalThis.switchMode = game => {
+      G = game;
+      guardAbandon(() => { globalThis.switched = true; });
+    };
+    globalThis.core =`), ui);
+  const game = { mode: 'endless', endlessLevel: 1, state: { over: true, won: true, moves: 12 } };
+  ui.switchMode(game);
+  assert.ok(!ui.switched);
+  ui.dialog.actions[1].fn();
+  assert.ok(ui.switched);
+  ui.switched = false;
+  game.state.won = false;
+  ui.switchMode(game);
+  assert.ok(ui.switched);
+});
+
+test('弹窗与后台停留只扣除实际暂停时间，结算不丢最后不足一拍的用时', () => {
+  let now = 0, tick, visibility;
+  const classes = new Set();
+  const el = {
+    classList: { add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k) },
+    appendChild() {}, focus() {}, setAttribute() {}, addEventListener() {}, dataset: {},
+    querySelector: () => el
+  };
+  const document = {
+    hidden: false, querySelector: () => el, createElement: () => ({ ...el }),
+    addEventListener(type, fn) { if (type === 'visibilitychange') visibility = fn; }
+  };
+  const ui = { document, performance: { now: () => now }, setInterval: fn => { tick = fn; }, clearTimeout() {} };
+  vm.runInNewContext(script.replace('globalThis.core =', `
+    bindEvents();
+    G = { mode: 'medium', state: { over: false, cat: 40, blocked: [] } };
+    timerStarted = true;
+    applyPlayerMove = s => { s.over = true; return null; };
+    Object.assign(globalThis, { showDialog, closeDialog, handleHexClick, elapsed: () => elapsedMs });
+    globalThis.core =`), ui);
+  now = 240; ui.showDialog({});
+  now = 250; tick();
+  now = 260; ui.closeDialog();
+  now = 500; tick();
+  assert.equal(ui.elapsed(), 480);
+  now = 520; document.hidden = true; visibility();
+  now = 1520; document.hidden = false; visibility();
+  now = 1650; ui.handleHexClick(41);
+  now = 1750; tick();
+  assert.equal(ui.elapsed(), 630);
+});
+
+test('围住小猫时仅在最后一步同时切断出口才标记新封锁', () => {
+  for (const hadExit of [false, true]) {
+    const s = core.createStateFromBoard({ n: 9, catStart: 40, fixed: [] });
+    s.blocked.fill(1);
+    s.blocked.fill(0, 40, hadExit ? 45 : 42);
+    const result = core.applyPlayerMove(s, 41);
+    assert.equal(result.result, 'win');
+    assert.equal(result.sealedNow, hadExit);
+  }
+});
+
+test('最短路前缀与后缀相乘得到的受阻路径数与逐格封锁重算一致', () => {
+  const n = 13, start = 84;
+  const nb = core.hexNeighborsTable(n);
+  for (const seed of [1, 27, 93]) {
+    const { blocked } = core.createStateFromBoard(core.generateBoard('expert', seed));
+    const { dist, ways } = core.bfsFromEdges(n, blocked);
+    const prefixes = core.shortestPrefixes(nb, dist, start);
+    for (let i = 0; i < blocked.length; i++) {
+      if (blocked[i] || i === start) continue;
+      blocked[i] = 1;
+      const post = core.bfsFromEdges(n, blocked);
+      blocked[i] = 0;
+      const remaining = post.dist[start] === dist[start] ? post.ways[start] : 0;
+      assert.equal(ways[start] - (prefixes.get(i) || 0) * ways[i], remaining);
+    }
+  }
+});
+
+test('提示在多条最短路、绕路、封路和封闭口袋中选对格子且不改变棋盘', () => {
+  for (const [open, expected] of [
+    [null, 30],
+    [[40, 39, 38, 37, 36, 41, 42, 43, 52, 53], 39],
+    [[40, 39, 38, 37, 36, 41, 42, 43], 39],
+    [[40, 39, 38, 37, 41, 42, 43, 52], 41]
+  ]) {
+    const blocked = new Uint8Array(81);
+    if (open) {
+      blocked.fill(1);
+      for (const i of open) blocked[i] = 0;
+    }
+    const original = blocked.slice();
+    assert.equal(core.computeHint({ n: 9, cat: 40, blocked }), expected);
+    assert.deepEqual(blocked, original);
+  }
 });

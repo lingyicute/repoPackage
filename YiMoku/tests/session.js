@@ -144,6 +144,23 @@ const clickCell = (w, d, x, y) => {
   close();
 }
 
+/* 读取失败时写入仍可能成功，启动不能把未读到的存档当成空盘。 */
+{
+  const session = { v: 1, mode: 'pvp', diff: 'easy', side: 1, moves: [[1, 1]], acc: 5000 };
+  const { w, d, close } = boot(session, {}, w => {
+    const get = w.Storage.prototype.getItem;
+    w.Storage.prototype.getItem = function (key) {
+      if (key === KEY) throw new Error('denied');
+      return get.call(this, key);
+    };
+    w.readSession = () => get.call(w.localStorage, KEY);
+  });
+  ok('启动读取失败：保留原存档', w.readSession() === JSON.stringify(session));
+  clickCell(w, d, 2, 2);
+  ok('启动读取失败：主动落子后仍可写档', JSON.parse(w.readSession())?.moves[0].join() === '2,2');
+  close();
+}
+
 /* 读档和重放之间，另一个标签页可能已换局或删除存档。 */
 {
   const first = { v: 1, mode: 'pvp', diff: 'easy', side: 1, moves: [[1, 1]], acc: 5000 };
@@ -172,6 +189,49 @@ const clickCell = (w, d, x, y) => {
       close();
     }
   }
+}
+
+/* 读不到战绩不等于战绩已删除；无法核对快照时也不能写回。 */
+for (const denied of [true, false]) {
+  const records = JSON.stringify({ total: 3, pvp: { w: 3 } });
+  const { w, d, close } = boot(undefined, { mode: 'pvp', records });
+  const key = 'yimoku:records', get = w.Storage.prototype.getItem;
+  if (denied) {
+    w.localStorage.setItem(key, JSON.stringify({ total: 4, pvp: { w: 4 } }));
+    w.Storage.prototype.getItem = function (k) {
+      if (k === key) throw new Error('denied');
+      return get.call(this, k);
+    };
+  } else w.localStorage.removeItem(key);
+  const before = get.call(w.localStorage, key);
+  [[0,0],[0,1],[1,0],[1,1],[2,0],[2,1],[3,0],[3,1],[4,0]].forEach(([x,y]) => clickCell(w, d, x, y));
+  if (denied) {
+    ok('战绩读取失败：按内存战绩结算', w.eval('S.records.pvp.w === 3 && S.records.pvp.b === 1'));
+    ok('战绩读取失败：结算不覆盖别页战绩', get.call(w.localStorage, key) === before);
+    w.eval('undo()');
+    ok('战绩读取失败：悔棋只回滚本页', w.eval('S.records.total === 3') && get.call(w.localStorage, key) === before);
+  } else ok('战绩已删除：从零开始结算', JSON.parse(w.localStorage.getItem(key)).total === 1);
+  close();
+}
+
+/* 两页恢复同一盘待 AI 应手的棋，先结算的一页已清档。 */
+{
+  const pending = { v: 1, mode: 'ai', side: 1, diff: 'easy', acc: 5000,
+    moves: [[0,0],[0,1],[1,0],[1,1],[2,0],[2,1],[3,0],[3,1],[6,7]] };
+  const first = boot(pending), second = boot(pending);
+  const finish = w => w.eval('cancelAI(); doMove(4, 1, true)');
+  finish(first.w);
+  const key = 'yimoku:records', records = first.w.localStorage.getItem(key);
+  ok('首个 AI 终局正常计分', JSON.parse(records)?.ai.lose === 1);
+  const { w } = second;
+  w.localStorage.setItem(KEY, first.w.localStorage.getItem(KEY));
+  w.localStorage.setItem(key, records);
+  finish(w);
+  ok('重复 AI 终局仍显示结果', w.eval('S.over && S.winner === 2'));
+  ok('重复 AI 终局不再计分', w.localStorage.getItem(key) === records && w.eval('S.records.total === 1'));
+  w.eval('undo()');
+  ok('旧页面悔棋不撤销别页结算', w.localStorage.getItem(key) === records);
+  first.close(); second.close();
 }
 
 /* 异步 storage 事件尚未送达时，结算和悔棋也不能覆盖别的标签页战绩。 */

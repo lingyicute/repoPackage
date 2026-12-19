@@ -977,3 +977,116 @@ test('Space hard-drops after mouse dismissal of a dialog and keyboard resume', a
     assert.equal(await page.evaluate(() => __YT.G.board.flat().filter(Boolean).length), 4, item);
   }
 });
+
+test('a short soft-drop tap advances once, even with overlapping aliases', async () => {
+  await key('ArrowDown');
+  await key('KeyS');
+  await key('ArrowDown', 'keyup');
+  assert.equal(await page.evaluate(() => __YT.G.score), 0);
+  await key('KeyS', 'keyup');
+  assert.equal(await page.evaluate(() => __YT.G.score), 1);
+  await key('ArrowDown');
+  await page.evaluate(() => __YT.step(41));
+  await key('ArrowDown', 'keyup');
+  assert.equal(await page.evaluate(() => __YT.G.score), 2);
+});
+
+test('a short soft-drop pointer tap ignores cancellation and replacement pieces', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const button = document.querySelector('[data-act="soft"]');
+    const fire = type => button.dispatchEvent(new PointerEvent(type, {pointerId: 7, button: 0}));
+    const scores = [];
+    for (const end of ['pointercancel', 'lostpointercapture', 'pointerup']) {
+      fire('pointerdown'); fire(end); scores.push(__YT.G.score);
+    }
+    fire('pointerdown'); __YT.doHold(); fire('pointerup');
+    return [...scores, __YT.G.score];
+  }), [0, 0, 1, 1]);
+});
+
+test('board drags include the final pointerup position without repeating earlier steps', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const board = document.getElementById('board');
+    const cell = Math.max(20, board._w / __YT.CONST.COLS * 0.92);
+    const fire = (type, x, y) => board.dispatchEvent(new PointerEvent(type,
+      {pointerId: 1, button: 0, clientX: 100 + x * cell, clientY: 100 + y * cell}));
+    const piece = __YT.G.cur, {x, y} = piece;
+    let now = 0;
+    performance.now = () => now;
+    fire('pointerdown', 0, 0);
+    fire('pointermove', 1.2, 0);
+    fire('pointerup', 3.2, 0);
+    fire('pointerdown', 0, 0);
+    now += 500;
+    fire('pointerup', 0, 3.2);
+    return [piece.x - x, piece.y - y, __YT.G.score];
+  }), [3, 3, 3]);
+});
+
+test('a mostly horizontal release cannot hard-drop before the first pointermove', async () => {
+  assert.equal(await page.evaluate(() => {
+    const piece = __YT.G.cur;
+    const board = document.getElementById('board');
+    const fire = (type, x, y) => board.dispatchEvent(new PointerEvent(type,
+      {pointerId: 1, button: 0, clientX: x, clientY: y}));
+    fire('pointerdown', 100, 100);
+    fire('pointerup', 169, 161);
+    return __YT.G.cur === piece;
+  }), true);
+});
+
+test('soft drop changes only the score text and idle HUD refreshes do not rewrite it', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const observer = new MutationObserver(() => {});
+    for (const id of ['scoreVal', 'levelVal', 'linesVal', 'comboVal', 'bestVal', 'heroSub']) {
+      observer.observe(document.getElementById(id), {childList: true});
+    }
+    document.querySelector('[data-act="soft"]').click();
+    __YT.updateHud();
+    return observer.takeRecords().map(r => r.target.id);
+  }), ['scoreVal']);
+});
+
+test('restart and hold each paint the piece previews once', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    let paints = 0;
+    const ctx = document.getElementById('nextCv').getContext('2d');
+    const clear = ctx.clearRect.bind(ctx);
+    ctx.clearRect = (...args) => { paints++; clear(...args); };
+    __YT.newGame();
+    const restart = paints;
+    __YT.doHold();
+    return [restart, paints - restart];
+  }), [1, 1]);
+});
+
+test('hard drop stops at the first overhang and scores only the distance travelled', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const {G, hardDrop} = __YT;
+    G.cur = {type: 'I', rot: 0, x: 2, y: -1};
+    G.board[6][5] = 'T';
+    hardDrop();
+    return [G.score, G.board[5].slice(2, 6), G.board[6][5], document.getElementById('scoreVal').textContent];
+  }), [10, ['I', 'I', 'I', 'I'], 'T', '10']);
+});
+
+test('board grid paths survive movement but refresh for skin and size changes', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const board = document.getElementById('board');
+    const ctx = board.getContext('2d'), fill = ctx.fill.bind(ctx);
+    const paths = new Set();
+    ctx.fill = (...args) => {
+      if (args[0] instanceof Path2D) paths.add(args[0]);
+      fill(...args);
+    };
+    const cells = __YT.CONST.COLS * __YT.CONST.ROWS;
+    __YT.render();
+    __YT.tryMove(1, 0); __YT.render();
+    const moved = paths.size;
+    document.getElementById('skinToggle').click();
+    const changed = paths.size;
+    board.style.width = '211px';
+    __YT.sizeAll();
+    return [moved / cells, changed / cells, paths.size / cells];
+  }), [1, 2, 3]);
+});

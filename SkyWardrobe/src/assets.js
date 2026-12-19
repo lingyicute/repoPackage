@@ -53,6 +53,15 @@ export async function loadCatalog() {
 const textures = new Map();
 const created = new Map(); // rel → { tex, width, height }，上下文恢复时要用
 
+// 恢复失败时材质仍引用原贴图，要在原对象上重试，不能只清空 URL 缓存。
+const failedRestores = new Map();
+export function retryTexture(rel) {
+  return failedRestores.get(rel)?.();
+}
+globalThis.addEventListener?.('online', () => {
+  for (const retry of [...failedRestores.values()]) retry();
+});
+
 /** 上传完 GPU 就不需要 CPU 侧的位图了，及时释放 */
 function attachBitmap(tex, bitmap) {
   if (typeof ImageBitmap !== 'undefined' && tex.image instanceof ImageBitmap && tex.image !== bitmap) {
@@ -70,6 +79,7 @@ function attachBitmap(tex, bitmap) {
  */
 export function restoreTextures(invalidate) {
   return Promise.all([...created].map(async ([rel, { tex, width, height }]) => {
+    if (failedRestores.has(rel)) return retryTexture(rel);
     if (tex.onUpdate) return; // 还没上传过，位图仍然有效
     const holder = document.createElement('canvas');
     holder.width = width;
@@ -79,19 +89,24 @@ export function restoreTextures(invalidate) {
     // 只为画过占位图的贴图补帧，不能等所有历史穿搭的贴图都下载完。
     let shown = false;
     tex.onUpdate = () => { shown = true; tex.onUpdate = null; };
-    let bitmap;
-    try { bitmap = await request('bitmap', rel); } catch {
-      if (tex.image === holder) tex.onUpdate = null;
-      return;
+    async function reload() {
+      failedRestores.delete(rel); // 联网和换装同时触发时只发一次请求
+      let bitmap;
+      try { bitmap = await request('bitmap', rel); } catch {
+        if (tex.image === holder) failedRestores.set(rel, reload);
+        return;
+      }
+      if (tex.image !== holder) { bitmap.close(); return; } // 期间再次恢复了上下文
+      attachBitmap(tex, bitmap);
+      if (shown) invalidate?.();
     }
-    if (tex.image !== holder) { bitmap.close(); return; } // 期间再次恢复了上下文
-    attachBitmap(tex, bitmap);
-    if (shown) invalidate?.();
+    return reload();
   }));
 }
 
 export function loadTexture(rel) {
   if (!rel) return Promise.resolve(null);
+  retryTexture(rel);
   let p = textures.get(rel);
   if (!p) {
     p = request('bitmap', rel).then((bitmap) => {

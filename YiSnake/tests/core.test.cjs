@@ -50,6 +50,18 @@ test('撞墙会死（四个方向）', () => {
   }
 });
 
+test('撞墙这一步也要扣除奖励星的剩余时间', () => {
+  for (const remainingMs of [100, 101]) {
+    const game = running(createGame(mini(), seeded()));
+    game.snake = [{ x: 4, y: 2 }, { x: 3, y: 2 }, { x: 2, y: 2 }];
+    game.food = { x: 0, y: 0 };
+    game.bonus = { x: 1, y: 1, remainingMs };
+    assert.equal(stepGame(game).cause, 'wall');
+    if (remainingMs === 100) assert.equal(game.bonus, null);
+    else assert.equal(game.bonus.remainingMs, 1);
+  }
+});
+
 test('不能掉头，也不能原地“转向”', () => {
   assert.equal(canTurn(DIRS.right, DIRS.left), false);
   assert.equal(canTurn(DIRS.right, DIRS.right), false);
@@ -175,8 +187,22 @@ test('蛇占满棋盘即通关', () => {
   // 向右吃到 (1,1)，蛇长变为 4 = 2×2
   const event = stepGame(game, DIRS.right, seeded());
   assert.equal(event.type, 'win');
+  assert.equal(event.ateBonus, false);
   assert.equal(game.status, 'won');
   assert.equal(game.food, null);
+});
+
+test('吃奖励星通关时保留奖励标记和得分', () => {
+  const game = running(createGame(mini({ size: 3, mult: 2 }), seeded()));
+  game.snake = [{ x: 1, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 },
+    { x: 2, y: 1 }, { x: 2, y: 2 }, { x: 1, y: 2 }, { x: 0, y: 2 }];
+  game.food = null;
+  game.bonus = { x: 2, y: 0, remainingMs: 200 };
+  const event = stepGame(game);
+  assert.equal(event.type, 'win');
+  assert.equal(event.ateBonus, true);
+  assert.equal(event.points, 100);
+  assert.equal(game.bonusEaten, 1);
 });
 
 test('随机对局：蛇永远不越界、不自重叠、长度与得分一致', () => {
@@ -238,8 +264,24 @@ test('渲染：底纹是独立 canvas 层（不再 toDataURL）；蛇身折线�
   assert.ok(!/toDataURL/.test(html), '底纹不应编码成 PNG data URL');
   assert.ok(/id="gridCanvas"/.test(html));
   assert.ok(!/backdrop-filter\s*:/.test(html), '吸顶栏/弹窗不应使用实时背景模糊');
-  const draw = html.slice(html.indexOf('function drawSnake'), html.indexOf('function draw(now)'));
-  assert.ok(/prev\[n - 1\]/.test(draw) && !/prevSnake\[Math\.min\(i, last\)\]/.test(draw), '蛇身不应逐节在上一步与当前位置间插值');
+  const draw = html.slice(html.indexOf('let rawX ='), html.indexOf('function draw(now)'));
+  const snake = [{ x: 2, y: 0 }, { x: 2, y: 1 }, { x: 1, y: 1 }];
+  const tail = { x: 0, y: 1 };
+  function bodyPath(steps, cells, prevTail) {
+    let path, body;
+    const ctx = {
+      beginPath() { path = []; },
+      moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
+      stroke() { if (!body) body = path; }, arc() {}, fill() {}
+    };
+    vm.runInNewContext(`${draw}\ndrawSnake(10, .5, 0);`, {
+      ctx, palette: {}, game: { steps, snake: cells, dir: DIRS.up }, prevTail
+    });
+    return body;
+  }
+  assert.deepEqual(bodyPath(1, snake, tail), [[25, 10], [25, 15], [10, 15]]);
+  assert.deepEqual(bodyPath(1, [...snake, tail], null), [[25, 10], [25, 15], [5, 15]]);
+  assert.deepEqual(bodyPath(0, snake, null), [[25, 5], [25, 15], [15, 15]]);
 });
 
 test('页面保持单文件、零网络依赖', () => {

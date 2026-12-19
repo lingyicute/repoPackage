@@ -928,22 +928,24 @@
         const head = game.snake[0];
         const next = { x: head.x + game.dir.x, y: head.y + game.dir.y };
 
+        // 用本步加速前的间隔计时；到达时已超时的星星不能再吃。
+        if (game.bonus) {
+          game.bonus.remainingMs -= tickMs(game.config, game.eaten);
+          if (game.bonus.remainingMs <= 0) game.bonus = null;
+        }
+
         // 撞墙会死。
         if (next.x < 0 || next.y < 0 || next.x >= game.size || next.y >= game.size) {
           game.status = 'dead'; game.cause = 'wall';
           return { type: 'die', cause: 'wall' };
         }
         const eatsFood = sameCell(game.food, next);
-        // 用本步加速前的间隔计时；到达时已超时的星星不能再吃。
-        if (game.bonus) {
-          game.bonus.remainingMs -= tickMs(game.config, game.eaten);
-          if (game.bonus.remainingMs <= 0) game.bonus = null;
-        }
         const eatsBonus = sameCell(game.bonus, next);
         const grow = eatsFood || eatsBonus;
         // 没吃东西时尾巴会同步让开，所以允许“追着自己的尾巴”走。
-        const body = grow ? game.snake : game.snake.slice(0, -1);
-        if (body.some(p => sameCell(p, next))) {
+        const bodyLength = game.snake.length - (grow ? 0 : 1);
+        for (let i = 0; i < bodyLength; i++) {
+          if (!sameCell(game.snake[i], next)) continue;
           game.status = 'dead'; game.cause = 'self';
           return { type: 'die', cause: 'self' };
         }
@@ -977,7 +979,7 @@
         // 蛇占满整张棋盘就是通关。
         if (game.snake.length >= game.size * game.size) {
           game.status = 'won'; game.cause = 'won';
-          return { ...event, type: 'win' };
+          return { ...event, type: 'win', ateBonus: eatsBonus };
         }
         return event;
       }
@@ -1015,7 +1017,7 @@
       let difficulty = Object.keys(CONFIGS).includes(prefs.difficulty) ? prefs.difficulty : 'easy';
       let sound = prefs.sound !== false;
       let game = null;
-      let prevSnake = [];
+      let prevTail = null;
       let queue = [];
       let acc = 0;
       let elapsed = 0;
@@ -1271,7 +1273,7 @@
         clearEffects();
         difficulty = key;
         game = createGame(CONFIGS[key]);
-        prevSnake = game.snake.slice();
+        prevTail = null;
         queue = []; acc = 0; elapsed = 0; paused = false;
         startBest = bestScores[key]; recordNotified = false;
         lastTimeSecond = -1; updateTime(); dirty = true; // 重开后“用时”要立刻归零，而不是停留在上一局的数值
@@ -1308,6 +1310,7 @@
       function startRun() {
         if (game.status !== 'ready') return;
         game.status = 'running'; paused = false; acc = 0;
+        lastFrame = performance.now();
         if (sound) unlockAudio();
         playTone(523, .08, 'sine', .05);
         syncOverlay();
@@ -1316,6 +1319,7 @@
       function setPaused(value) {
         if (game.status !== 'running' || paused === value) return;
         paused = value;
+        if (!paused) lastFrame = performance.now();
         syncOverlay();
       }
       function togglePause() {
@@ -1339,11 +1343,12 @@
       function tick() {
         let dir = null;
         while (queue.length) { const next = queue.shift(); if (canTurn(game.dir, next)) { dir = next; break; } }
-        prevSnake = game.snake.slice();
+        const tail = game.snake[game.snake.length - 1];
         const event = stepGame(game, dir);
-        if (event.type === 'die') { prevSnake = game.snake.slice(); acc = 0; finishGame(); return; }
+        prevTail = event.type === 'move' ? tail : null;
+        if (event.type === 'die') { finishGame(); return; }
         if (event.type === 'eat' || event.type === 'bonus' || event.type === 'win') {
-          const bonus = event.type === 'bonus';
+          const bonus = event.type === 'bonus' || event.ateBonus === true;
           playEat(game.eaten, bonus);
           celebrateAt(event.x, event.y, bonus ? BONUS_COLOR : FOOD_COLOR, `+${event.points}`, bonus);
           updateStats(true);
@@ -1352,10 +1357,12 @@
             showToast(`🏆 打破最佳纪录！已超过 ${format(startBest)} 分`);
           }
         }
-        if (event.type === 'win') { prevSnake = game.snake.slice(); finishGame(); }
+        if (event.type === 'win') finishGame();
       }
 
       function finishGame() {
+        // 最后一步之后的帧内余量不属于本局。
+        elapsed -= acc; acc = 0;
         const won = game.status === 'won';
         const isRecord = commitBest();
         updateStats();
@@ -1509,9 +1516,10 @@
         const food = game.food;
         if (!food) return;
         if (food !== lastFood) { lastFood = food; foodBornAt = now; }
-        const age = Math.min(1, (now - foodBornAt) / 260);
+        const reduced = prefersReducedMotion();
+        const age = reduced ? 1 : Math.min(1, Math.max(0, now - foodBornAt) / 260);
         const pop = age < 1 ? 1 + 2.2 * Math.pow(age - 1, 3) + 1.2 * Math.pow(age - 1, 2) : 1; // easeOutBack
-        const pulse = prefersReducedMotion() ? 1 : 1 + .05 * Math.sin(now / 240);
+        const pulse = reduced ? 1 : 1 + .05 * Math.sin(now / 240);
         const cx = (food.x + .5) * cell, cy = (food.y + .5) * cell + cell * .03;
         const r = cell * .33 * pulse * Math.max(0, pop);
         ctx.fillStyle = FOOD_COLOR;
@@ -1578,14 +1586,14 @@
         // 蛇头从上一步的位置滑向新格子，蛇尾从旧尾巴缩回到新尾巴。
         // （旧做法是让每一节都在上一步与当前位置之间插值，转弯处的相邻两点分别沿入弯/出弯两条直线移动，
         // 连线会在转角处被斜着“削掉”一块，蛇一转弯身体就出现一截斜线并抖动。）
-        const prev = prevSnake, prevN = prev.length;
-        const h0 = prevN ? prev[0] : snake[0];
+        // 移动后第二节就是旧蛇头；第一步之前和结算后直接画当前蛇头。
+        const h0 = game.steps && t < 1 ? snake[1] : snake[0];
         let m = 0;
         rawX[m] = (h0.x + (snake[0].x - h0.x) * t + .5) * cell;
         rawY[m] = (h0.y + (snake[0].y - h0.y) * t + .5) * cell; m++;
         for (let i = 1; i < n; i++) { rawX[m] = (snake[i].x + .5) * cell; rawY[m] = (snake[i].y + .5) * cell; m++; }
-        if (prevN >= n && n > 1) { // 这一步没有长长：尾巴在缩回
-          const o = prev[n - 1], q = snake[n - 1];
+        if (prevTail) { // 这一步没有长长：尾巴在缩回
+          const o = prevTail, q = snake[n - 1];
           rawX[m] = (o.x + (q.x - o.x) * t + .5) * cell;
           rawY[m] = (o.y + (q.y - o.y) * t + .5) * cell; m++;
         }
@@ -1650,7 +1658,7 @@
       function frame(now) {
         requestAnimationFrame(frame);
         const dt = Math.min(100, Math.max(0, now - lastFrame));
-        lastFrame = now;
+        lastFrame = Math.max(lastFrame, now); // 同一帧的时间戳可能早于开始或继续的时刻
         if (game.status === 'running' && !paused) {
           elapsed += dt; acc += dt;
           let guard = 0;
@@ -1861,6 +1869,12 @@
           e.preventDefault();
           queueDirection(DIRS[button.dataset.dir]);
         });
+        // 键盘和辅助技术可直接触发 click；指针点击已在按下时处理。
+        els.dpad.addEventListener('click', e => {
+          if (e.detail !== 0) return;
+          const button = e.target.closest('[data-dir]');
+          if (button) queueDirection(DIRS[button.dataset.dir]);
+        });
 
         // 在棋盘上滑动转向（触屏、触控笔与鼠标拖动都可以）。
         let swipe = null;
@@ -1920,6 +1934,7 @@
         document.addEventListener('visibilitychange', () => { if (document.hidden) { setPaused(true); saveProgress(); } }); // 移动端切后台常常收不到 pagehide
         window.addEventListener('pagehide', saveProgress);
         if (typeof ResizeObserver === 'function') new ResizeObserver(resizeCanvas).observe(els.canvas);
+        motionQuery.addEventListener?.('change', () => { dirty = true; });
         window.addEventListener('resize', resizeCanvas);
       }
 

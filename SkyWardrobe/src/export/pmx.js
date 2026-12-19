@@ -37,12 +37,12 @@ function writer(initial = 65536) {
   return w;
 }
 
-export async function exportPMX({ meshes, animInfo }) {
+export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   const rig = await loadRig(animInfo);
   const sk = buildSkeleton(rig, { withIK: true });
   const scale = 1 / 15;
   // 顶点在 bakePart 里绕 Y 转了 180°（x、z 取反），骨骼位置必须做同样的变换，权重才对得上
-  const bones = sk.bones.map((b) => ({ ...b, parent: b.parent ?? -1, pos: [-b.pos[0] * scale, b.pos[1] * scale, -b.pos[2] * scale] }));
+  const bones = sk.bones.map((b) => ({ ...b, parent: b.parent ?? -1, pos: [-b.pos[0] * scale, b.pos[1] * scale + liftY, -b.pos[2] * scale] }));
 
   // 材质 + 贴图；同材质的部件必须连续排列，面才能按材质分段
   const textureFiles = new Map(); // texture → 文件名
@@ -62,7 +62,7 @@ export async function exportPMX({ meshes, animInfo }) {
       materials.push({ name: 'mat_' + materials.length, color: m.color, alpha: m.transparent ? m.opacity : 1, file, tris: 0 });
     }
     const mat = materialOf.get(key);
-    baked.push({ mesh, mat, b: bakePart(mesh, null) });
+    baked.push({ mesh, mat, b: bakePart(mesh, null, liftY) });
   }
   baked.sort((a, b) => a.mat - b.mat);
   for (const p of baked) materials[p.mat].tris += p.b.idx.length / 3;

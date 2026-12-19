@@ -2956,7 +2956,7 @@ function guardAgainstVcf(b, ai, pick, ordered, t0, budget) {
    应用层（浏览器）
    ============================================================ */
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('yimoku:' + k); return v === null ? d : v; } catch (e) { return d; } },
+  get(k, d, onError = d) { try { const v = localStorage.getItem('yimoku:' + k); return v === null ? d : v; } catch (e) { return onError; } },
   set(k, v) { try { localStorage.setItem('yimoku:' + k, v); return true; } catch (e) { return false; } }
 };
 
@@ -3434,8 +3434,10 @@ function recordsFromJSON(raw) {
   try { return normalizeRecords(raw === null ? null : JSON.parse(raw)); }
   catch (e) { return freshRecords(); }
 }
+/* true：已换档；false：快照未变；null：读取失败，只更新内存。 */
 function refreshRecords() {
-  const raw = store.get('records', null);
+  const raw = store.get('records', null, false);
+  if (raw === false) return null;
   if (raw === lastRecordsJSON) return false;
   lastRecordsJSON = raw;
   S.records = recordsFromJSON(raw);
@@ -3449,7 +3451,7 @@ function writeRecords() {
   if (store.set('records', raw)) lastRecordsJSON = raw;
 }
 function recordResult() {
-  refreshRecords();
+  const refreshed = refreshRecords();
   S.lastRecordSnapshot = JSON.parse(JSON.stringify(S.records));
   const r = S.records;
   r.total++;
@@ -3467,7 +3469,7 @@ function recordResult() {
     else if (S.winner === BLACK) r.pvp.b++;
     else r.pvp.w++;
   }
-  writeRecords();
+  if (refreshed !== null) writeRecords();
   renderRecords();
 }
 
@@ -3484,11 +3486,11 @@ function doMove(x, y, automatic = false) {
 
   const wl = winLine(S.board, x, y);
   if (wl) {
-    endGame(p, wl);
+    endGame(p, wl, automatic);
   } else {
     playStoneSound(p === WHITE);
     triggerHaptic('move');
-    if (S.moves.length === N * N) endGame(0, null);
+    if (S.moves.length === N * N) endGame(0, null, automatic);
     else if (!isHuman(turn())) scheduleAI();
   }
 
@@ -3496,7 +3498,7 @@ function doMove(x, y, automatic = false) {
   saveSession(automatic);
   return true;
 }
-function endGame(winner, cells) {
+function endGame(winner, cells, automatic = false) {
   clearWinTimer();
   S.over = true; S.winner = winner; stopTimer();
   if (cells) {
@@ -3522,6 +3524,11 @@ function endGame(winner, cells) {
     resultText.textContent = head + ' · 第 ' + S.moves.length + ' 手 · 用时 ' + fmt(elapsedMs());
   }
   bar.classList.add('show');
+  /* 另一页可能已结算同一手并清档。旧页仍展示终局，但不重复计分或取得回滚快照。 */
+  if (automatic && lastSessionJSON !== null && store.get('session', null, lastSessionJSON) !== lastSessionJSON) {
+    refreshRecords();
+    return;
+  }
   recordResult();
 }
 /* Worker 自举：主脚本用 ENGINE_START / ENGINE_END 两个标记圈出纯引擎段，
@@ -3688,7 +3695,7 @@ function undo() {
   cancelAI();
   clearWinTimer();
   clearMoveFlash();
-  for (let i = 0; i < N * N; i++) cellsEl[i].classList.remove('wig');
+  for (const el of boardEl.querySelectorAll('.wig')) el.classList.remove('wig');
   const wasOver = S.over;
   let n = 1;
   if (S.mode === 'ai' && turn() === S.side) n = 2;   // 已回到我方回合 → 撤一对
@@ -3701,9 +3708,10 @@ function undo() {
   markLast(S.moves.length ? S.moves[S.moves.length - 1].i : -1);
   markWin(null);
   if (wasOver && S.lastRecordSnapshot) {
-    if (!refreshRecords()) {
+    const refreshed = refreshRecords();
+    if (!refreshed) {
       S.records = S.lastRecordSnapshot;
-      writeRecords();
+      if (refreshed !== null) writeRecords();
       renderRecords();
     }
     S.lastRecordSnapshot = null;
@@ -3720,19 +3728,21 @@ function resetBoard() {
   cancelAI();
   clearWinTimer();
   clearMoveFlash();
-  S.board = makeBoard(); S.moves = []; S.over = false; S.winner = 0;
+  /* 只重绘原有棋子；末手、胜线和光标分别由 markLast、markWin、syncBoardState 清理。 */
+  S.board = makeBoard();
+  S.moves.forEach(m => paintCell(m.i));
+  S.moves = []; S.over = false; S.winner = 0;
   S.started = false; S.acc = 0; S.timerRun = false; S.cursorVisible = false;
   syncClockTick();
   markWin(null); markLast(-1);
-  for (let i = 0; i < N * N; i++) { if (cellsEl[i].classList.contains('on')) paintCell(i); cellsEl[i].classList.remove('cursor', 'win', 'last', 'wig'); }
-  S.prevLast = -1; S.prevCursor = -1; S.lastRecordSnapshot = null;
+  S.lastRecordSnapshot = null;
   resultBar.classList.remove('show');
   updateStats(); renderMoveList(); updateStatus();
 }
 function restartGame(initialSession = undefined) {
   resetBoard();
   /* 启动时只清理刚检查过的存档；手动重开则直接接管。 */
-  if (initialSession === undefined || store.get('session', null) === initialSession) saveSession();
+  if (initialSession === undefined || store.get('session', null, false) === initialSession) saveSession();
   if (!isHuman(BLACK)) scheduleAI();
 }
 

@@ -48,6 +48,9 @@ for (const level of Object.keys(Core.LEVELS)) {
       const res = Core.analyze(p.n, p.reg, cfg.cap, null, false);
       assert.ok(res.solved, '逻辑可解');
       assert.ok(res.top >= cfg.need, '难度达标');
+      assert.deepEqual(p.rating, { top: res.top, uses: res.uses });
+      assert.ok(p.rating.uses[cfg.need] >= cfg.minUses);
+      assert.deepEqual(p.solution, Core.findSolution(p.n, p.reg), '独立穷举与存储解一致');
       const got = new Array(p.n);
       res.state.pl.forEach(c => { got[(c / p.n) | 0] = c % p.n; });
       assert.deepEqual(got, p.solution, '推理结果与唯一解一致');
@@ -74,7 +77,51 @@ test('提示：始终指向唯一解中的格子，且依次采纳后可以走�
       assert.ok(h, '总有下一步');
       assert.ok(sol.has(h.cell), '提示格必然有糖');
       assert.ok(!given.includes(h.cell));
+      const { log } = Core.analyze(p.n, p.reg, 4, given, true);
+      const first = log.findIndex(e => e.place !== undefined);
+      assert.equal(h.cell, log[first].place);
+      assert.equal(h.rule, log[first].rule);
+      assert.equal(h.level, Math.max(...log.slice(0, first + 1).map(e => e.level)));
       given.push(h.cell);
     }
+    assert.equal(Core.hint(p.n, p.reg, given), null);
   }
+});
+
+test('已知糖果重复、冲突或越界时不能判定为解，也不给提示', () => {
+  const { n, reg } = Core.generate('easy', Core.mulberry32(42));
+  for (const given of [Array(n).fill(0), [0, 3], [0, 2 * n], [0, n + 1], [-1], [n * n], [0.5]]) {
+    const res = Core.analyze(n, reg, 4, given, false);
+    assert.equal(res.solved, false);
+    assert.equal(res.state.contra, true);
+    assert.equal(Core.hint(n, reg, given), null);
+  }
+});
+
+test('计入预设解后不重复计数，首个不同解与完整搜索一致', () => {
+  const rnd = Core.mulberry32(101);
+  for (const n of [6, 8, 10, 12]) {
+    for (let i = 0; i < 20; i++) {
+      const cols = Core.placeCandies(n, rnd);
+      const reg = Core.growRegions(n, cols, rnd);
+      const full = Core.countWithAlt(n, reg, cols, 2);
+      assert.deepEqual(Core.countWithAlt(n, reg, cols, 2, true), full);
+    }
+  }
+  const { n, reg, solution } = Core.generate('easy', rnd);
+  assert.deepEqual(Core.countWithAlt(n, reg, solution, 2, true), { count: 1, alt: null });
+});
+
+test('出题可在一次尝试中暂停，交错续跑不改变题目和尝试次数', () => {
+  const make = () => Core.makeGenerator('expert', Core.mulberry32(99));
+  const sliced = make();
+  assert.equal(sliced.step(0), null);
+  assert.equal(sliced.step(0), null);
+  assert.equal(sliced.attempts, 1);
+  const whole = make();
+  const expected = whole.step(Infinity);
+  let result = null;
+  for (let i = 0; !result && i < whole.attempts * 422; i++) result = sliced.step(0);
+  assert.deepEqual(result, expected);
+  assert.equal(sliced.attempts, whole.attempts);
 });

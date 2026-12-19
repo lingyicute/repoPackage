@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { VERTEX, FRAGMENT } from './shader.js';
-import { loadTexture } from './assets.js';
+import { loadTexture, retryTexture } from './assets.js';
 
 // 所有材质共享这几个 uniform 对象：换环境光只需要改一次值，不用遍历场景
 export const sharedUniforms = {
@@ -42,6 +42,10 @@ export function getMaterial(item, skinned, boneTexture) {
     p = create(item, skinned, boneTexture);
     p.catch(() => cache.delete(key));
     cache.set(key, p);
+  } else {
+    // 命中材质缓存不会再走 loadTexture。
+    retryTexture(item.diffuse);
+    retryTexture(item.light);
   }
   return p;
 }

@@ -936,7 +936,8 @@
       };
 
       let prefs = loadJSON(STORAGE.prefs, {});
-      let bestScores = normalizeBest(loadJSON(STORAGE.best, {}));
+      let bestScores = normalizeBest({});
+      let lastBestJSON = null;
       const state = {
         difficulty: 'easy', blocks: [], score: 0, perfects: 0, combo: 0, maxCombo: 0, goalHit: false, lastGrew: false,
         paused: false, over: false, overAt: 0, started: false, sound: prefs.sound !== false,
@@ -998,7 +999,38 @@
           return [key, { score, floors }];
         }));
       }
-      function saveBest() { try { localStorage.setItem(STORAGE.best, JSON.stringify(bestScores)); } catch (_) {} }
+      function syncBest() {
+        try {
+          const json = localStorage.getItem(STORAGE.best);
+          if (json === lastBestJSON) return false;
+          const previous = bestScores[state.difficulty].score;
+          bestScores = normalizeBest(JSON.parse(json) || {});
+          lastBestJSON = json;
+          const score = bestScores[state.difficulty].score;
+          if (score !== previous) {
+            state.startBest = score;
+            state.recordNotified = state.score > score;
+          }
+          return true;
+        } catch (_) { return false; }
+      }
+      function saveBest() {
+        try {
+          const json = JSON.stringify(bestScores);
+          localStorage.setItem(STORAGE.best, json);
+          lastBestJSON = json;
+        } catch (_) {}
+      }
+      function updateBest() {
+        // storage 事件可能尚未送达，写回整张成绩表前先对照最新快照。
+        syncBest();
+        const best = bestScores[state.difficulty];
+        const floors = floorsOf();
+        if (state.score <= best.score && floors <= best.floors) return;
+        best.score = Math.max(best.score, state.score);
+        best.floors = Math.max(best.floors, floors);
+        saveBest();
+      }
       function savePrefs() {
         prefs = { theme: els.root.dataset.theme, accent: els.root.dataset.accent, sound: state.sound };
         try { localStorage.setItem(STORAGE.prefs, JSON.stringify(prefs)); } catch (_) {}
@@ -1146,6 +1178,9 @@
           else if (key === 'p') { e.preventDefault(); setPaused(!state.paused); }
           else if (key === 'r') { e.preventDefault(); requestRestart(); }
         });
+        window.addEventListener('storage', e => {
+          if ((e.key === STORAGE.best || e.key === null) && syncBest()) setOdometer(els.best, bestScores[state.difficulty].score);
+        });
         document.addEventListener('visibilitychange', () => { if (document.hidden && !state.over && !state.paused) setPaused(true); });
 
         if (typeof ResizeObserver === 'function') new ResizeObserver(() => resizeCanvas()).observe(els.stage);
@@ -1206,8 +1241,13 @@
         return ok && ints;
       }
 
+      let lastGameJSON = null;
       function restoreOrCreateGame() {
-        const saved = loadJSON(STORAGE.game, null);
+        let saved = null;
+        try {
+          lastGameJSON = localStorage.getItem(STORAGE.game);
+          saved = JSON.parse(lastGameJSON);
+        } catch (_) {}
         if (isValidSavedGame(saved)) startNewGame(saved.difficulty, false, saved);
         else startNewGame('easy', false);
       }
@@ -1222,7 +1262,10 @@
           state.blocks = restore.blocks.map(b => ({ x: b[0], w: b[1] }));
           state.score = restore.score; state.perfects = restore.perfects; state.combo = restore.combo; state.maxCombo = restore.maxCombo;
           state.goalHit = !!restore.goalHit; state.started = true;
-          state.startBest = Number.isSafeInteger(restore.startBest) && restore.startBest >= 0 ? restore.startBest : bestScores[difficulty].score;
+          // 本局已破纪录时保留开局基准；其他标签页清除或刷新纪录后以当前成绩表为准。
+          const best = bestScores[difficulty].score;
+          state.startBest = best === state.score && Number.isSafeInteger(restore.startBest) && restore.startBest >= 0
+            ? Math.min(restore.startBest, best) : best;
         } else {
           state.blocks = [{ x: W / 2, w: config.base }];
           state.score = 0; state.perfects = 0; state.combo = 0; state.maxCombo = 0; state.goalHit = false; state.started = false;
@@ -1262,13 +1305,22 @@
       }
       function requestRestart() { requestStart(state.difficulty); }
 
-      function saveGame() {
+      function saveGame({ onlyIfCurrent = false } = {}) {
         try {
-          if (state.over || state.blocks.length < 2) { localStorage.removeItem(STORAGE.game); return; }
-          localStorage.setItem(STORAGE.game, JSON.stringify({
+          // 只有落块才能接管存档；重开、结算或清除纪录不能改动别处的新进度。
+          const remove = state.over || state.blocks.length < 2;
+          if ((remove || onlyIfCurrent) && localStorage.getItem(STORAGE.game) !== lastGameJSON) return;
+          if (remove) {
+            localStorage.removeItem(STORAGE.game);
+            lastGameJSON = null;
+            return;
+          }
+          const json = JSON.stringify({
             difficulty: state.difficulty, blocks: state.blocks.map(b => [Math.round(b.x * 100) / 100, Math.round(b.w * 100) / 100]),
             score: state.score, perfects: state.perfects, combo: state.combo, maxCombo: state.maxCombo, goalHit: state.goalHit, startBest: state.startBest
-          }));
+          });
+          localStorage.setItem(STORAGE.game, json);
+          lastGameJSON = json;
         } catch (_) {}
       }
 
@@ -1326,7 +1378,7 @@
           newX = top.x; newW = cur.w;
           state.lastGrew = false;
           if (config.regrow && state.combo >= config.regrow && newW < config.base) { newW = Math.min(config.base, newW + config.grow); state.lastGrew = true; }
-          points = 1 + Math.min(state.combo, 10);
+          points = Math.min(1 + state.combo, 10);
           flashT = 0;
           rings.push({ x: newX, w: newW, y: y0, t: 0 });
         } else {
@@ -1340,9 +1392,7 @@
         state.score += points;
         landT = 0;
         const floors = floorsOf();
-        if (state.score > bestScores[state.difficulty].score) bestScores[state.difficulty].score = state.score;
-        if (floors > bestScores[state.difficulty].floors) bestScores[state.difficulty].floors = floors;
-        saveBest();
+        updateBest();
 
         const pos = worldToPage(newX, y0 + BH / 2);
         if (perfect) {
@@ -1378,10 +1428,9 @@
         state.over = true;
         state.overAt = performance.now();
         const floors = floorsOf();
+        updateBest();
         const isRecord = state.score > state.startBest;
-        if (isRecord) bestScores[state.difficulty].score = Math.max(state.score, bestScores[state.difficulty].score);
-        bestScores[state.difficulty].floors = Math.max(floors, bestScores[state.difficulty].floors);
-        saveBest(); saveGame();
+        saveGame();
         els.stage.classList.add('is-over');
         updateStats();
         playFail();
@@ -1648,7 +1697,7 @@
         $('[data-action="confirm"]', els.modal).addEventListener('click', () => {
           bestScores = normalizeBest({});
           state.startBest = 0; state.recordNotified = state.score > 0;
-          saveBest(); saveGame(); updateStats(); closeModal(); showToast('最佳成绩已清除');
+          saveBest(); saveGame({ onlyIfCurrent: true }); updateStats(); closeModal(); showToast('最佳成绩已清除');
         });
       }
 
@@ -1675,6 +1724,8 @@
       }
       function closeModal() {
         if (els.modalLayer.hidden || els.modalLayer.classList.contains('is-closing')) return;
+        // 淡出期间也要阻止回车再次触发原先聚焦的确认按钮。
+        for (const button of $$('button', els.modal)) button.disabled = true;
         els.modalLayer.classList.add('is-closing');
         clearTimeout(modalCloseTimer);
         modalCloseTimer = setTimeout(finishCloseModal, MODAL_CLOSE_MS);
@@ -1858,8 +1909,9 @@
         if (canMove()) {
           cur.x += cur.dir * currentSpeed() * dt;
           const hi = cur.cx + cur.range, lo = cur.cx - cur.range;
-          if (cur.x >= hi) { cur.x = hi; cur.dir = -1; }
-          else if (cur.x <= lo) { cur.x = lo; cur.dir = 1; }
+          // 越过端点的距离计入返程，避免低帧率下每次折返都损失一段路程。
+          if (cur.x >= hi) { cur.x = 2 * hi - cur.x; cur.dir = -1; }
+          else if (cur.x <= lo) { cur.x = 2 * lo - cur.x; cur.dir = 1; }
         }
         landT += dt; flashT += dt;
         // 原地压缩数组，避免每帧 filter 产生新数组（GC 抖动）。
@@ -2043,13 +2095,13 @@
         drawMarkers();
         drawGuide();
 
-        // 塔身
+        // 塔身：将上下各留 10 单位的可视区反投影到楼层，只遍历与它相交的方块。
         const n = state.blocks.length;
-        for (let i = 0; i < n; i++) {
+        const first = Math.max(0, Math.ceil((cam.y - 10 / z) / BH) - 1);
+        const last = Math.min(n - 1, Math.floor((cam.y + (hh + 10) / z) / BH));
+        for (let i = first; i <= last; i++) {
           const b = state.blocks[i];
           const y0 = i * BH;
-          const bottom = sy(y0), topY = sy(y0 + BH);
-          if (bottom < -10 || topY > hh + 10) continue;
           if (i === n - 1 && i > 0) {
             drawBlockAt(b.x, b.w, y0, i, {
               squash: 1 - .2 * Math.max(0, 1 - landT / .24),
@@ -2279,6 +2331,7 @@
       initAppearance();
       bindEvents();
       resizeCanvas();
+      syncBest();
       restoreOrCreateGame();
       requestAnimationFrame(frame);
     })();

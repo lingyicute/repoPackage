@@ -217,7 +217,8 @@ function rewriteUrl(value, baseUrl, workerOrigin) {
 				return `${origin}${abs.pathname}${abs.search}${abs.hash}`;
 			}
 			// 落到代理域自身的非代理路径：回退按目标基地址解析，避免触发自代理拦截
-			const rebound = new URL(abs.pathname + abs.search + abs.hash, baseUrl);
+			// 用 /. 固定根路径，避免把 pathname 开头的 // 重新解析为主机。
+			const rebound = new URL('/.' + abs.pathname + abs.search + abs.hash, baseUrl);
 			if (abs.protocol === 'ws:' || abs.protocol === 'wss:') {
 				rebound.protocol = rebound.protocol === 'http:' ? 'ws:' : 'wss:';
 			}
@@ -722,15 +723,17 @@ async function sniffHtmlCharset(body, declaredCharset = null) {
 			if (total < 3) continue;
 			if (head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf) { charset = 'utf-8'; break; }
 			if (declaredCharset) break;
+			// 声明必须以 > 闭合；没有新的结束符时无需再次解码、扫描整个前缀。
+			if (!prefix.includes(0x3e)) continue;
 			// 剥除 HTML 注释（含 HTML5 短注释 <!--> / <!--->）后再扫描 meta，避免被注释掉的编码声明误导。
-			const text = new TextDecoder().decode(head.subarray(0, total)).replace(/<!--(?:>|->|[\s\S]*?(?:-->|$))/g, '');
+			const text = new TextDecoder().decode(head.subarray(0, total)).replace(/<!--(?:>|->|[\s\S]*?(?:--!?>|$))/g, '');
 			const xml = /^\s*<\?xml\b[^>]{0,200}?\bencoding\s*=\s*(["'])\s*([a-z0-9_\-:.]+)\s*\1[^>]*\?>/i.exec(text);
 			if (xml) {
 				const valid = normalizeCharsetLabel(xml[2], false);
 				if (valid) { charset = valid; break; }
 			}
 			// 不把分片边界处尚未闭合的属性值当成完整编码名；仅采纳直接 charset 属性或 http-equiv=content-type 的 content。
-			for (const [, rawAttrs] of text.matchAll(/<meta\b((?:[^>"']|"[^"]*"|'[^']*'){0,500}?)\s*\/?>/gi)) {
+			for (const [, rawAttrs] of text.matchAll(/<meta(?=[\t\n\f\r />])((?:[^>"']|"[^"]*"|'[^']*'){0,500}?)\s*\/?>/gi)) {
 				const attrs = Object.create(null);
 				for (const [, k, dq, sq, uq] of rawAttrs.matchAll(/([a-z0-9_-]+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/gi)) {
 					const name = k.toLowerCase();
@@ -855,14 +858,20 @@ var TARGET=currentTarget();
 var ABS_RE=/^[a-z][a-z0-9+.-]*:\\/\\//i;
 var SKIP_RE=/^(data:|blob:|javascript:|mailto:|tel:|sms:|about:|#)/i;
 var PROXY_RE=/^\\/(https?|wss?)(?:%3A|:)(?:%2F|\\/){2}/i;
+function htmlBase(el){
+  return !el.namespaceURI||el.namespaceURI==='http://www.w3.org/1999/xhtml';
+}
 function base(){
   var target=currentTarget();
   var list=document.querySelectorAll?document.querySelectorAll('base[data-pe-base],base[href]'):[];
   if(!list.length&&document.querySelector){var b0=document.querySelector('base[data-pe-base],base[href]');if(b0)list=[b0];}
   for(var i=0;i<list.length;i++){
     var b=list[i];
-    var h=b.getAttribute('data-pe-base')||b.getAttribute('href');
+    if(!htmlBase(b))continue;
+    var h=b.getAttribute('data-pe-base');
+    if(h==null)h=b.getAttribute('href');
     if(h){try{var u=new URL(h,target);if(u.protocol==='http:'||u.protocol==='https:')return u.href;}catch(e){}}
+    return target;
   }
   return target;
 }
@@ -890,7 +899,7 @@ function rp(v){
           return WO+pu.pathname+pu.search+pu.hash;
         }
         if(pu.protocol==='ws:'||pu.protocol==='wss:')forcedWs=pu.protocol;
-        s=pu.pathname+pu.search+pu.hash;
+        s='/.'+pu.pathname+pu.search+pu.hash;
       }
     }
   }catch(e){}
@@ -1172,6 +1181,15 @@ if(window.Element){
   var oSA=Element.prototype.setAttribute;
   var oRA=Element.prototype.removeAttribute;
   var oRANS=Element.prototype.removeAttributeNS;
+  function setBase(el,value){
+    var href='';
+    try{
+      var u=new URL(value,currentTarget());
+      if(u.protocol==='http:'||u.protocol==='https:')href=u.href;
+    }catch(e){}
+    oSA.call(el,'data-pe-base',href);
+    if(oRA)oRA.call(el,'href');
+  }
   Element.prototype.setAttribute=function(n,v){
     try{
       if(typeof n==='string'&&v!=null){
@@ -1182,19 +1200,7 @@ if(window.Element){
           if(oRA)oRA.call(this,'integrity');
           return;
         }
-        if(ln==='href'&&tag==='BASE'){
-          var bOk=false;
-          try{
-            var bUrl=new URL(sv,currentTarget());
-            if(bUrl.protocol==='http:'||bUrl.protocol==='https:'){
-              oSA.call(this,'data-pe-base',bUrl.href);
-              bOk=true;
-            }
-          }catch(e){}
-          if(!bOk&&oRA)oRA.call(this,'data-pe-base');
-          if(oRA)oRA.call(this,'href');
-          return;
-        }
+        if(ln==='href'&&tag==='BASE'&&htmlBase(this))return setBase(this,sv);
         var kind=rwAttrKind(ln,tag);
         if(kind!==undefined)arguments[1]=rwAttrVal(this,tag,ln,kind,sv);
       }
@@ -1215,19 +1221,7 @@ if(window.Element){
           if(oRA)oRA.call(this,'integrity');
           return;
         }
-        if(local==='href'&&tag==='BASE'){
-          var bOk=false;
-          try{
-            var bUrl=new URL(sv,currentTarget());
-            if(bUrl.protocol==='http:'||bUrl.protocol==='https:'){
-              oSA.call(this,'data-pe-base',bUrl.href);
-              bOk=true;
-            }
-          }catch(e){}
-          if(!bOk&&oRA)oRA.call(this,'data-pe-base');
-          if(oRA)oRA.call(this,'href');
-          return;
-        }
+        if(!ns&&local==='href'&&tag==='BASE'&&htmlBase(this))return setBase(this,sv);
         var kind=rwAttrKind(local,tag);
         if(kind!==undefined)arguments[2]=rwAttrVal(this,tag,local,kind,sv);
       }
@@ -1236,7 +1230,7 @@ if(window.Element){
   };
   if(oRA)Element.prototype.removeAttribute=function(n){
     try{
-      if(typeof n==='string'&&n.toLowerCase()==='href'&&normTag(this)==='BASE'){
+      if(typeof n==='string'&&n.toLowerCase()==='href'&&normTag(this)==='BASE'&&htmlBase(this)){
         oRA.call(this,'data-pe-base');
       }
     }catch(e){}
@@ -1247,7 +1241,7 @@ if(window.Element){
       if(typeof n==='string'){
         var ln=n.toLowerCase();
         var local=ln.indexOf(':')>=0?ln.slice(ln.indexOf(':')+1):ln;
-        if(local==='href'&&normTag(this)==='BASE'&&oRA){
+        if(!ns&&local==='href'&&normTag(this)==='BASE'&&htmlBase(this)&&oRA){
           oRA.call(this,'data-pe-base');
         }
       }
@@ -1579,12 +1573,10 @@ function transformHtml(response, baseUrl, workerOrigin, ck, sourceCharset = null
 				(handled || (handled = [])).push(attr);
 				if (!v) continue;
 				let next = v;
-				if (attr === 'style') {
+				if (attr === 'style' || isSvgUrl) {
 					next = rewriteStyleAttr(v, baseHref, workerOrigin);
 				} else if (attr === 'background') {
 					if (BG_TAGS.has(tag)) next = rw(v);
-				} else if (isSvgUrl) {
-					if (/(?:url|-webkit-image-set|image-set)\s*\(/i.test(v)) next = rewriteStyleAttr(v, baseHref, workerOrigin);
 				} else {
 					next = rewriteLazyValue(attr, v, baseHref, workerOrigin);
 				}
@@ -1605,19 +1597,9 @@ function transformHtml(response, baseUrl, workerOrigin, ck, sourceCharset = null
 // CSS / JS / SVG / JSON / Manifest 文本重写（整体缓冲）
 // ============================================================
 
-/**
- * 限制整体缓冲的原始输入字节量；不信任 Content-Length（可缺失/虚报）。
- * 超过 2 MiB 上限时把已读分片与剩余流无缝拼接，原样透传正文及其表示元数据。
- */
-function sniffTextChunkCharset(chunks, kind, declaredCharset = null) {
-	const head = new Uint8Array(256);
-	let total = 0;
-	for (const c of chunks) {
-		const sub = c.subarray(0, head.length - total);
-		head.set(sub, total);
-		total += sub.length;
-		if (total >= head.length) break;
-	}
+function sniffTextCharset(input, kind, declaredCharset = null) {
+	const head = input.subarray(0, 256);
+	const total = head.length;
 	if (total >= 2 && head[0] === 0xff && head[1] === 0xfe) return 'utf-16le';
 	if (total >= 2 && head[0] === 0xfe && head[1] === 0xff) return 'utf-16be';
 	if (total >= 3 && head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf) return 'utf-8';
@@ -1635,28 +1617,39 @@ function sniffTextChunkCharset(chunks, kind, declaredCharset = null) {
 	return kind === 'js' ? null : 'utf-8';
 }
 
+/**
+ * 限制整体缓冲的原始输入字节量；不信任 Content-Length（可缺失/虚报）。
+ * 超过 2 MiB 上限时把已读分片与剩余流无缝拼接，原样透传正文及其表示元数据。
+ */
 async function readTransformText(body, kind = '', declaredCharset = null) {
 	if (!body) return { text: '', passthrough: null, charset: declaredCharset || 'utf-8' };
 	const reader = body.getReader();
-	const chunks = [];
+	let buffer = null;
 	let bytes = 0;
 	let handedOff = false;
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (done) break;
-			bytes += value.byteLength;
-			if (bytes > MAX_TRANSFORM_BYTES) {
+			if (!value.byteLength) continue;
+			const size = bytes + value.byteLength;
+			if (size > MAX_TRANSFORM_BYTES) {
 				handedOff = true;
 				// 未变换的表示无需嗅探/转码；原始字节和编码声明必须保持一致。
 				const passthrough = new ReadableStream({
 					start(controller) {
-						for (const c of chunks) controller.enqueue(c);
-						chunks.length = 0;
+						if (bytes) controller.enqueue(buffer.subarray(0, bytes));
+						buffer = null;
 						controller.enqueue(value);
 					},
 					async pull(controller) {
-						const next = await reader.read();
+						let next;
+						try {
+							next = await reader.read();
+						} catch (error) {
+							reader.releaseLock();
+							throw error;
+						}
 						if (next.done) {
 							reader.releaseLock();
 							controller.close();
@@ -1671,32 +1664,29 @@ async function readTransformText(body, kind = '', declaredCharset = null) {
 				});
 				return { text: null, passthrough, charset: null };
 			}
-			chunks.push(value);
-		}
-		const effectiveCharset = sniffTextChunkCharset(chunks, kind, declaredCharset);
-		if (effectiveCharset) {
-			const decoder = new TextDecoder(effectiveCharset);
-			const parts = [];
-			for (const c of chunks) parts.push(decoder.decode(c, { stream: true }));
-			parts.push(decoder.decode());
-			return { text: parts.join(''), passthrough: null, charset: effectiveCharset };
-		}
-		// 未声明编码的经典脚本由浏览器按 <script charset> 或文档编码解码，代理无从得知。
-		// 不是合法 UTF-8 时保留原始字节，不能把 GBK 等旧编码的文本替换成 U+FFFD 后再标成 UTF-8。
-		try {
-			const decoder = new TextDecoder('utf-8', { fatal: true });
-			const parts = [];
-			for (const c of chunks) parts.push(decoder.decode(c, { stream: true }));
-			parts.push(decoder.decode());
-			return { text: parts.join(''), passthrough: null, charset: 'utf-8' };
-		} catch {
-			const passthrough = new Uint8Array(bytes);
-			let offset = 0;
-			for (const c of chunks) {
-				passthrough.set(c, offset);
-				offset += c.byteLength;
+			// 单分片直接复用；多分片按需倍增，避免为每个小分片保留对象和解码结果。
+			if (!buffer) {
+				buffer = value;
+			} else {
+				if (size > buffer.byteLength) {
+					const capacity = Math.min(MAX_TRANSFORM_BYTES, Math.max(4096, size, buffer.byteLength * 2));
+					const grown = new Uint8Array(capacity);
+					grown.set(buffer.subarray(0, bytes));
+					buffer = grown;
+				}
+				buffer.set(value, bytes);
 			}
-			return { text: null, passthrough, charset: null };
+			bytes = size;
+		}
+		const input = buffer ? buffer.subarray(0, bytes) : new Uint8Array(0);
+		const charset = sniffTextCharset(input, kind, declaredCharset);
+		// 未声明编码的经典脚本可能沿用文档编码；不是合法 UTF-8 时透传原始字节。
+		try {
+			const decoder = new TextDecoder(charset || 'utf-8', { fatal: !charset });
+			return { text: decoder.decode(input), passthrough: null, charset: charset || 'utf-8' };
+		} catch (error) {
+			if (charset) throw error;
+			return { text: null, passthrough: input, charset: null };
 		}
 	} catch (error) {
 		reader.cancel(error).catch(() => {});
@@ -1878,53 +1868,33 @@ function escapeXmlAttr(s) {
 /** 独立 SVG 文档：重写引用属性与内嵌样式，保持 XML 实体良构性 */
 function rewriteSvg(svg, baseUrl, workerOrigin) {
 	const rw = (v) => rewriteUrl(v, baseUrl, workerOrigin);
-	// 每个替换都先用第一分支整体吞掉其它属性的引号值：否则 onclick="location.href='/x'" 这类值内部
+	// 先用第一分支整体吞掉其它属性的引号值：否则 onclick="location.href='/x'" 这类值内部
 	// 形似属性的文本也会被改写，并把双引号写进双引号属性值里，破坏 XML 良构性（整张 SVG 无法渲染）。
 	const rewriteTagAttrs = (tag) => {
 		let out = tag;
 		if (/^<(?:[a-z0-9_-]+:)?(?:script|link)\b/i.test(out)) {
 			out = out.replace(/"[^"]*"|'[^']*'|\s+integrity\s*=\s*(?:"[^"]*"|'[^']*')/gi, m => (/^\s/.test(m) ? '' : m));
 		}
-		return out
-			.replace(
-				/"[^"]*"|'[^']*'|(?<![\w:-])(href|xlink:href|src|action|formaction|poster)\s*=\s*("([^"]*)"|'([^']*)')/gi,
-				(m, attr, _q, dq, sq) => {
-					if (!attr) return m;
-					const raw = dq !== undefined ? dq : sq;
-					const r = rw(decodeXmlEntities(raw));
-					return `${attr}="${escapeXmlAttr(r)}"`;
-				}
-			)
-			.replace(
-				/"[^"]*"|'[^']*'|(?<![\w:-])(srcset|imagesrcset)\s*=\s*("([^"]*)"|'([^']*)')/gi,
-				(m, attr, _q, dq, sq) => {
-					if (!attr) return m;
-					const raw = dq !== undefined ? dq : sq;
-					const r = rewriteSrcset(decodeXmlEntities(raw), baseUrl, workerOrigin);
-					return `${attr}="${escapeXmlAttr(r)}"`;
-				}
-			)
-			.replace(
-				/"[^"]*"|'[^']*'|(?<![\w:-])ping\s*=\s*("([^"]*)"|'([^']*)')/gi,
-				(m, q, dq, sq) => {
-					if (!q) return m;
-					const raw = dq !== undefined ? dq : sq;
-					const trimmed = decodeXmlEntities(raw).trim();
+		return out.replace(
+			/"[^"]*"|'[^']*'|(?<=[ \t\r\n])(?:(href|xlink:href|src|action|formaction|poster)|(srcset|imagesrcset)|(ping)|(style|fill|stroke|filter|clip-path|mask|marker(?:-start|-mid|-end)?|cursor))\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+			(m, url, srcset, ping, style, dq, sq) => {
+				const attr = url || srcset || ping || style;
+				if (!attr) return m;
+				const decoded = decodeXmlEntities(dq ?? sq);
+				let rewritten;
+				if (url) rewritten = rw(decoded);
+				else if (srcset) rewritten = rewriteSrcset(decoded, baseUrl, workerOrigin);
+				else if (ping) {
+					const trimmed = decoded.trim();
 					if (!trimmed) return m;
-					return `ping="${escapeXmlAttr(trimmed.split(/\s+/).map(rw).join(' '))}"`;
-				}
-			)
-			.replace(
-				/"[^"]*"|'[^']*'|(?<![\w:-])(style|fill|stroke|filter|clip-path|mask|marker(?:-start|-mid|-end)?|cursor)\s*=\s*("([^"]*)"|'([^']*)')/gi,
-				(m, attr, _q, dq, sq) => {
-					if (!attr) return m;
-					const raw = dq !== undefined ? dq : sq;
-					const decoded = decodeXmlEntities(raw);
-					const rewritten = rewriteStyleAttr(decoded, baseUrl, workerOrigin);
+					rewritten = trimmed.split(/\s+/).map(rw).join(' ');
+				} else {
+					rewritten = rewriteStyleAttr(decoded, baseUrl, workerOrigin);
 					if (rewritten === decoded) return m;
-					return `${attr}="${escapeXmlAttr(rewritten)}"`;
 				}
-			);
+				return `${attr}="${escapeXmlAttr(rewritten)}"`;
+			}
+		);
 	};
 	const rewriteXmlText = (body, transform) => {
 		const rewritePart = part => transform(decodeXmlEntities(part))
@@ -1943,7 +1913,7 @@ function rewriteSvg(svg, baseUrl, workerOrigin) {
 	const isInlineModuleTag = (openTag) => {
 		let hasRef = false;
 		let type = null;
-		for (const am of openTag.matchAll(/"[^"]*"|'[^']*'|(?<![\w:-])([a-z][a-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`/]+))/gi)) {
+		for (const am of openTag.matchAll(/"[^"]*"|'[^']*'|(?<=[ \t\r\n])([a-z][a-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`/]+))/gi)) {
 			if (!am[1]) continue;
 			const name = am[1].toLowerCase();
 			if (name === 'src' || name === 'href' || name === 'xlink:href') hasRef = true;
@@ -2273,7 +2243,7 @@ Disallow: /wss%3A
 		if (!/^(?:https?|wss?):\/\//i.test(safeDecode(url.pathname.substring(1)).trim().replace(/^\/+/, ''))) {
 			const refTarget = refererTarget(request, workerOrigin, env);
 			if (refTarget) {
-				const leaked = new URL(url.pathname.replace(/^\/+/, '/') + url.search, refTarget);
+				const leaked = new URL('/.' + url.pathname + url.search, refTarget);
 				// 浏览器不跟随 WebSocket 握手的重定向（如无 shim 的 Worker 内相对地址），直接按来源页目标转发。
 				if (isWebSocket) refererRouted = leaked;
 				else return new Response(null, {
@@ -2382,7 +2352,7 @@ Disallow: /wss%3A
 						if (isProxiedPath(abs.pathname)) {
 							resp.headers.set('Location', `${workerOrigin}${abs.pathname}${abs.search}${abs.hash}`);
 						} else {
-							const rebound = new URL(abs.pathname + abs.search + abs.hash, fetchUrl);
+							const rebound = new URL('/.' + abs.pathname + abs.search + abs.hash, fetchUrl);
 							resp.headers.set('Location', toProxyUrl(rebound.href, workerOrigin));
 						}
 					} else {
