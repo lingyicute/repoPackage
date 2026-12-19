@@ -840,8 +840,7 @@ function winPointsBoth(p){
 }
 /* p 方当前的一步取胜点（黑棋只含合法恰好五连；至多两个已足够）。
    单侧扫描版：与 winPointsBoth(p).mine 逐点一致（同为行序最先的至多两个），但只问一侧时
-   不必替对面也算一遍——negamax 的强制应着判定、VCT 的 vctA/vctD 每个结点都要单侧问一次，
-   分开算等于把整轮形态计算做两遍。 */
+   不必替对面也算一遍——需要双方胜点的搜索结点统一走 winPointsBoth。 */
 /* 根节点传入防守方时，只统计能合法挡住的点；搜索内部仍须看到全部威胁（至多两个）。 */
 function winPointsOne(p,defender){
   const out=[],off=p===BLACK?0:WN,w0=WC[0],w1=WC[1],w2=WC[2],w3=WC[3];
@@ -1061,18 +1060,16 @@ function vctTimeUp(){
 /* (x,y) 已落 p 子：是否能合法延伸为包含本子与延伸子的直四，且不同时成五。 */
 function openThreeDir(x,y,dx,dy,p){
   if(p===BLACK)return isFreeThreeDir(x,y,dx,dy,0);
-  /* 真正的三只能补相邻连段的两端之一；补远处不能把本子并入新的直四。
-     白方无禁手递归，纯形态试落无需维护 CAND/WC/哈希。 */
+  /* 白棋直四只需两端为空。中心连段两侧必须都空，否则无论补哪端都被堵。 */
   const lr=lrInfo(x,y,dx,dy,p),L=lr[0],R=lr[1];
-  for(const o of [-(L+1),R+1]){
-    if(Math.abs(o)>4)continue;
-    const nx=x+dx*o,ny=y+dy*o;
-    if(!inB(nx,ny)||board[nx][ny]!==EMPTY)continue;
-    board[nx][ny]=p;
-    const ok=runInfo(x,y,dx,dy,p)[0]===4
-      &&ptsToFiveThrough(x,y,dx,dy,p)===2&&!isWinRun(nx,ny,p);
-    board[nx][ny]=EMPTY;
-    if(ok)return true;
+  if(L+R>=3)return false;
+  const lx=x-dx*(L+1),ly=y-dy*(L+1),rx=x+dx*(R+1),ry=y+dy*(R+1);
+  if(!inB(lx,ly)||board[lx][ly]!==EMPTY||!inB(rx,ry)||board[rx][ry]!==EMPTY)return false;
+  /* runInfo 和 isWinRun 都把查询点算作己子，直接以补点为中心，不必写盘。 */
+  for(let i=0;i<2;i++){
+    const nx=i?rx:lx,ny=i?ry:ly;
+    const run=runInfo(nx,ny,dx,dy,p);
+    if(run[0]===4&&run[1]===2&&!isWinRun(nx,ny,p))return true;
   }
   return false;
 }
@@ -1149,8 +1146,8 @@ function defenseOptions(att,lm,dfn,ctr){
 function vctD(att,d,ctr,lm){
   if(vctTimeUp())return false;
   const dfn=3-att;
-  if(winPointsAll(dfn).length)return false;      /* 防守方直接成五 */
-  const w=winPointsAll(att);
+  const {mine,opp:w}=winPointsBoth(dfn);
+  if(mine.length)return false;                   /* 防守方直接成五 */
   if(w.length>=2)return true;                    /* 双成五点，防守方挡不住 */
   if(w.length===1){                              /* 单成五点：被迫挡 */
     const b=w[0];
@@ -1172,8 +1169,8 @@ function vctD(att,d,ctr,lm){
 /* 攻方走棋（轮到 att）：返回攻方能否在 d 手内通过连续威胁取胜 */
 function vctA(att,d,ctr,lm){
   if(vctTimeUp())return false;
-  if(winPointsAll(att).length)return true;
-  const dfn=3-att,ow=winPointsAll(dfn);
+  const {mine,opp:ow}=winPointsBoth(att);
+  if(mine.length)return true;
   if(ow.length>=2)return false;
   if(ow.length===1){                             /* 防守方有成五点：被迫挡 */
     const b=ow[0];
@@ -1661,7 +1658,9 @@ function drawStone(cx,cy,r,p,alpha){
 function drawBoard(){
   if(!CW||!pal.board)return;
   const dpr=Math.min(window.devicePixelRatio||1,3);
-  if(canvas.width!==Math.round(CW*dpr)){canvas.width=Math.round(CW*dpr);canvas.height=Math.round(CW*dpr);}
+  const pixels=Math.round(CW*dpr);
+  if(canvas.width!==pixels)canvas.width=pixels;
+  if(canvas.height!==pixels)canvas.height=pixels;
   ctx.setTransform(dpr,0,0,dpr,0,0);
   const G=geom(),s=G.s,m=G.m,g=G.g,rr=G.r;
   ctx.clearRect(0,0,s,s);
@@ -2442,9 +2441,11 @@ canvas.addEventListener('contextmenu',e=>e.preventDefault());
 
 /* ================= 键盘 ================= */
 document.addEventListener('keydown',e=>{
+  /* 按钮原生回车激活会随 keydown 连发，既可能连续悔棋，也可能确认刚打开的弹窗。 */
+  if(e.key==='Enter'&&e.repeat&&(dialogOpenFlag||document.activeElement?.closest('button'))){
+    e.preventDefault();return;
+  }
   if(dialogOpenFlag){
-    /* 长按回车打开弹窗后，连发事件不能继续激活刚获得焦点的确认按钮。 */
-    if(e.key==='Enter'&&e.repeat){e.preventDefault();return;}
     if(e.key==='Escape'){closeDialog();return;}
     /* aria-modal=true 就该把焦点留在对话框内：Tab / Shift+Tab 在弹窗内循环 */
     if(e.key==='Tab'){

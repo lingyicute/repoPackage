@@ -17,15 +17,6 @@ function makeFallback(item) {
   return span;
 }
 
-function iconImg(name) {
-  const img = document.createElement('img');
-  img.alt = '';
-  img.draggable = false;
-  img.decoding = 'async';
-  img.src = iconUrl(name);
-  return img;
-}
-
 function makeMatches(q) {
   const terms = q.split(/\s+/).filter(Boolean);
   return (it) => {
@@ -48,9 +39,32 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
   const buttons = new Map();    // key → button
   const btnCache = new Map();   // key → cached button（复用已解码的图标节点）
   const catCounts = new Map();  // catId → { btn, badge, total }
-  let lastRenderSig = null;
+  let renderedCategory = null;
 
   const keyOf = (item) => `${item.type}:${item.id}`;
+
+  // 网格按钮离开 DOM 后仍会复用；已穿行移除时则不再重试。
+  const failedIcons = new Map();
+  function iconImg(name, fallback, lazy = false) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.draggable = false;
+    img.decoding = 'async';
+    if (lazy) img.loading = 'lazy';
+    img.onerror = () => {
+      if (failedIcons.has(img) || (!lazy && !img.isConnected)) return;
+      failedIcons.set(img, fallback(img));
+    };
+    img.src = iconUrl(name);
+    return img;
+  }
+  globalThis.addEventListener('online', () => {
+    for (const [img, restore] of failedIcons) {
+      restore();
+      img.src = img.src;
+    }
+    failedIcons.clear();
+  });
 
   function getItemButton(item, cross = false) {
     const key = keyOf(item);
@@ -65,15 +79,17 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       const current = worn[item.type];
       setActive(btn, current ? current.id === item.id : !!item.none);
       if (item.icon) {
-        const img = iconImg(item.icon);
-        img.loading = 'lazy';
-        img.addEventListener('error', () => {
-          if (btn.classList.contains('is-no-icon')) return;
+        btn.append(iconImg(item.icon, (img) => {
+          const label = makeFallback(item);
           btn.classList.add('is-no-icon');
-          img.remove();
-          btn.append(makeFallback(item));
-        }, { once: true });
-        btn.append(img);
+          img.hidden = true;
+          btn.append(label);
+          return () => {
+            label.remove();
+            img.hidden = false;
+            btn.classList.remove('is-no-icon');
+          };
+        }, true));
       } else {
         btn.classList.add('is-no-icon');
         btn.append(makeFallback(item));
@@ -102,9 +118,10 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
     btn.setAttribute('aria-label', cat.label);
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', String(cat.id === category));
-    const img = iconImg(cat.icon + '.webp');
-    img.addEventListener('error', () => { img.style.visibility = 'hidden'; }, { once: true });
-    btn.append(img);
+    btn.append(iconImg(cat.icon + '.webp', (img) => {
+      img.style.visibility = 'hidden';
+      return () => { img.style.visibility = ''; };
+    }));
     const total = (itemsOf.get(cat.id) ?? []).filter((it) => !it.none).length;
     const n = document.createElement('span');
     n.className = 'cat-count';
@@ -144,7 +161,9 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
   let lastQuery = '';
   let results = itemsOf;
   function updateResults(q) {
-    if (q === lastQuery) return;
+    if (q === lastQuery) return false;
+    const previous = results;
+    let changed = !q || !lastQuery; // 进出搜索时，跨分类标签和「无」项会变化
     lastQuery = q;
     results = q ? new Map() : itemsOf;
     const matches = q && makeMatches(q);
@@ -154,21 +173,25 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
         const list = (itemsOf.get(id) ?? []).filter((it) => !it.none && matches(it));
         results.set(id, list);
         count = list.length;
+        const before = previous.get(id);
+        // 数量相同也可能换了物品；分类内顺序始终与目录一致。
+        if (!changed && (before.length !== count || list.some((item, i) => item !== before[i]))) changed = true;
+        if (previous !== itemsOf && before.length === count) continue;
       }
       rec.badge.textContent = count;
       rec.btn.classList.toggle('is-empty', !!q && count === 0);
     }
+    return changed;
   }
 
   // 物品网格
   function renderGrid() {
     const q = query.trim().toLowerCase();
-    const sig = `${category}\0${q}`;
-    if (sig === lastRenderSig) return;
-    lastRenderSig = sig;
+    const changed = updateResults(q);
+    if (!changed && renderedCategory === category) return;
+    renderedCategory = category;
     cancelHover();
 
-    updateResults(q);
     const list = results.get(category) ?? [];
     shown.clear(); buttons.clear();
     grid.replaceChildren();
@@ -289,7 +312,11 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
     for (const cat of CATEGORIES) {
       const prev = worn[cat.id], item = next[cat.id];
       if (item !== prev) {
-        if (prev) wornList.children[index].remove();
+        if (prev) {
+          const row = wornList.children[index];
+          if (failedIcons.size) failedIcons.delete(row.querySelector('img'));
+          row.remove();
+        }
         if (item) wornList.insertBefore(makeWornRow(cat, item), wornList.children[index] ?? null);
       }
       if (item) index++;
@@ -306,9 +333,12 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
     row.innerHTML = '<div class="worn-icon"></div><div class="worn-info"><span class="worn-cat"></span><span class="worn-name"></span></div>';
     const iconBox = row.querySelector('.worn-icon');
     if (item.icon) {
-      const img = iconImg(item.icon);
-      img.addEventListener('error', () => { img.remove(); iconBox.textContent = shortLabel(item).slice(0, 2); }, { once: true });
-      iconBox.append(img);
+      iconBox.append(iconImg(item.icon, (img) => {
+        const label = document.createTextNode(shortLabel(item).slice(0, 2));
+        img.hidden = true;
+        iconBox.append(label);
+        return () => { label.remove(); img.hidden = false; };
+      }));
     } else {
       iconBox.textContent = shortLabel(item).slice(0, 2);
     }

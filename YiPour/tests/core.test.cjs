@@ -37,6 +37,15 @@ for (const colors of [4, 7, 10, 12]) {
   }
 }
 
+// 提示不能改动当前局面；加管后空管不一定相邻。
+const board = Object.freeze([[0, 1, 1, 1], [], [1, 0, 0, 0], [], []].map(Object.freeze));
+const pathToWin = solve(board);
+assert(pathToWin && pathToWin.length);
+const replay = board.map(t => t.slice());
+for (const [a, b] of pathToWin) assert(applyPour(replay, a, b) > 0);
+assert(isSolved(replay));
+assert.deepStrictEqual(solve(replay), []);
+
 // 死局应返回 null
 assert.strictEqual(solve([[0, 1, 0, 1], [1, 0, 1, 0]], 5000), null);
 

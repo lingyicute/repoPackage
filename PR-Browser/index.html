@@ -382,15 +382,18 @@ if (state.mode === 'custom' && !state.custom) state.mode = 'builtin';
 /* ---- helpers ---- */
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function safeDecode(s){ try { return decodeURIComponent(s); } catch(e){ return s; } }
+const rtf = new Intl.RelativeTimeFormat('zh-CN', {numeric:'auto'});
+const dateUnits = [['year',31536000],['month',2592000],['day',86400],['hour',3600],['minute',60]];
+const dateTime = new Intl.DateTimeFormat('zh-CN', {
+  year:'numeric', month:'numeric', day:'numeric', hour:'numeric', minute:'numeric', second:'numeric'
+});
 function fmtDate(iso){
   if (!iso) return '';
   const d = new Date(iso), diff = (Date.now() - d) / 1000;
-  const rtf = new Intl.RelativeTimeFormat('zh-CN', {numeric:'auto'});
-  const units = [['year',31536000],['month',2592000],['day',86400],['hour',3600],['minute',60]];
-  for (const [u, s] of units) if (diff >= s) return rtf.format(-Math.floor(diff / s), u);
+  for (const [u, s] of dateUnits) if (diff >= s) return rtf.format(-Math.floor(diff / s), u);
   return '刚刚';
 }
-function fullDate(iso){ return iso ? new Date(iso).toLocaleString('zh-CN') : ''; }
+function fullDate(iso){ return iso ? dateTime.format(new Date(iso)) : ''; }
 function snack(msg){
   const el = $('#snack'); el.textContent = msg; el.classList.add('on');
   clearTimeout(snack.t); snack.t = setTimeout(() => el.classList.remove('on'), 3200);
@@ -412,6 +415,21 @@ async function checkBareQuota(){
   return data.resources;
 }
 
+function applyBareQuota(resources){
+  const {search, core} = resources || {};
+  if (search) {
+    state.bareQuota.searchRemaining = search.remaining;
+    state.bareQuota.searchLimit = search.limit;
+    state.bareQuota.searchReset = search.reset;
+  }
+  if (core) {
+    state.bareQuota.coreRemaining = core.remaining;
+    state.bareQuota.coreLimit = core.limit;
+    state.bareQuota.coreReset = core.reset;
+  }
+  state.useBare = !!search && search.remaining > 0;
+}
+
 function initBareQuotaCheck(){
   state.checkingBare = true;
   syncTokenUI();
@@ -419,27 +437,7 @@ function initBareQuotaCheck(){
   bareCheckPromise = Promise.race([
     (async () => {
       try {
-        const resources = await checkBareQuota();
-        const search = resources && resources.search;
-        const core = resources && resources.core;
-
-        if (search) {
-          state.bareQuota.searchRemaining = search.remaining;
-          state.bareQuota.searchLimit = search.limit;
-          state.bareQuota.searchReset = search.reset;
-        }
-        if (core) {
-          state.bareQuota.coreRemaining = core.remaining;
-          state.bareQuota.coreLimit = core.limit;
-          state.bareQuota.coreReset = core.reset;
-        }
-
-        // 打开时先查当前 IP 不带 token 裸请求是否有额度。如果有，则优先使用裸请求
-        if (search && search.remaining > 0) {
-          state.useBare = true;
-        } else {
-          state.useBare = false;
-        }
+        applyBareQuota(await checkBareQuota());
       } catch (err) {
         state.useBare = false;
         state.bareQuota.searchRemaining = 0;
@@ -472,6 +470,8 @@ async function gh(path, opts = {}){
     try { await bareCheckPromise; } catch(e){}
   }
 
+  const {signal} = opts;
+  if (signal) signal.throwIfAborted();
   refreshBareStatusFromTime();
 
   const explicitToken = opts.token !== undefined;
@@ -481,7 +481,7 @@ async function gh(path, opts = {}){
   const headers = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
   if (tok) headers['Authorization'] = 'Bearer ' + tok;
 
-  let res = await fetch(API + path, {headers});
+  let res = await fetch(API + path, {headers, signal});
 
   // 如果当前是裸请求（未带 Token），但遇到限流错误（403 或 429）
   if (!explicitToken && state.useBare && (res.status === 403 || res.status === 429)) {
@@ -495,14 +495,14 @@ async function gh(path, opts = {}){
     tok = authToken();
     if (tok) {
       headers['Authorization'] = 'Bearer ' + tok;
-      res = await fetch(API + path, {headers});
+      res = await fetch(API + path, {headers, signal});
     }
   }
 
   // 内置 Token 失效时，回退为匿名请求
   if (res.status === 401 && tok === BUILTIN_TOKEN && !explicitToken) {
     delete headers['Authorization'];
-    res = await fetch(API + path, {headers});
+    res = await fetch(API + path, {headers, signal});
   }
 
   // 同步响应头中的配额信息
@@ -510,7 +510,7 @@ async function gh(path, opts = {}){
   const resetHeader = res.headers && res.headers.get('x-ratelimit-reset');
   const resResource = res.headers && res.headers.get('x-ratelimit-resource');
 
-  if (state.useBare && remHeader !== null) {
+  if (!tok && state.useBare && remHeader !== null) {
     const rem = parseInt(remHeader, 10);
     const reset = resetHeader ? parseInt(resetHeader, 10) : 0;
     if (resResource === 'search' || path.startsWith('/search/')) {
@@ -568,24 +568,11 @@ function prStatus(it){
 const STATUS_TXT = {open:'Open', merged:'Merged', closed:'Closed', draft:'Draft'};
 function repoOf(it){ return (it.repository_url || '').replace(API + '/repos/', ''); }
 
-// 只包含 Closed（已关闭且未合并）PR 的仓库：该仓库下该用户的所有 PR 状态都是 closed
-function closedOnlyRepos(){
-  const info = new Map();
-  state.items.forEach(it => {
-    const r = repoOf(it);
-    if (prStatus(it) !== 'closed') info.set(r, false);
-    else if (!info.has(r)) info.set(r, true);
-  });
-  const set = new Set();
-  info.forEach((ok, r) => { if (ok) set.add(r); });
-  return set;
-}
 function visibleItems(){
   const q = state.text.trim().toLowerCase();
-  const onlyClosedRepos = state.filter === 'closed-only' ? closedOnlyRepos() : null;
   let arr = state.items.filter(it => {
     const s = prStatus(it);
-    if (onlyClosedRepos && !onlyClosedRepos.has(repoOf(it))) return false;
+    if (state.filter === 'closed-only' && !state.closedOnly.has(repoOf(it))) return false;
     if (state.filter === 'open' && !(s === 'open' || s === 'draft')) return false;
     if (state.filter === 'merged' && s !== 'merged') return false;
     if (state.filter === 'closed' && s !== 'closed') return false;
@@ -639,27 +626,41 @@ function groupHTML(g, gi){
       '<div class="gsub">' + mini + '</div></div>' +
       '<span class="count" title="' + g.items.length + ' 个 PR">' + g.items.length + '</span>' + CHEV +
     '</summary>' +
-    '<div class="prs">' + g.items.map(prHTML).join('') + '</div></details>';
+    (state.collapsed.has(g.repo) ? '' : cardsHTML(g)) + '</details>';
+}
+function cardsHTML(group){
+  return '<div class="prs">' + group.items.map(prHTML).join('') + '</div>';
+}
+function setGroupsOpen(open){
+  if (open) state.collapsed.clear();
+  $('#list').querySelectorAll('details.group').forEach(d => {
+    if (!open) state.collapsed.add(d.dataset.repo);
+    d.open = open;
+  });
 }
 function renderList(){
+  cancelScheduledRender();
   const box = $('#list'); if (!box) return;
   box.classList.toggle('no-anim', state.rendered); state.rendered = true;
   const groups = groupedItems();
   box.innerHTML = groups.length ? groups.map(groupHTML).join('') :
     '<div class="center">' + (state.items.length ? (state.filter === 'closed-only' && !state.text.trim() ? '没有「只包含 Closed PR」的仓库：每个仓库都至少有一个 Open / Merged 的 PR。' : '没有符合筛选条件的 PR。') : '该用户还没有公开的 PR。') + '</div>';
-  box.querySelectorAll('details.group').forEach(d => d.addEventListener('toggle', () => {
-    if (d.open) state.collapsed.delete(d.dataset.repo); else state.collapsed.add(d.dataset.repo);
+  box.querySelectorAll('details.group').forEach((d, i) => d.addEventListener('toggle', () => {
+    if (!d.isConnected) return;
+    if (d.open) {
+      state.collapsed.delete(d.dataset.repo);
+      if (!d.querySelector('.prs')) d.insertAdjacentHTML('beforeend', cardsHTML(groups[i]));
+    } else state.collapsed.add(d.dataset.repo);
   }));
   const rc = $('#repoCount'); if (rc) rc.textContent = groups.length ? '共 ' + groups.length + ' 个仓库 · ' + groups.reduce((n, g) => n + g.items.length, 0) + ' 个 PR' : '';
-  const counts = {all:0, open:0, merged:0, closed:0, repo:0, 'closed-only':0};
-  const repos = new Set();
-  state.items.forEach(it => { const s = prStatus(it); counts.all++; repos.add(repoOf(it)); if (s === 'open' || s === 'draft') counts.open++; else counts[s]++; });
-  counts.repo = repos.size;
-  counts['closed-only'] = closedOnlyRepos().size;
+  const counts = {...state.counts, all:state.items.length, repo:state.repos.size, 'closed-only':state.closedOnly.size};
   document.querySelectorAll('[data-cnt]').forEach(el => el.textContent = counts[el.dataset.cnt]);
   const tn = $('#totalNum'); if (tn) tn.textContent = state.total;
   const note = $('#capNote');
-  if (note) note.style.display = state.total > MAX_RESULTS ? 'flex' : 'none';
+  if (note) {
+    note.style.display = state.total > MAX_RESULTS ? 'flex' : 'none';
+    $('#capTotal').textContent = state.total;
+  }
   renderSync();
 }
 function renderShell(profile){
@@ -676,7 +677,7 @@ function renderShell(profile){
         '<div class="stat s-merged"><b data-cnt="merged">0</b><small>Merged</small></div>' +
         '<div class="stat s-closed"><b data-cnt="closed">0</b><small>Closed</small></div>' +
       '</div></div>' +
-    '<div class="banner info" id="capNote" style="display:none"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z"/></svg><div>GitHub 搜索接口单次最多返回 1000 条，已自动按创建时间分段继续查询，共 ' + state.total + ' 条。</div></div>' +
+    '<div class="banner info" id="capNote" style="display:none"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z"/></svg><div>GitHub 搜索接口单次最多返回 1000 条，已自动按创建时间分段继续查询，共 <span id="capTotal">' + state.total + '</span> 条。</div></div>' +
     '<div class="sync" id="sync" role="status" aria-live="polite" hidden></div>' +
     '<div class="toolbar">' +
       '<div class="chips" role="group" aria-label="状态筛选">' +
@@ -692,15 +693,16 @@ function renderShell(profile){
     ripple(ch);
     ch.onclick = () => { state.filter = ch.dataset.f; document.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', c === ch)); renderList(); };
   });
-  $('#filterText').oninput = e => { state.text = e.target.value; renderList(); };
+  $('#filterText').oninput = e => { state.text = e.target.value; scheduleRender(); };
   $('#sortSel').onchange = e => { state.sort = e.target.value; renderList(); };
-  $('#expAll').onclick = () => { state.collapsed.clear(); renderList(); };
-  $('#colAll').onclick = () => { groupedItems().forEach(g => state.collapsed.add(g.repo)); renderList(); };
+  $('#expAll').onclick = () => setGroupsOpen(true);
+  $('#colAll').onclick = () => setGroupsOpen(false);
   ripple($('#expAll')); ripple($('#colAll'));
   state.rendered = false;
 }
 
 /* ---- search flow ---- */
+let activeSearch = null;
 function refreshBar(){
   $('#progress').classList.toggle('on', state.loading || state.bg);
 }
@@ -715,11 +717,20 @@ function showError(msg){
 function fetchPage(user, page, before){
   let qs = 'author:' + user + ' type:pr';
   if (before) qs += ' created:<=' + before;
-  return gh('/search/issues?q=' + encodeURIComponent(qs) + '&sort=created&order=desc&per_page=' + PER_PAGE + '&page=' + page);
+  return gh('/search/issues?q=' + encodeURIComponent(qs) + '&sort=created&order=desc&per_page=' + PER_PAGE + '&page=' + page, {signal: activeSearch.signal});
 }
 function addItems(list){
   let n = 0;
-  list.forEach(it => { if (!state.seen.has(it.id)) { state.seen.add(it.id); state.items.push(it); n++; } });
+  list.forEach(it => {
+    if (state.seen.has(it.id)) return;
+    state.seen.add(it.id); state.items.push(it); n++;
+    const repo = repoOf(it), status = prStatus(it);
+    state.counts[status === 'draft' ? 'open' : status]++;
+    // 仅首次遇到仓库时可加入；出现过非 Closed 的 PR 后不再加入。
+    if (status !== 'closed') state.closedOnly.delete(repo);
+    else if (!state.repos.has(repo)) state.closedOnly.add(repo);
+    state.repos.add(repo);
+  });
   return n;
 }
 function oldestCreated(){
@@ -750,8 +761,15 @@ async function countdown(id, sec){
 async function fetchRetry(id, page, before){
   for (let attempt = 0; ; attempt++) {
     if (id !== state.reqId) return null;
-    try { return await fetchPage(state.user, page, before); }
-    catch (err) {
+    try {
+      const r = await fetchPage(state.user, page, before);
+      const {items, total_count, incomplete_results} = r.data;
+      if (incomplete_results || items.length < Math.min(PER_PAGE, total_count - (page - 1) * PER_PAGE)) {
+        throw new Error('GitHub 返回的搜索结果不完整。');
+      }
+      return r;
+    } catch (err) {
+      if (id !== state.reqId) return null;
       const w = retryAfter(err);
       if (w !== null && w <= 90 && attempt < 4) { if (!(await countdown(id, w))) return null; continue; }
       if (!err.status && attempt < 2) { await sleep(1500); continue; }
@@ -760,6 +778,10 @@ async function fetchRetry(id, page, before){
   }
 }
 let renderRaf = 0;
+function cancelScheduledRender(){
+  if (renderRaf) cancelAnimationFrame(renderRaf);
+  renderRaf = 0;
+}
 function scheduleRender(){
   if (renderRaf) return;
   renderRaf = requestAnimationFrame(() => { renderRaf = 0; renderList(); });
@@ -788,21 +810,28 @@ async function crawl(id){
   let finished = false;
   try {
     for (;;) {
-      const pages = Math.ceil(Math.min(c.winTotal, MAX_RESULTS) / PER_PAGE);
-      while (c.page < pages) {
+      while (c.page * PER_PAGE < Math.min(c.winTotal, MAX_RESULTS)) {
         const r = await fetchRetry(id, c.page + 1, c.before);
         if (!r || id !== state.reqId) return;
         c.page++;
         c.winTotal = r.data.total_count;
+        if (c.before === null) state.total = c.winTotal;
         c.winAdded += addItems(r.data.items);
         state.sync = {mode: 'loading'};
         scheduleRender();
-        if (!r.data.items.length || state.items.length >= state.total) break;
       }
-      if (state.items.length >= state.total || c.winTotal <= MAX_RESULTS) break;
-      if (c.before !== null && c.winAdded === 0) break;
+      if (c.winTotal <= MAX_RESULTS) break;
+      if (c.before !== null && c.winAdded === 0) {
+        c.page = 0;
+        throw new Error('无法加载更早的 PR。');
+      }
       // 单次查询上限 1000 条：以已获取的最早创建时间为界，开启下一段查询
       c.before = oldestCreated(); c.page = 0; c.winTotal = MAX_RESULTS; c.winAdded = 0;
+    }
+    // 翻页期间结果可能移动，重复项会挤掉其他 PR。继续加载时从头补缺。
+    if (state.items.length < state.total) {
+      state.crawl = {before: null, page: 0, winTotal: state.total, winAdded: 0};
+      throw new Error('GitHub 返回的搜索结果不完整。');
     }
     finished = true;
   } catch (err) {
@@ -815,27 +844,32 @@ async function crawl(id){
         state.total = state.items.length; state.sync = {mode: 'idle'}; state.crawl = null;
         snack('已加载全部 ' + state.items.length + ' 个 PR');
       }
-      refreshBar(); renderList();
+      refreshBar();
+      if (renderRaf) renderList(); else renderSync();
     }
   }
 }
 async function search(user){
+  const id = ++state.reqId;
+  cancelScheduledRender();
+  if (activeSearch) activeSearch.abort();
+  state.bg = false;
   user = user.trim().replace(/^@/, '');
   if (!/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i.test(user)) {
+    state.user = null; setLoading(false);
     showError('用户名格式不正确：只能包含字母、数字和单个连字符，最长 39 位。'); return;
   }
-  const id = ++state.reqId;
-  Object.assign(state, {user, items: [], seen: new Set(), total: 0, page: 0, filter: 'all', text: '', collapsed: new Set(), rendered: false, bg: false, sync: {mode: 'idle'}, crawl: null});
+  activeSearch = new AbortController();
+  Object.assign(state, {
+    counts: {open:0, merged:0, closed:0}, repos: new Set(), closedOnly: new Set(),
+    user, items: [], seen: new Set(), total: 0, page: 0, filter: 'all', text: '', collapsed: new Set(), rendered: false, bg: false, sync: {mode: 'idle'}, crawl: null});
   history.replaceState(null, '', '#' + encodeURIComponent(user));
   setLoading(true);
   $('#out').innerHTML = '<div class="profile" style="visibility:hidden;height:96px"></div><div class="groups">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
   try {
-    if (bareCheckPromise) {
-      try { await bareCheckPromise; } catch(e){}
-    }
     // 并行获取用户资料（头像/简介），失败不影响主流程；但用户不存在时要明确提示
     let userMissing = false;
-    const profileP = gh('/users/' + encodeURIComponent(user)).then(r => r.data).catch(err => {
+    const profileP = gh('/users/' + encodeURIComponent(user), {signal: activeSearch.signal}).then(r => r.data).catch(err => {
       if (err && err.status === 404) userMissing = true;
       return null;
     });
@@ -950,7 +984,15 @@ document.querySelectorAll('.sw').forEach(b => b.onclick = () => { state.hue = +b
 document.querySelectorAll('#themeMode button').forEach(b => b.onclick = () => { state.theme = b.dataset.t; store.set('theme', state.theme); applyTheme(); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (state.theme === 'auto') applyTheme(); });
 
+let tokenRevision = 0;
+function invalidateValidation(){
+  tokenRevision++;
+  $('#saveToken').disabled = false;
+  setStatus('');
+}
+$('#tokenInput').oninput = invalidateValidation;
 document.querySelectorAll('#tokenMode button').forEach(b => b.onclick = () => {
+  invalidateValidation();
   state.mode = b.dataset.mode;
   if (state.mode === 'custom' && !state.custom) { setStatus('请输入并保存你的 Token。'); }
   else { store.set('tokenMode', state.mode); setStatus(''); }
@@ -963,23 +1005,28 @@ $('#saveToken').onclick = async () => {
   const tok = $('#tokenInput').value.trim();
   if (!tok) { setStatus('Token 不能为空。', 'err'); return; }
   if (/\s/.test(tok)) { setStatus('Token 不应包含空白字符。', 'err'); return; }
+  const revision = ++tokenRevision;
   const btn = $('#saveToken'); btn.disabled = true; setStatus('验证中…');
   try {
     const res = await checkToken(tok);
+    if (revision !== tokenRevision) return;
     state.custom = tok; state.mode = 'custom';
     store.set('customToken', tok); store.set('tokenMode', 'custom');
     setStatus('✓ Token 有效，已启用。' + fmtRate(res), 'ok');
     syncTokenUI(); snack('已切换为你的 Token');
   } catch (err) {
+    if (revision !== tokenRevision) return;
     setStatus(err.status === 401 ? '✗ Token 无效（Bad credentials）。' : '✗ 验证失败：' + explain(err), 'err');
-  } finally { btn.disabled = false; }
+  } finally { if (revision === tokenRevision) btn.disabled = false; }
 };
 $('#clearToken').onclick = () => {
+  invalidateValidation();
   state.custom = ''; state.mode = 'builtin'; $('#tokenInput').value = '';
   store.del('customToken'); store.set('tokenMode', 'builtin');
   setStatus('已清除，恢复使用内置 Token。'); syncTokenUI();
 };
 $('#rateBtn').onclick = async () => {
+  const revision = tokenRevision;
   setStatus('正在查询当前 IP 及 Token 额度…');
   try {
     const [bareRes, tokRes] = await Promise.allSettled([
@@ -987,22 +1034,11 @@ $('#rateBtn').onclick = async () => {
       checkToken(authToken())
     ]);
 
+    if (revision !== tokenRevision) return;
     let lines = [];
     if (bareRes.status === 'fulfilled' && bareRes.value) {
       const b = bareRes.value;
-      if (b.search) {
-        state.bareQuota.searchRemaining = b.search.remaining;
-        state.bareQuota.searchLimit = b.search.limit;
-        state.bareQuota.searchReset = b.search.reset;
-      }
-      if (b.core) {
-        state.bareQuota.coreRemaining = b.core.remaining;
-        state.bareQuota.coreLimit = b.core.limit;
-        state.bareQuota.coreReset = b.core.reset;
-      }
-      if (b.search && b.search.remaining > 0 && !state.useBare) {
-        state.useBare = true;
-      }
+      applyBareQuota(b);
       lines.push('【当前 IP 裸请求额度】\n' + fmtRate(b));
     } else {
       lines.push('【当前 IP 裸请求额度】\n查询失败或当前 IP 受限');

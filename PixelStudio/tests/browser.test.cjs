@@ -77,6 +77,34 @@ function withJpegOrientation(jpeg, orientation) {
 }
 
 for (const engine of engines) {
+  test(`${engine}: half-pixel drags keep the opposite crop corner fixed`, () => open(engine, async (page) => {
+    const fixture = await imageFixture(page, 'anchor.png', 32, 32, []);
+    await page.locator('#fileInput').setInputFiles(fixture);
+    await ready(page, '32×32 · PNG');
+    await type(page, '#inpCropW', 16);
+    await type(page, '#inpCropH', 16);
+    await click(page, '#btnCenterCrop');
+    // Use exact fractional stage coordinates, independent of mouse event rounding.
+    const crop = await page.evaluate(() => {
+      const handle = document.querySelector('.crop-handle[data-dir="nw"]');
+      const stage = document.querySelector('#canvasStageInner');
+      const { left, top } = document.querySelector('#cropBox').getBoundingClientRect();
+      const send = (type, dx, dy) => handle.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, isPrimary: true, pointerId: 42,
+        clientX: Math.round(left) + dx * stage.clientWidth / 32,
+        clientY: Math.round(top) + dy * stage.clientHeight / 32
+      }));
+      send('pointerdown', 0, 0);
+      send('pointermove', 2.5, 3.5);
+      send('pointerup', 2.5, 3.5);
+      return ['X', 'Y', 'W', 'H'].map(axis => Number(document.querySelector(`#inpCrop${axis}`).value));
+    });
+    const [x, y, w, h] = crop;
+    assert.deepEqual([w, h], [14, 13]);
+    assert.deepEqual([x + w, y + h], [24, 24]);
+    await ready(page, '14×13 · PNG');
+  }));
+
   test(`${engine}: pixel crop, resize, rotations, BMP matte, and comparison`, { timeout: 45000 }, () => open(engine, async (page) => {
     const fixture = await imageFixture(page, 'edges.png', 3, 2, ['red', '#00ff00', 'red', 'blue', null, 'white']);
     await page.locator('#fileInput').setInputFiles(fixture);
@@ -344,6 +372,37 @@ if (engines.includes('chromium')) {
     await ready(page, 'JPEG (无损)');
   }));
 
+  test('chromium: resampling changes only re-encode scaled crops', () => open('chromium', async (page) => {
+    const fixture = await imageFixture(page, 'native.png', 3, 1, ['red', 'blue', 'green']);
+    await page.locator('#fileInput').setInputFiles(fixture);
+    await ready(page, '3×1 · PNG');
+    await type(page, '#inpCropW', 2);
+    await ready(page, '2×1 · PNG');
+    await page.evaluate(() => {
+      const encode = HTMLCanvasElement.prototype.toBlob;
+      window.encodes = 0;
+      HTMLCanvasElement.prototype.toBlob = function (...args) {
+        window.encodes++;
+        return encode.apply(this, args);
+      };
+    });
+    await on(page, 'resize');
+    const resample = page.locator('#selResample');
+    await resample.selectOption('pixelated');
+    await ready(page, '2×1 · PNG');
+    assert.equal(await page.evaluate(() => window.encodes), 0);
+    await click(page, '#btnLockAspect');
+    await type(page, '#inpResizeW', 6);
+    await ready(page, '6×1 · PNG');
+    const pixels = await readPixels(page, (await download(page)).bytes, 'png');
+    assert.deepEqual(pixels.bytes.slice(8, 12), [255, 0, 0, 255]);
+    await resample.selectOption('medium');
+    await ready(page, '6×1 · PNG');
+    assert.equal(await page.evaluate(() => window.encodes), 2);
+    const smooth = await readPixels(page, (await download(page)).bytes, 'png');
+    assert.notDeepEqual(smooth.bytes, pixels.bytes);
+  }));
+
   test('chromium: stale compare image and superseded encodes cannot publish', { timeout: 45000 }, () => open('chromium', async (page) => {
     await page.locator('#fileInput').setInputFiles(await imageFixture(page, 'race.png', 3, 1, ['red', 'green', 'blue']));
     await ready(page, '3×1 · PNG');
@@ -399,6 +458,29 @@ if (engines.includes('chromium')) {
     await page.evaluate(() => window.pendingEncodes[2].release());
   }));
 
+  test('chromium: EXIF edits during compression reuse the pixels but publish only the latest metadata', () => open('chromium', async (page) => {
+    await page.locator('#fileInput').setInputFiles(await imageFixture(page, 'edit.png', 3, 1, ['red', 'green', 'blue']));
+    await ready(page, '3×1 · PNG');
+    await page.evaluate(() => {
+      const encode = HTMLCanvasElement.prototype.toBlob;
+      window.encodes = 0;
+      HTMLCanvasElement.prototype.toBlob = function (cb, ...args) {
+        if (++window.encodes !== 1) return encode.call(this, cb, ...args);
+        return encode.call(this, blob => { window.finishPixels = () => cb(blob); }, ...args);
+      };
+    });
+    await type(page, '#inpCropW', 2);
+    await page.waitForFunction(() => typeof window.finishPixels === 'function');
+    await on(page, 'exif');
+    await type(page, '#exifArtist', 'Updated during compression');
+    assert.ok(await page.locator('#btnDownloadExport').isDisabled());
+    await page.evaluate(() => window.finishPixels());
+    await ready(page, '2×1 · PNG');
+    const { bytes } = await download(page);
+    assert.ok(bytes.includes(Buffer.from('Updated during compression')));
+    assert.equal(await page.evaluate(() => window.encodes), 1);
+  }));
+
   test('chromium: metadata failures cannot export the cached unverified bytes', { timeout: 30000 }, () => open('chromium', async (page) => {
     await page.locator('#fileInput').setInputFiles(await imageFixture(page, 'private.png', 2, 1, ['red', 'blue']));
     await ready(page, 'PNG');
@@ -412,7 +494,8 @@ if (engines.includes('chromium')) {
     });
     await on(page, 'exif');
     await type(page, '#exifArtist', 'Edited artist');
-    await page.waitForFunction(() => document.querySelector('#m3Snackbar').textContent.includes('无法写入 EXIF'));
+    await page.waitForFunction(() => document.querySelector('#exportSpecSummary').textContent.includes('EXIF 写入失败'));
+    assert.match(await page.locator('#m3Snackbar').textContent(), /fixture read failure/);
     assert.equal(await page.locator('#btnDownloadExport').isDisabled(), true);
     await click(page, 'label:has(#chkStripExif)');
     assert.equal(await page.locator('#chkStripExif').isChecked(), true);

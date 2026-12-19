@@ -1203,6 +1203,7 @@
         };
         document.fonts?.ready.then(() => { fitAllStatValues(); refreshFontMetrics(); });
         document.fonts?.addEventListener?.('loadingdone', refreshFontMetrics);
+        motionQuery.addEventListener?.('change', markDirty);
         watchDevicePixelRatio();
       }
 
@@ -1258,6 +1259,9 @@
       }
 
       let lastGameJSON = null;
+      // 同一局内已落定的方块不会再变，存档只需编码新增的楼层。
+      let blocksJSON = '';
+      let encodedBlocks = 0;
       function restoreOrCreateGame() {
         let saved = null;
         try {
@@ -1275,6 +1279,8 @@
         pendingResult = null;
         clearEffects();
         state.difficulty = difficulty;
+        blocksJSON = '';
+        encodedBlocks = 0;
         if (restore) {
           state.blocks = restore.blocks.map(b => ({ x: b[0], w: b[1] }));
           state.score = restore.score; state.perfects = restore.perfects; state.combo = restore.combo; state.maxCombo = restore.maxCombo;
@@ -1332,10 +1338,16 @@
             lastGameJSON = null;
             return;
           }
-          const json = JSON.stringify({
-            difficulty: state.difficulty, blocks: state.blocks.map(b => [Math.round(b.x * 100) / 100, Math.round(b.w * 100) / 100]),
-            score: state.score, perfects: state.perfects, combo: state.combo, maxCombo: state.maxCombo, goalHit: state.goalHit, startBest: state.startBest
+          for (; encodedBlocks < state.blocks.length; encodedBlocks++) {
+            const b = state.blocks[encodedBlocks];
+            const pair = JSON.stringify([Math.round(b.x * 100) / 100, Math.round(b.w * 100) / 100]);
+            blocksJSON += encodedBlocks ? ',' + pair : pair;
+          }
+          const stats = JSON.stringify({
+            difficulty: state.difficulty, score: state.score, perfects: state.perfects, combo: state.combo,
+            maxCombo: state.maxCombo, goalHit: state.goalHit, startBest: state.startBest
           });
+          const json = `${stats.slice(0, -1)},"blocks":[${blocksJSON}]}`;
           localStorage.setItem(STORAGE.game, json);
           lastGameJSON = json;
         } catch (_) {}
@@ -1381,14 +1393,15 @@
         const L = Math.max(curL, topL), R = Math.min(curR, topR);
         if (!state.started) { state.started = true; els.stageHint.classList.add('gone'); }
 
-        if (R - L < 1.5) { // 完全落空：整块方块掉下去，游戏结束
+        // 有重叠时先判吸附，只有切块才要求剩余宽度至少为 1.5。
+        const perfect = Math.abs(cur.x - top.x) <= config.tol;
+        if (R <= L || (!perfect && R - L < 1.5)) {
           pieces.push(makePiece(cur.x, cur.w, y0, n, cur.dir * 55));
           cur = null;
           endGame();
           return;
         }
 
-        const perfect = Math.abs(cur.x - top.x) <= config.tol;
         let newX, newW, points;
         if (perfect) {
           state.combo++; state.perfects++;
@@ -1447,7 +1460,7 @@
         state.overAt = performance.now();
         const floors = floorsOf();
         updateBest();
-        const isRecord = state.score > state.startBest;
+        const previous = state.startBest;
         saveGame();
         els.stage.classList.add('is-over');
         updateStats();
@@ -1455,10 +1468,10 @@
         const token = actionToken;
         finishTimer = setTimeout(() => {
           if (token !== actionToken) return;
-          if (isRecord || floors >= cfg().goal) celebrate();
+          if (state.score > previous || floors >= cfg().goal) celebrate();
           playFinish();
-          if (els.modalLayer.hidden) showResult(isRecord);
-          else pendingResult = isRecord;
+          if (els.modalLayer.hidden) showResult(previous);
+          else pendingResult = previous;
         }, prefersReducedMotion() ? 250 : 1100);
       }
 
@@ -1468,8 +1481,7 @@
         showToast(`🏆 打破最佳纪录！已超过 ${format(state.startBest)} 分`);
       }
 
-      function recordBannerHTML(isRecord) {
-        const previous = state.startBest;
+      function recordBannerHTML(isRecord, previous) {
         if (isRecord) {
           const text = previous > 0
             ? `比之前的最佳成绩 ${format(previous)} 分提高了 ${format(state.score - previous)} 分`
@@ -1480,7 +1492,8 @@
         return `<div class="record-note" role="status">未破纪录 · 最佳成绩 ${format(previous)} 分，还差 ${format(previous - state.score + 1)} 分</div>`;
       }
 
-      function showResult(isRecord) {
+      function showResult(previous) {
+        const isRecord = state.score > previous;
         const config = cfg();
         const floors = floorsOf();
         const reached = floors >= config.goal;
@@ -1490,7 +1503,7 @@
           <div class="modal-icon"><svg viewBox="0 0 24 24"><path d="m12 2 2.32 5.05L20 7.7l-4.2 3.83L17 17l-5-2.75L7 17l1.2-5.47L4 7.7l5.68-.65L12 2Z"/></svg></div>
           <h2 id="modalTitle">${title}</h2><p class="modal-lead">${lead}</p>
           <div class="result-score"><span>${config.label}难度得分</span><strong>${format(state.score)}</strong></div>
-          ${recordBannerHTML(isRecord)}
+          ${recordBannerHTML(isRecord, previous)}
           <div class="result-grid">
             <div class="result-item"><span>塔高</span><strong>${floors} 层</strong></div>
             <div class="result-item"><span>完美对齐</span><strong>${state.perfects}</strong></div>
@@ -1524,12 +1537,13 @@
         setOdometer(els.score, state.score);
         setOdometer(els.best, bestScores[state.difficulty].score);
         setOdometer(els.progressFloors, floors);
-        if (els.stageScore.textContent !== String(state.score)) {
-          els.stageScore.textContent = state.score;
-          els.stageScore.classList.remove('bump'); void els.stageScore.offsetWidth; els.stageScore.classList.add('bump');
-        }
-        els.stageCombo.hidden = state.combo < 2;
-        if (state.combo >= 2) { els.stageCombo.textContent = `✦ 完美 ×${state.combo}`; els.stageCombo.style.animation = 'none'; void els.stageCombo.offsetWidth; els.stageCombo.style.animation = ''; }
+        const score = String(state.score);
+        const combo = state.combo >= 2 ? `✦ 完美 ×${state.combo}` : '';
+        const scoreChanged = els.stageScore.textContent !== score;
+        const comboChanged = els.stageCombo.textContent !== combo;
+        if (scoreChanged) els.stageScore.textContent = score;
+        if (comboChanged) els.stageCombo.textContent = combo;
+        els.stageCombo.hidden = !combo;
         els.perfect.textContent = state.perfects;
         els.comboMax.textContent = state.maxCombo;
         els.width.textContent = `${Math.round(topBlock().w / config.base * 100)}%`;
@@ -1538,6 +1552,16 @@
         els.progressFill.style.width = `${progress}%`;
         els.progressTrack.setAttribute('aria-valuenow', progress);
         els.stage.classList.toggle('is-high', floors >= 28);
+
+        // 两个动画一起复位，只触发一次同步布局。
+        const animateCombo = comboChanged && !els.stageCombo.hidden;
+        if (!prefersReducedMotion() && (scoreChanged || animateCombo)) {
+          if (scoreChanged) els.stageScore.classList.remove('bump');
+          if (animateCombo) els.stageCombo.style.animation = 'none';
+          void els.stageScore.offsetWidth;
+          if (scoreChanged) els.stageScore.classList.add('bump');
+          if (animateCombo) els.stageCombo.style.animation = '';
+        }
       }
 
       // ===== 机械数字滚轮（odometer）=====
@@ -1754,13 +1778,14 @@
         clearTimeout(modalCloseTimer);
         // 结算倒计时内打开了其他弹窗，等它关闭再交接焦点，保留原来的滚动锁。
         if (pendingResult !== null) {
-          const isRecord = pendingResult;
+          const previous = pendingResult;
           pendingResult = null;
-          showResult(isRecord);
+          showResult(previous);
           return;
         }
         els.modalLayer.classList.remove('is-closing');
         els.modalLayer.hidden = true;
+        markDirty();
         els.modal.innerHTML = '';
         $('header').inert = false;
         $('main').inert = false;
@@ -2240,9 +2265,16 @@
           if (needsDraw && view.cssW) { draw(); needsDraw = false; }
           return;
         }
+        // 减少动态效果时，镜头和落块特效结束后冻结背景，关闭弹窗或偏好变化时再唤醒。
+        const ambient = isAmbientOnly();
+        if (ambient && prefersReducedMotion()) {
+          lastFrame = null;
+          if (needsDraw) { draw(); needsDraw = false; }
+          return;
+        }
         requestFrame();
         // 弹窗 / 结算界面背后只有氛围动画，降到约 30fps，省电且不影响观感。
-        if (!needsDraw && isAmbientOnly() && ts - lastDraw < 32) return;
+        if (!needsDraw && ambient && ts - lastDraw < 32) return;
         const dt = lastFrame === null ? 0 : Math.min(.05, (ts - lastFrame) / 1000);
         lastFrame = ts; lastDraw = ts;
         updateWorld(dt);

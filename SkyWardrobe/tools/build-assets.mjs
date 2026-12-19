@@ -193,12 +193,17 @@ if (unmappedBones.size) {
   log('内嵌骨架里有 animpack 没有的骨骼（绑到单位矩阵）:', [...unmappedBones].map(([n, c]) => `${n}×${c}`).join(', '));
 }
 
+// 共享迭代器，单个文件完成后立即补位，不等整批最慢的任务。
+async function convertAll(files, limit, convert) {
+  const queue = files.values();
+  await Promise.all(Array.from({ length: Math.min(limit, files.length) }, async () => {
+    for (const file of queue) await convert(file);
+  }));
+}
+
 // 贴图
 const texOut = new Map();
-const failedTextures = new Set();
-async function convertTexture(file) {
-  const key = file.toLowerCase();
-  if (texOut.has(key)) return texOut.get(key);
+async function convertTexture(key) {
   let rel = null;
   const src = path.join(RAW, 'textures', key);
   if (fs.existsSync(src)) {
@@ -220,9 +225,7 @@ async function convertTexture(file) {
       }
     }
   }
-  if (!rel) failedTextures.add(key);
   texOut.set(key, rel);
-  return rel;
 }
 
 // 目录
@@ -230,16 +233,28 @@ const iconSet = new Set(fs.readdirSync(path.join(RAW, 'icons')));
 const nz = (v) => Array.isArray(v) && v.some((x) => x) ? v : undefined;
 const validOffset = (v) => (Array.isArray(v) && Math.abs(v[0]) < 0.9 && Math.abs(v[1]) < 0.9 ? nz(v) : undefined);
 
+// 先按原顺序筛选可穿戴部件，共用贴图只排队一次。限制同时驻留的解码图数量。
+const parts = new Map(SLOTS.map((key) => [key, []]));
+const textures = new Set();
+for (const it of items) {
+  if (!parts.has(it.type)) continue;
+  const mesh = it.none ? null : meshOut.get(it.meshFile + (it.mirrorX ? '|mirror' : ''));
+  if (!it.none && !mesh) continue;
+  const diffuse = it.diffuse?.toLowerCase();
+  const light = mesh?.hasUv1 && it.attrib?.toLowerCase();
+  if (diffuse) textures.add(diffuse);
+  if (light) textures.add(light);
+  parts.get(it.type).push({ it, mesh, diffuse, light });
+}
+await convertAll([...textures], 4, convertTexture);
+const failedTextures = [...textures].filter((key) => !texOut.get(key));
+
 const slots = [];
 let textureFail = 0;
-for (const key of SLOTS) {
+for (const [key, entries] of parts) {
   const list = [];
-  for (const it of items.filter((i) => i.type === key)) {
-    const mesh = it.none ? null : meshOut.get(it.meshFile + (it.mirrorX ? '|mirror' : ''));
-    if (!it.none && !mesh) continue;
-    const diffuse = it.diffuse ? await convertTexture(it.diffuse) : null;
-    if (it.diffuse && !diffuse) textureFail++;
-    const light = mesh?.hasUv1 && it.attrib ? await convertTexture(it.attrib) : null;
+  for (const { it, mesh, diffuse, light } of entries) {
+    if (diffuse && !texOut.get(diffuse)) textureFail++;
     const iconFile = it.iconFile || (it.icon ? `${it.icon}_100.png` : '');
     const o = it.offsets || {};
     list.push(clean({
@@ -251,8 +266,8 @@ for (const key of SLOTS) {
       icon: iconSet.has(iconFile) ? iconFile.replace(/\.png$/, '.webp') : undefined,
       mesh: mesh?.url,
       skinned: mesh?.skinned || undefined,
-      diffuse: diffuse || undefined,
-      light: light || undefined,
+      diffuse: texOut.get(diffuse) || undefined,
+      light: texOut.get(light) || undefined,
       hsv: it.baseHsv && !(it.baseHsv[0] === 0 && it.baseHsv[1] === 0 && it.baseHsv[2] === 100) ? it.baseHsv : undefined,
       override: it.colorOverride || undefined,
       fx: materialFx(it, key),
@@ -267,8 +282,8 @@ function clean(obj) {
   for (const k of Object.keys(obj)) if (obj[k] === undefined || (obj[k] && typeof obj[k] === 'object' && !Array.isArray(obj[k]) && !Object.keys(obj[k]).length)) delete obj[k];
   return obj;
 }
-log(`贴图: ${texOut.size} 张（失败 ${failedTextures.size} 张，影响 ${textureFail} 件物品）`);
-if (failedTextures.size) log('警告: 以下贴图缺失或无法解码，相关物品会显示成白模:', [...failedTextures].join(', '));
+log(`贴图: ${texOut.size} 张（失败 ${failedTextures.length} 张，影响 ${textureFail} 件物品）`);
+if (failedTextures.length) log('警告: 以下贴图缺失或无法解码，相关物品会显示成白模:', failedTextures.join(', '));
 
 // 只转换衣橱用到的图标。分类栏和页面上的固定图标不一定出现在物品表里。
 const usedIcons = new Set(CATEGORIES.map((c) => `${c.icon}.webp`));
@@ -276,15 +291,10 @@ for (const { items } of slots) for (const item of items) if (item.icon) usedIcon
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 for (const [, name] of html.matchAll(/assets\/i\/([\w.-]+\.webp)/g)) usedIcons.add(name);
 const iconFiles = [...usedIcons].map((name) => name.replace(/\.webp$/, '.png'));
-let iconCount = 0;
-const ICON_CONCURRENCY = 16;
-for (let i = 0; i < iconFiles.length; i += ICON_CONCURRENCY) {
-  await Promise.all(iconFiles.slice(i, i + ICON_CONCURRENCY).map(async (f) => {
-    await sharp(path.join(RAW, 'icons', f)).webp({ quality: 88, alphaQuality: 100, effort: 5 }).toFile(path.join(OUT, 'i', f.replace(/\.png$/, '.webp')));
-    iconCount++;
-  }));
-}
-log(`图标: ${iconCount} 个`);
+await convertAll(iconFiles, 16, async (f) => {
+  await sharp(path.join(RAW, 'icons', f)).webp({ quality: 88, alphaQuality: 100, effort: 5 }).toFile(path.join(OUT, 'i', f.replace(/\.png$/, '.webp')));
+});
+log(`图标: ${iconFiles.length} 个`);
 
 for (const f of fs.readdirSync(path.join(RAW, 'sfx'))) fs.copyFileSync(path.join(RAW, 'sfx', f), path.join(OUT, 'sfx', f));
 

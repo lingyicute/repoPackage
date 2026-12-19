@@ -2804,9 +2804,11 @@
               } else if (tag === 0x829a && isRational) {
                 const r = this._readRational(view, valOffset, little, isSigned);
                 if (r > 0) out.exposureTime = this.formatExposure(r); // significant digits: 1/32000 s must survive
-              } else if (tag === 0x829d && isRational) {
-                const r = this._readRational(view, valOffset, little, isSigned);
-                if (r > 0) out.fNumber = String(Number(r.toFixed(2)));
+              } else if ((tag === 0x829d || tag === 0x920a) && isRational) {
+                const hundredths = this._readRational(view, valOffset, little, isSigned, 100);
+                if (hundredths > 0) {
+                  out[tag === 0x829d ? "fNumber" : "focalLength"] = String(Math.round(hundredths) / 100);
+                }
               } else if (tag === 0x8827) {
                 const iso = this._readUint(view, valOffset, type, numValues, little);
                 if (iso > 0) isoBase = iso;
@@ -2815,9 +2817,6 @@
               } else if (tag === 0x8831 || tag === 0x8832 || tag === 0x8833) {
                 const val = this._readUint(view, valOffset, type, numValues, little);
                 if (val > 0) isoExt[tag] = val;
-              } else if (tag === 0x920a && isRational) {
-                const r = this._readRational(view, valOffset, little, isSigned);
-                if (r > 0) out.focalLength = String(Number(r.toFixed(2))); // as precise as the writer: phone lenses are 5.96 mm, not 6
               }
             } else if (group === "GPS") {
               if (tag === 0x0001 && isAscii) gpsLatRef = this._readAscii(view, valOffset, numValues).toUpperCase();
@@ -2905,11 +2904,12 @@
           return 0;
         },
 
-        _readRational(view, offset, little, signed = false) {
+        _readRational(view, offset, little, signed = false, scale = 1) {
           if (offset + 8 > view.byteLength) return NaN;
           const num = signed ? view.getInt32(offset, little) : view.getUint32(offset, little);
           const den = signed ? view.getInt32(offset + 4, little) : view.getUint32(offset + 4, little);
-          return den === 0 ? NaN : num / den;
+          // Scale the integer numerator first: 201 / 200 * 100 falls just below 100.5.
+          return den === 0 ? NaN : num * scale / den;
         },
 
         // Shutter speed in seconds from "0.008", "1/125", "1/125s", '2"' ... (NaN when unparsable)
@@ -4602,8 +4602,6 @@
             const minBoxW = Math.min(roomW, roomH * lockedRatio, Math.max(minW, minH * lockedRatio));
             if (nw < minBoxW) { nw = minBoxW; nh = nw / lockedRatio; }
 
-            if (anchorRight) nx = right - nw;
-            if (anchorBottom) ny = bottom - nh;
             if (dir === "n" || dir === "s") nx = Math.max(0, Math.min(state.rotW - nw, initCropX)); // keep horizontally anchored
             if (dir === "e" || dir === "w") ny = Math.max(0, Math.min(state.rotH - nh, initCropY));
           }
@@ -4611,6 +4609,9 @@
 
         const nextW = Math.max(1, Math.min(state.rotW, Math.round(nw)));
         const nextH = Math.max(1, Math.min(state.rotH, Math.round(nh)));
+        // Rounding both the origin and size up at half pixels would move the fixed edge.
+        if (dir.includes("w")) nx = initCropX + initCropW - nextW;
+        if (dir.includes("n")) ny = initCropY + initCropH - nextH;
         const nextX = Math.max(0, Math.min(state.rotW - nextW, Math.round(nx)));
         const nextY = Math.max(0, Math.min(state.rotH - nextH, Math.round(ny)));
         if (nextX === state.cropX && nextY === state.cropY && nextW === state.cropW && nextH === state.cropH) return;
@@ -4886,7 +4887,8 @@
         return JSON.stringify([
           imageSerial, state.rotation, state.flipH, state.flipV,
           Math.round(state.cropX), Math.round(state.cropY), Math.round(state.cropW), Math.round(state.cropH),
-          outW, outH, state.outputFormat, usesMatte ? state.matteColor : "", state.resampleQuality,
+          outW, outH, state.outputFormat, usesMatte ? state.matteColor : "",
+          outW === state.cropW && outH === state.cropH ? "" : state.resampleQuality,
           isLossy ? state.compressionQuality : "lossless"
         ]);
       }
@@ -4971,7 +4973,14 @@
         } finally {
           if (outCanvas.width || outCanvas.height) releaseCanvas(outCanvas);
         }
-        if (seq !== encodeSeq) return;
+        if (seq !== encodeSeq) {
+          // EXIF may have changed while toBlob was running. Keep matching pixels only;
+          // the latest request must still process metadata before enabling download.
+          if (rawBlob?.type === requestedFormat && pixelKey === buildPixelKey(state.targetW, state.targetH)) {
+            rawEncodeCache = { key: pixelKey, blob: rawBlob };
+          }
+          return;
+        }
         if (!rawBlob) throw new Error("输出尺寸过大或内存不足，请降低目标尺寸");
         if (rawBlob.type !== requestedFormat) {
           if (rawBlob.type !== "image/png" || requestedFormat === "image/png") {

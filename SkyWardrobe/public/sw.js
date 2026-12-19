@@ -49,23 +49,36 @@ const staleWhileRevalidate = async (event) => {
   const req = event.request;
   const cache = await openSafe(MUTABLE);
   const hit = await matchSafe(cache, req);
-  const refresh = fetch(req).then((res) => { putSafe(cache, event, res); return res; });
-  if (hit) { event.waitUntil(refresh.catch(() => {})); return hit; }
-  return refresh;
+  if (hit) {
+    // 页面读取的是旧副本，后台响应只有缓存一个消费者。
+    event.waitUntil(fetch(req).then((res) => {
+      if (res.ok) return cache.put(req, res);
+    }).catch(() => {}));
+    return hit;
+  }
+  const res = await fetch(req);
+  putSafe(cache, event, res);
+  return res;
 };
 
 const networkFirst = async (event) => {
   const req = event.request;
-  const cache = await openSafe(MUTABLE);
+  const opening = openSafe(MUTABLE);
+  let res;
   try {
-    const res = await fetch(req);
-    putSafe(cache, event, res);
-    return res;
+    res = await fetch(req);
   } catch (err) {
-    const hit = await matchSafe(cache, req);
+    const hit = await matchSafe(await opening, req);
     if (hit) return hit;
     throw err;
   }
+  // fetch 遇到 5xx 不会抛错；没有可用副本时仍返回原响应。
+  if (res.status >= 500) return (await matchSafe(await opening, req)) ?? res;
+  if (res.ok) {
+    const copy = res.clone();
+    event.waitUntil(opening.then((cache) => cache?.put(req, copy)).catch(() => {}));
+  }
+  return res;
 };
 
 self.addEventListener('fetch', (e) => {

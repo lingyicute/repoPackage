@@ -253,6 +253,27 @@ test('EXIF sensitivity and fixed-point fields round trip at their declared limit
   assert.equal(exif.parsePositiveFixed('42949672.96'), 0);
 });
 
+test('Imported camera rationals round half hundredths before conversion to decimal', async () => {
+  const tiff = Buffer.from(exif.buildTiffBuffer({ fNumber: '1', focalLength: '5' }));
+  const dir = ifdPointer(tiff, 8, 0x8769);
+  const aperture = ifdPointer(tiff, dir, 0x829d);
+  const focal = ifdPointer(tiff, dir, 0x920a);
+  tiff.writeUInt32LE(201, aperture);
+  tiff.writeUInt32LE(200, aperture + 4);
+  tiff.writeUInt32LE(5005, focal);
+  tiff.writeUInt32LE(1000, focal + 4);
+  const read = () => parse(png(pngChunk('eXIf', tiff)));
+  const result = await read();
+  assert.equal(result.fNumber, '1.01');
+  assert.equal(result.focalLength, '5.01');
+  tiff.writeUInt32LE(1004999999, aperture);
+  tiff.writeUInt32LE(1000000000, aperture + 4);
+  tiff.writeUInt32LE(0, focal + 4);
+  const below = await read();
+  assert.equal(below.fNumber, '1');
+  assert.equal(below.focalLength, '');
+});
+
 test('EXIF fixed-point values round decimal halves consistently', async () => {
   for (const [raw, expected] of [
     ['1.005', '1.01'], ['1.015', '1.02'], ['0.145', '0.15'], ['0.285', '0.29'],

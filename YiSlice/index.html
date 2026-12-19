@@ -953,10 +953,21 @@
         }
         return out;
       }
-      // 旋转 ang 之后，落在竖线左侧的面积占比（0 ~ 1）。
+      // 采样只需面积：旋转不改叉积，裁剪线上的边叉积为零，跨线边按保留长度计入。
       function leftFraction(pts, ang, total) {
-        const rot = rotatePts(pts, ang);
-        return polyArea(clipHalf(rot, true)) / (total || polyArea(pts));
+        const c = Math.cos(ang), s = Math.sin(ang);
+        let a = pts[pts.length - 1], xa = a[0] * c - a[1] * s;
+        let area2 = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const b = pts[i], xb = b[0] * c - b[1] * s;
+          if (xa < 0 || xb < 0) {
+            const cross = a[0] * b[1] - b[0] * a[1];
+            if (xa <= 0 && xb <= 0) area2 += cross;
+            else area2 += cross * (xa < 0 ? xa / (xa - xb) : xb / (xb - xa));
+          }
+          a = b; xa = xb;
+        }
+        return Math.abs(area2) / (2 * (total || polyArea(pts)));
       }
 
       // 围绕原点按角度排序的“星形多边形”，保证不自交；随后平移到重心并缩放到 R_MAX。
@@ -985,25 +996,21 @@
         return centered.map(q => [q[0] * k, q[1] * k]);
       }
 
-      // 一整圈采样：算出“偏差 ≤ tol”的最长连续弧（换算成毫秒，即玩家实际拥有的最宽命中窗口），
-      // 以及一圈中命中时间所占的比例（duty）。
+      // 转过半圈只会交换左右面积，偏差不变。仍每 0.5° 采样一次，统计最长命中窗口和命中占比。
       function analyzeShape(pts, tolPct, omega) {
-        const N = 720;
+        const N = 360;
         const total = polyArea(pts);
-        const ok = new Array(N);
-        let hits = 0;
+        let hits = 0, prefix = 0, run = 0, best = 0;
         for (let k = 0; k < N; k++) {
-          ok[k] = Math.abs(leftFraction(pts, (k / N) * Math.PI * 2, total) - 0.5) * 100 <= tolPct;
-          if (ok[k]) hits++;
+          if (Math.abs(leftFraction(pts, (k / N) * Math.PI, total) - 0.5) * 100 <= tolPct) {
+            hits++;
+            if (prefix === k) prefix++;
+            best = Math.max(best, ++run);
+          } else run = 0;
         }
         if (hits === N) return { win: Infinity, duty: 1 };
-        let start = 0;
-        while (ok[start]) start++;
-        let best = 0, run = 0;
-        for (let j = 1; j <= N; j++) {
-          if (ok[(start + j) % N]) { run++; if (run > best) best = run; } else run = 0;
-        }
-        return { win: ((best * (Math.PI * 2)) / N / omega) * 1000, duty: hits / N };
+        best = Math.max(best, prefix + run);   // 首尾相接的窗口
+        return { win: ((best * Math.PI) / N / omega) * 1000, duty: hits / N };
       }
 
       // 拒绝采样：优先挑“窗口够宽、又不太容易”的图形；挑不到就退而求其次，取窗口达标的，再不行取窗口最宽的。
@@ -1193,6 +1200,7 @@
         modalOpen = false;
         els.modalLayer.inert = true;
         $('header').inert = $('main').inert = false;
+        queueFrame();
         const cb = modalOnClose; modalOnClose = null;
         const token = ++modalToken;
         const finish = () => {
@@ -1221,7 +1229,7 @@
       // ===== 格式化与记录 =====
       const pad = n => String(n).padStart(2, '0');
       function fmtTime(ms) {
-        const t = Math.floor(Math.max(0, ms) / 100);
+        const t = Math.floor(Math.max(0, Math.round(ms)) / 100);
         return `${pad(Math.floor(t / 600))}:${pad(Math.floor(t / 10) % 60)}.${t % 10}`;
       }
       const fmtPct = v => v.toFixed(2);
@@ -1232,8 +1240,8 @@
         const b = readJSON(STORAGE.best, {});
         return b && typeof b === 'object' ? b : {};
       }
-      function bestText(mode) {
-        const b = readBest()[mode];
+      function bestText(mode, best = readBest()) {
+        const b = best[mode];
         if (mode === 'endless') return b && b.levels > 0 ? `${b.levels}` : '—';
         return typeof b === 'number' ? fmtTime(b) : '—';
       }
@@ -1312,7 +1320,10 @@
       // 落刀动画期间（phase === 'cut'）如果页面被隐藏 / 关闭，rAF 会停掉，结算被推迟；
       // 此时存档还停在落刀之前，会让无尽模式“失手后刷新页面又能接着玩”。先把这一刀结算掉再存档。
       function settleCut() {
-        if (state.phase === 'cut' && cut) afterCut();
+        if (state.phase !== 'cut' || !cut) return;
+        cut.t = CUT_TOTAL;
+        particles.length = 0;
+        afterCut();
       }
       function startLevel() {
         const p = params(levelIndex());
@@ -1326,10 +1337,11 @@
       }
       // 开一局新的。autostart：直接开始计时；否则停在“准备好了吗”。
       function newRun(mode, autostart) {
+        // 准备页切换难度时，本页没有进度可丢弃，存档可能来自其他标签页。
+        if (hasProgress()) removeKey(STORAGE.game);
         state.mode = mode;
         state.level = 1; state.elapsed = 0; state.fails = 0; state.perfects = 0; state.cleared = 0;
         state.paused = false; state.resume = false; particles = [];
-        removeKey(STORAGE.game);
         savePrefs();
         if (autostart) {
           startLevel();
@@ -1517,10 +1529,11 @@
         savePrefs({ seenHelp: true });
       }
       function showRecords() {
+        const best = readBest();
         const rows = MODES.map(m => {
           const isCur = m === state.mode;
-          const b = readBest()[m];
-          const text = m === 'endless' ? (b && b.levels > 0 ? `${b.levels} 关 · ${fmtTime(b.ms)}` : '—') : bestText(m);
+          const b = best[m];
+          const text = m === 'endless' ? (b && b.levels > 0 ? `${b.levels} 关 · ${fmtTime(b.ms)}` : '—') : bestText(m, best);
           return `<div class="record-row${isCur ? ' best' : ''}"><div class="record-info"><i class="record-dot"></i><strong style="font-size:16px">${modeLabel(m)}</strong></div><strong>${text}</strong></div>`;
         }).join('');
         openModal(`
@@ -1617,13 +1630,12 @@
       // resize 事件与 ResizeObserver 常在同一帧连发，合并成每帧最多读一次布局。
       let resizeQueued = false;
       function scheduleResize() {
-        if (resizeQueued) return;
         resizeQueued = true;
-        requestAnimationFrame(() => { resizeQueued = false; resizeCanvas(); });
+        queueFrame();
       }
       // 脏标记：画面没有任何变化时（暂停 / 弹窗 / 结算后）不再每帧重画，省掉整张画布的 CPU 与合成开销。
       let needsDraw = true;
-      function invalidate() { needsDraw = true; }
+      function invalidate() { needsDraw = true; queueFrame(); }
       const easeOutBack = x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
       const easeOutCubic = x => 1 - Math.pow(1 - x, 3);
       const clamp01 = x => Math.max(0, Math.min(1, x));
@@ -1764,13 +1776,22 @@
       }
 
       // ===== 主循环 =====
-      let lastTs = performance.now();
-      function frame(ts) {
-        // 先排下一帧：即使本帧抛出异常，主循环也不会就此中断。
+      let lastTs = null, frameQueued = false;
+      function queueFrame() {
+        if (frameQueued) return;
+        frameQueued = true;
         requestAnimationFrame(frame);
-        const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
-        lastTs = ts;
+      }
+      function frame(ts) {
+        // 改变画布尺寸会清空内容，必须在同一帧重绘。
+        if (resizeQueued) { resizeQueued = false; resizeCanvas(); }
+        frameQueued = false;
         const frozen = state.paused || modalOpen;
+        const active = !frozen && (state.phase === 'ready' || state.phase === 'play' || state.phase === 'cut' || particles.length);
+        // 静止时停帧，唤醒后不把等待时间计入旋转和落刀动画。
+        const dt = lastTs === null ? 0 : Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+        lastTs = active ? ts : null;
+        if (active) queueFrame();
         let animating = false;
         if (!frozen && cur) {
           if (state.phase === 'play') {
@@ -1887,7 +1908,6 @@
         if (!prefs.seenHelp) setTimeout(() => {
           if (!modalToken && state.phase === 'ready' && els.menuPopover.hidden && els.palettePopover.hidden) showHelp();
         }, 350);
-        requestAnimationFrame(t => { lastTs = t; requestAnimationFrame(frame); });
       }
       init();
     })();
