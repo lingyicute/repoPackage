@@ -1,6 +1,6 @@
 // 带骨骼的 GLB：顶点保持游戏原始坐标系，绑定姿势 = 部件本身的绑定姿势，骨骼层级用 MMD 基础骨架（腰/上半身/首/頭/手/足…）
 // 加上光遇的附加骨骼，导进 Blender 可以直接摆姿势。
-import { collectParts, floats, materialInfo, texturePng, loadRig, invert, multiply, translation, concat, download, srgbToLinear } from './common.js';
+import { floats, materialInfo, texturePng, loadRig, invert, multiply, translation, concat, download, srgbToLinear } from './common.js';
 import { buildSkeleton } from './skeleton.js';
 
 const FLOAT = 5126, USHORT = 5123, UINT = 5125;
@@ -69,9 +69,8 @@ class GlbWriter {
   }
 }
 
-export async function exportGLB(character) {
-  const parts = collectParts(character);
-  const rig = await loadRig(character);
+export async function exportGLB({ meshes, animInfo }) {
+  const rig = await loadRig(animInfo);
   const sk = buildSkeleton(rig);
   const w = new GlbWriter();
 
@@ -111,7 +110,7 @@ export async function exportGLB(character) {
     return w.json.materials.length - 1;
   };
 
-  for (const { mesh } of parts) {
+  for (const mesh of meshes) {
     const geo = mesh.geometry;
     const skinned = !!geo.getAttribute('boneIndices');
     const prim = { attributes: {} };

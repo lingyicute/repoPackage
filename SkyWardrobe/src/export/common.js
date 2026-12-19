@@ -16,13 +16,6 @@ export function multiply(a, b) {
   return Float32Array.from(out.elements);
 }
 
-// 部件与顶点属性
-export function collectParts(character) {
-  const parts = [...character.parts.entries()].map(([slot, p]) => ({ slot, item: p.item, mesh: p.mesh }));
-  if (!parts.length) throw new Error('当前没有可导出的模型');
-  return parts;
-}
-
 /** 读出 float 版本的属性（自动处理归一化的 int8 / half float，法线会统一归一化） */
 export function floats(geo, name) {
   const a = geo.getAttribute(name);
@@ -67,7 +60,7 @@ const GROUP = [-1 / 15, 0, 0, 0, 0, 1 / 15, 0, 0, 0, 0, -1 / 15, 0, 0, 0, 0, 1];
  * 把部件烘焙到世界空间。pose 给了就先蒙皮（当前站姿），不给就是绑定姿势。
  * 返回 { pos, nrm, uv, idx, count }。
  */
-export function bakePart(mesh, pose) {
+export function bakePart(mesh, pose, liftY = 0) {
   const geo = mesh.geometry;
   const src = floats(geo, 'position');
   const srcN = floats(geo, 'normal');
@@ -76,7 +69,6 @@ export function bakePart(mesh, pose) {
   const bi = pose ? geo.getAttribute('boneIndices')?.array : null;
   const bw = pose ? geo.getAttribute('boneWeights')?.array : null;
   const t = mesh.position;
-  const liftY = pose ? (mesh.parent?.position.y ?? 0) : 0;
   const pos = new Float32Array(src.length);
   const nrm = srcN && new Float32Array(srcN.length);
   const v = new THREE.Vector3(), n = new THREE.Vector3();
@@ -165,9 +157,9 @@ export function texturePng(tex) {
 
 // 骨架
 let rigPromise = null;
-export function loadRig(character) {
+export function loadRig(animInfo) {
   if (!rigPromise) {
-    rigPromise = fetch(assetUrl(character.animInfo.rig))
+    rigPromise = fetch(assetUrl(animInfo.rig))
       .then((r) => { if (!r.ok) throw new Error(`骨架加载失败 ${r.status}`); return r.json(); })
       .then((j) => j.bones);
     rigPromise.catch(() => { rigPromise = null; });

@@ -48,7 +48,7 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
     autoRotate: !matchMedia('(prefers-reduced-motion: reduce)').matches, autoRotateSpeed: 2,
   });
   controls.target.set(...TARGET_HOME);
-  controls.update();
+  controls.update(0);
   controls.saveState();
 
   // 假阴影：一张预烘焙的径向渐变，贴在地面上
@@ -75,6 +75,7 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
   // 渲染循环
   let bloom = null;
   let wantGlow = false;
+  let contextLost = false;
   let dirty = true, raf = 0, inFrame = false, keepGoing = false, asleep = true;
   let last = performance.now(), lastActive = last, lastFx = 0, fxTime = 0, appliedFxTime = 0;
   const animatedMaterials = new Set();   // 只有这些材质的 uTime 会被更新
@@ -103,7 +104,7 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
   }
 
   function schedule() {
-    if (!raf && !document.hidden) {
+    if (!raf && !document.hidden && !contextLost) {
       if (asleep) {
         asleep = false;
         last = performance.now();
@@ -202,12 +203,18 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
     else invalidate();
   };
   document.addEventListener('visibilitychange', onVis);
-  const onCtxLost = (e) => { e.preventDefault(); cancelAnimationFrame(raf); raf = 0; asleep = true; };
-  const onCtxRestored = () => {
-    // 先让调用方把依赖旧上下文的资源准备好（同步部分），再重绘
-    const ready = Promise.resolve(onContextRestored?.()).catch(() => {});
+  const onCtxLost = (e) => {
+    e.preventDefault();
+    contextLost = true;
+    // 恢复后不能再用新上下文删除旧的帧缓冲和纹理。
     bloom?.dispose();
     bloom = null;
+    cancelAnimationFrame(raf); raf = 0; asleep = true;
+  };
+  const onCtxRestored = () => {
+    contextLost = false;
+    // 先让调用方把依赖旧上下文的资源准备好（同步部分），再重绘
+    const ready = Promise.resolve(onContextRestored?.()).catch(() => {});
     applyQuality();
     invalidate();
     ready.then(invalidate);
@@ -220,7 +227,7 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
   const hex = (h, k) => new THREE.Color(h).toArray().map((v) => v * k);
   /** state: { bg, ambient, ambientInt, key, keyInt, az, el, fill, fillInt }，颜色为 #rrggbb 或数字 */
   function setLighting(s) {
-    renderer.setClearColor(new THREE.Color(s.bg));
+    scene.background = new THREE.Color(s.bg);
     sharedUniforms.uAmbient.value.set(...hex(s.ambient, s.ambientInt));
     sharedUniforms.uKey.value.set(...hex(s.key, s.keyInt));
     sharedUniforms.uFill.value.set(...hex(s.fill, s.fillInt));
@@ -238,9 +245,13 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
     setGlow(on) { if (on !== wantGlow) { wantGlow = on; invalidate(); } },
     setSpin(on) { controls.autoRotate = on; invalidate(); },
     resetCamera() {
-      const damp = controls.enableDamping;
+      const damp = controls.enableDamping, spin = controls.autoRotate;
+      // reset() 内部也会 update，先在旧位置消耗剩余的旋转和平移。
+      controls.autoRotate = false;
       controls.enableDamping = false;
+      controls.update(0);
       controls.reset();
+      controls.autoRotate = spin;
       controls.enableDamping = damp;
       invalidate();
     },

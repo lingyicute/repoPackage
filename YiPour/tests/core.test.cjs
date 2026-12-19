@@ -22,8 +22,9 @@ assert(isSolved([[1, 1, 1, 1], [], [2, 2, 2, 2]]) && !isSolved([[1, 1, 1], [1]])
 
 // 出题：四种难度各 40 题，必须有解，且求解序列真的能把局面走通
 for (const colors of [4, 7, 10, 12]) {
-  for (let i = 0; i < 40; i++) {
-    const { tubes, solution } = makePuzzle(colors, 2);
+  // 额外一局让洗牌始终保持原序，强制走完所有重试。
+  for (let i = 0; i <= 40; i++) {
+    const { tubes, solution } = makePuzzle(colors, 2, i === 40 ? () => 0.99999 : Math.random);
     assert.strictEqual(tubes.length, colors + 2);
     const cnt = {};
     tubes.flat().forEach(c => { cnt[c] = (cnt[c] || 0) + 1; });

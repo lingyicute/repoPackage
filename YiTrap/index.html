@@ -362,6 +362,7 @@
     }
 
     .hex {
+      clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
       position: absolute;
       padding: 0;
       border: 0;
@@ -1044,7 +1045,7 @@
     </div>
   </main>
 
-  <div class="scrim" id="scrim"><div class="dialog" id="dialog" role="dialog" aria-modal="true"></div></div>
+  <div class="scrim" id="scrim"><div class="dialog" id="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="dialogTitle"></div></div>
   <div class="toast" id="toast" aria-live="polite" aria-atomic="true"></div>
 
   <script>
@@ -1358,25 +1359,24 @@
         let bestList = [];
 
         for (const m of candidates) {
-          // 找出针对 m 最致命的玩家封锁格（m 前往出口方向上的最短路邻居 + m 的其他高权重邻居）
-          const threatSet = new Set();
-          for (const u of nb[m]) {
-            if (!blocked[u] && u !== m) threatSet.add(u);
-          }
-          // 模拟玩家封锁每一个潜在威胁格，取猫面临的最坏情况
-          let worstAfterBlock = 1e15;
-          if (threatSet.size === 0) {
-            worstAfterBlock = -1e12;
-          } else {
-            for (const blk of threatSet) {
-              blocked[blk] = 1;
-              const post = bfsFromEdges(n, blocked);
-              blocked[blk] = 0;
-              const d = post.dist[m];
-              const w = post.ways[m];
-              const val = (d >= INF ? -1e9 : -d * 100000 + Math.min(w, 9999) * 10) + openDegree(n, blocked, m);
-              if (val < worstAfterBlock) worstAfterBlock = val;
+          // 最短路之外的封锁不影响距离和路径数，至多减少一个邻格，
+          // 不会比封锁最短路上的第一个邻格更不利。沿距离递减方向收集全部威胁。
+          const routes = new Set([m]);
+          for (const u of routes) {
+            for (const v of nb[u]) {
+              if (dist[v] === dist[u] - 1) routes.add(v);
             }
+          }
+          let worstAfterBlock = Infinity;
+          for (const blk of routes) {
+            if (blk === m) continue;
+            blocked[blk] = 1;
+            const post = bfsFromEdges(n, blocked);
+            const d = post.dist[m];
+            const w = post.ways[m];
+            const val = (d >= INF ? -1e9 : -d * 100000 + Math.min(w, 9999) * 10) + openDegree(n, blocked, m);
+            blocked[blk] = 0;
+            if (val < worstAfterBlock) worstAfterBlock = val;
           }
           // 轻微偏好当前最短步数
           const tieBias = (minDist - dist[m]) * 500 + ways[m] * 2;
@@ -1463,11 +1463,11 @@
           prevCat: state.prevCat,
           moves: state.moves
         };
+        const hadExit = bfsFromEdges(state.n, state.blocked).dist[state.cat] < INF;
         state.history.push(snap);
         state.blocked[idx] = 1;
         state.moves++;
 
-        const beforeCatBfs = bfsFromEdges(state.n, state.blocked);
         const catCand = hexNeighborsTable(state.n)[state.cat].filter(v => !state.blocked[v]);
         if (catCand.length === 0) {
           state.over = true;
@@ -1499,7 +1499,7 @@
           result: 'continue',
           movedTo: nextCat,
           catDist: afterCatBfs.dist[state.cat],
-          sealedNow: beforeCatBfs.dist[snap.cat] < INF && afterCatBfs.dist[state.cat] >= INF
+          sealedNow: hadExit && afterCatBfs.dist[state.cat] >= INF
         };
       }
 
@@ -1532,7 +1532,11 @@
         } catch (_) { return def; }
       }
       function saveJSON(k, v) {
-        try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {}
+        try {
+          const raw = JSON.stringify(v);
+          localStorage.setItem(k, raw);
+          return raw;
+        } catch (_) {}
       }
 
       let themeCfg = { dark: true, hue: 270 };
@@ -1548,12 +1552,15 @@
       let G = null;          // current game wrapper
       let hexEls = [];       // DOM buttons per cell
       let catEl = null;
+      let resultTimer = 0;
       let hintTimer = 0;
       let hintIdx = -1;
       let elapsedMs = 0;
       let timerStarted = false;
       let lastTick = 0;
+      let lastSave;
       let dialogClosable = true;
+      let dialogReturnFocus = null;
 
       /* ====================================================================
          MATERIAL YOU THEME ENGINE
@@ -1838,6 +1845,10 @@
 
         catEl = document.createElement('div');
         catEl.className = 'cat-ent';
+        catEl.addEventListener('animationend', e => {
+          if (e.animationName === 'catHop') e.currentTarget.classList.remove('is-hopping');
+          if (e.animationName === 'catWiggle') e.currentTarget.classList.remove('is-wiggle');
+        });
         catEl.style.width = `${wPct.toFixed(4)}%`;
         catEl.style.height = `${hPct.toFixed(4)}%`;
         catEl.innerHTML = `<div class="cat-wrap">${catSVGMarkup()}</div>`;
@@ -2013,13 +2024,18 @@
         $('#hintLeft').textContent = String(G.hints);
         $('#btnHint').disabled = G.hints <= 0 || s.over;
         $('#btnUndo').disabled = !s.history.length || s.over;
-        $('#btnReset').disabled = s.moves === 0 && !s.over;
+        $('#btnReset').disabled = s.over ? isEndless : s.moves === 0;
 
         $$('.diff-btn').forEach(b => {
           const active = b.dataset.mode === G.mode;
           b.classList.toggle('active', active);
           b.setAttribute('aria-checked', String(active));
         });
+        const nextLabel = canAdvance() ? `进入第 ${G.endlessLevel + 1} 关` : '';
+        $('.endless-copy strong').textContent = nextLabel || '无尽模式';
+        const newLabel = nextLabel || '新的一局';
+        $('#btnNew').setAttribute('aria-label', newLabel);
+        $('#btnNew').title = `${newLabel} (N)`;
         const endlessBtn = $('#btnEndless');
         endlessBtn.classList.toggle('active', isEndless);
         endlessBtn.setAttribute('aria-pressed', String(isEndless));
@@ -2042,7 +2058,7 @@
         for (let i = 0; i < s.blocked.length; i++) {
           if (s.blocked[i] && !s.fixedMap[i]) playerBlocks.push(i);
         }
-        saveJSON(STORAGE.save, {
+        lastSave = saveJSON(STORAGE.save, {
           mode: G.mode,
           seed: s.board.seed,
           endlessLevel: G.endlessLevel,
@@ -2062,6 +2078,7 @@
       }
 
       function startNewGame(mode, opts = {}) {
+        clearTimeout(resultTimer);
         clearHint();
         closeMenu();
         const m = MODES[mode] ? mode : 'medium';
@@ -2090,7 +2107,8 @@
       }
 
       function restartSameBoard() {
-        if (!G) return;
+        if (!G || (G.mode === 'endless' && G.state.over)) return;
+        clearTimeout(resultTimer);
         clearHint();
         const { board } = G.state;
         G.state = createStateFromBoard(board);
@@ -2103,6 +2121,15 @@
         syncBoardDOM();
         renderHUD();
         persistGame();
+      }
+
+      function canAdvance() {
+        return G.mode === 'endless' && G.state.over && G.state.won;
+      }
+
+      function advanceEndless() {
+        if (!canAdvance()) return;
+        startNewGame('endless', { level: G.endlessLevel + 1, score: G.endlessScore, traps: G.endlessTraps });
       }
 
       function restoreOrStart() {
@@ -2134,14 +2161,15 @@
               endlessScore: saved.endlessScore || 0,
               endlessTraps: saved.endlessTraps || 0
             };
+            lastSave = JSON.stringify(saved);
             elapsedMs = saved.elapsedMs || 0;
-            timerStarted = state.moves > 0 && !state.over;
+            timerStarted = (state.moves > 0 || elapsedMs > 0) && !state.over;
             buildBoardDOM();
             renderHUD();
             if (state.over) {
               // 之前结束但未开始下一局：直接重新开新局比卡在旧结算更好，或轻提示
-              if (G.mode === 'endless' && state.won) {
-                startNewGame('endless', { level: G.endlessLevel + 1, score: G.endlessScore, traps: G.endlessTraps });
+              if (canAdvance()) {
+                advanceEndless();
               } else {
                 startNewGame(prefs.mode || saved.mode);
               }
@@ -2158,7 +2186,7 @@
         if (s.over) return;
 
         if (idx === s.cat) {
-          catEl.classList.remove('is-wiggle');
+          catEl.classList.remove('is-wiggle', 'is-hopping');
           void catEl.offsetWidth;
           catEl.classList.add('is-wiggle');
           sfxCatHop();
@@ -2167,6 +2195,7 @@
         if (s.blocked[idx]) return;
 
         clearHint();
+        if (!timerStarted) lastTick = performance.now();
         timerStarted = true;
         const res = applyPlayerMove(s, idx);
         if (!res) return;
@@ -2174,11 +2203,11 @@
         sfxBlock();
         burstParticles(hexEls[idx]);
 
-        if (res.movedTo >= 0) {
-          catEl.classList.remove('is-hopping');
+        if (res.result === 'continue') {
+          catEl.classList.remove('is-wiggle', 'is-hopping');
           void catEl.offsetWidth;
           catEl.classList.add('is-hopping');
-          if (res.result === 'continue') sfxCatHop();
+          sfxCatHop();
         }
 
         syncBoardDOM();
@@ -2245,7 +2274,7 @@
           persistGame();
 
           const nextLv = G.endlessLevel + 1;
-          setTimeout(() => showDialog({
+          resultTimer = setTimeout(() => showDialog({
             icon: ICON_TROPHY,
             title: `第 ${G.endlessLevel} 关围捕成功!`,
             closable: false,
@@ -2258,7 +2287,7 @@
               </div>`,
             actions: [
               { label: '查看棋盘' },
-              { label: `进入第 ${nextLv} 关`, fill: true, fn: () => startNewGame('endless', { level: nextLv, score: G.endlessScore, traps: G.endlessTraps }) }
+              { label: `进入第 ${nextLv} 关`, fill: true, fn: advanceEndless }
             ]
           }), 520);
           return;
@@ -2273,7 +2302,7 @@
         renderHUD();
         persistGame();
 
-        setTimeout(() => showDialog({
+        resultTimer = setTimeout(() => showDialog({
           icon: ICON_TROPHY,
           title: '围捕成功!',
           body: `<p style="text-align:center">在 ${MODES[G.mode].name} 难度仅用 ${s.moves} 步就围住了小猫！</p>
@@ -2302,7 +2331,7 @@
           renderHUD();
           persistGame();
 
-          setTimeout(() => showDialog({
+          resultTimer = setTimeout(() => showDialog({
             icon: ICON_FAIL,
             title: '小猫溜出院子了…',
             body: `<p style="text-align:center">无尽挑战止步于第 ${G.endlessLevel} 关，下次提前收紧口袋吧！</p>
@@ -2320,7 +2349,7 @@
           return;
         }
 
-        setTimeout(() => showDialog({
+        resultTimer = setTimeout(() => showDialog({
           icon: ICON_FAIL,
           title: '小猫溜走啦!',
           body: `<p style="text-align:center">差一点就堵住它了！可以重来同一张地图再试一次。</p>
@@ -2340,9 +2369,10 @@
          DIALOGS & POPOVERS
          ==================================================================== */
       function showDialog({ icon, title, body, actions, closable = true, onOpen }) {
+        clearTimeout(resultTimer);
         dialogClosable = closable;
         const dlg = $('#dialog');
-        dlg.innerHTML = `<div class="d-icon">${icon || ICON_INFO}</div><h2>${title}</h2><div class="d-body">${body}</div><div class="d-actions"></div>`;
+        dlg.innerHTML = `<div class="d-icon">${icon || ICON_INFO}</div><h2 id="dialogTitle">${title}</h2><div class="d-body">${body}</div><div class="d-actions"></div>`;
         const box = $('.d-actions', dlg);
         (actions || [{ label: '好的', fill: true }]).forEach(a => {
           const b = document.createElement('button');
@@ -2352,13 +2382,21 @@
           b.onclick = () => { closeDialog(true); if (a.fn) a.fn(); };
           box.appendChild(b);
         });
+        if (!$('#scrim').classList.contains('show')) dialogReturnFocus = document.activeElement;
+        $('header').inert = true;
+        $('main').inert = true;
         $('#scrim').classList.add('show');
+        dlg.focus({ preventScroll: true });
         if (onOpen) onOpen(dlg);
       }
 
       function closeDialog(force) {
         if (!force && !dialogClosable) return;
         $('#scrim').classList.remove('show');
+        $('header').inert = false;
+        $('main').inert = false;
+        dialogReturnFocus?.focus({ preventScroll: true });
+        dialogReturnFocus = null;
       }
 
       let toastTimer = 0;
@@ -2529,6 +2567,7 @@
         });
 
         $('#btnEndless').onclick = () => {
+          if (canAdvance()) return advanceEndless();
           if (G && G.mode === 'endless' && G.state.moves === 0 && G.endlessLevel === 1 && !G.state.over) return;
           guardAbandon(() => startNewGame('endless'));
         };
@@ -2558,7 +2597,7 @@
         $('#btnUndo').onclick = handleUndo;
         $('#btnReset').onclick = () => guardAbandon(restartSameBoard);
         $('#btnHint').onclick = handleHint;
-        $('#btnNew').onclick = () => guardAbandon(() => startNewGame(G.mode));
+        $('#btnNew').onclick = () => canAdvance() ? advanceEndless() : guardAbandon(() => startNewGame(G.mode));
 
         $('#btnTheme').onclick = () => { themeCfg.dark = !themeCfg.dark; applyTheme(); };
         $('#btnPalette').onclick = showPalette;
@@ -2596,14 +2635,25 @@
           if (e.repeat) return;
           const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
           if (k === 'z' || k === 'Backspace') { e.preventDefault(); handleUndo(); }
-          else if (k === 'r') { e.preventDefault(); guardAbandon(restartSameBoard); }
+          else if (k === 'r') { e.preventDefault(); $('#btnReset').click(); }
           else if (k === 'h') { e.preventDefault(); handleHint(); }
-          else if (k === 'n') { e.preventDefault(); guardAbandon(() => startNewGame(G.mode)); }
+          else if (k === 'n') { e.preventDefault(); $('#btnNew').click(); }
           else if (k === 'm') { e.preventDefault(); toggleSound(); }
         });
 
         const val2El = $('#val2');
         lastTick = performance.now();
+        document.addEventListener('visibilitychange', () => {
+          const now = performance.now();
+          const dt = now - lastTick;
+          lastTick = now;
+          if (!document.hidden || !timerStarted || !G || G.state.over || G.mode === 'endless') return;
+          if (!$('#scrim').classList.contains('show')) elapsedMs += dt;
+          // 切到后台时只更新本页的存档，不覆盖其他标签页的新进度。
+          try {
+            if (lastSave && localStorage.getItem(STORAGE.save) === lastSave) persistGame();
+          } catch (_) {}
+        });
         setInterval(() => {
           const now = performance.now();
           const dt = now - lastTick;

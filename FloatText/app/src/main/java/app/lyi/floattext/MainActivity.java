@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private boolean started;
     private boolean selfEdit;
     private boolean pickingApps;
+    private static final int ENABLE_OVERLAY = 2;
 
     @Override
     protected void onCreate(Bundle s) {
@@ -181,7 +182,7 @@ public class MainActivity extends Activity {
             if (on) {
                 if (!Settings.canDrawOverlays(this)) {
                     Toast.makeText(this, R.string.need_overlay, Toast.LENGTH_SHORT).show();
-                    openOverlaySettings();
+                    openOverlaySettings(ENABLE_OVERLAY);
                     root.post(this::render);
                     return;
                 }
@@ -413,42 +414,60 @@ public class MainActivity extends Activity {
         pickingApps = true;
         new Thread(() -> {
             List<String[]> apps = new ArrayList<>();
-            try {
-                PackageManager pm = getPackageManager();
-                Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                Set<String> seen = new HashSet<>();
-                for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
-                    String pkg = ri.activityInfo.packageName;
-                    if (seen.add(pkg)) apps.add(new String[]{ri.loadLabel(pm).toString(), pkg});
+            Set<String> seen = new HashSet<>();
+            PackageManager pm = getPackageManager();
+            // Home apps need not have a launcher icon of their own.
+            for (String category : new String[]{Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_HOME}) {
+                Intent q = new Intent(Intent.ACTION_MAIN).addCategory(category);
+                List<ResolveInfo> matches;
+                try {
+                    matches = pm.queryIntentActivities(q, 0);
+                } catch (RuntimeException unavailable) {
+                    continue;
                 }
-                Collator col = Collator.getInstance();
-                col.setStrength(Collator.PRIMARY);
-                Collections.sort(apps, (a, b) -> col.compare(a[0], b[0]));
-            } finally {
-                runOnUiThread(() -> {
-                    pickingApps = false;
-                    if (isFinishing() || isDestroyed()) return;
-                    Set<String> sel = Store.wl(this);
-                    String[] names = new String[apps.size()];
-                    boolean[] on = new boolean[apps.size()];
-                    for (int i = 0; i < names.length; i++) {
-                        names[i] = apps.get(i)[0];
-                        on[i] = sel.contains(apps.get(i)[1]);
+                for (ResolveInfo ri : matches) {
+                    String pkg = ri.activityInfo.packageName;
+                    if (!seen.add(pkg)) continue;
+                    String label = pkg;
+                    try {
+                        CharSequence name = ri.loadLabel(pm);
+                        if (!TextUtils.isEmpty(name)) label = name.toString();
+                    } catch (RuntimeException unavailable) {
+                        // The app may have disappeared since the query.
                     }
-                    new AlertDialog.Builder(this)
-                            .setTitle(R.string.wl_title)
-                            .setMultiChoiceItems(names, on, (d, i, c) -> {
-                                if (c) sel.add(apps.get(i)[1]);
-                                else sel.remove(apps.get(i)[1]);
-                            })
-                            .setPositiveButton(R.string.ok, (d, i) -> {
-                                Store.setWl(this, sel);
-                                render();
-                            })
-                            .setNegativeButton(R.string.cancel, null)
-                            .show();
-                });
+                    apps.add(new String[]{label, pkg});
+                }
             }
+            Collator col = Collator.getInstance();
+            col.setStrength(Collator.PRIMARY);
+            Collections.sort(apps, (a, b) -> col.compare(a[0], b[0]));
+            runOnUiThread(() -> {
+                pickingApps = false;
+                if (isFinishing() || isDestroyed()) return;
+                Set<String> sel = Store.wl(this);
+                // Keep saved entries removable even after uninstall or loss of launcher visibility.
+                for (String pkg : sel) {
+                    if (!seen.contains(pkg)) apps.add(new String[]{pkg, pkg});
+                }
+                String[] names = new String[apps.size()];
+                boolean[] on = new boolean[apps.size()];
+                for (int i = 0; i < names.length; i++) {
+                    names[i] = apps.get(i)[0];
+                    on[i] = sel.contains(apps.get(i)[1]);
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.wl_title)
+                        .setMultiChoiceItems(names, on, (d, i, c) -> {
+                            if (c) sel.add(apps.get(i)[1]);
+                            else sel.remove(apps.get(i)[1]);
+                        })
+                        .setPositiveButton(R.string.ok, (d, i) -> {
+                            Store.setWl(this, sel);
+                            render();
+                        })
+                        .setNegativeButton(R.string.cancel, null)
+                        .show();
+            });
         }).start();
     }
 
@@ -460,7 +479,24 @@ public class MainActivity extends Activity {
     }
 
     private void openOverlaySettings() {
-        startSafe(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+        openOverlaySettings(-1);
+    }
+
+    private void openOverlaySettings(int requestCode) {
+        Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()));
+        try {
+            startActivityForResult(i, requestCode);
+        } catch (ActivityNotFoundException ignored) {
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        // Overlay settings do not return a reliable result code.
+        if (requestCode == ENABLE_OVERLAY && !FloatService.running && Settings.canDrawOverlays(this)) {
+            startForegroundService(new Intent(this, FloatService.class));
+        }
     }
 
     private void requestNotifPerm() {

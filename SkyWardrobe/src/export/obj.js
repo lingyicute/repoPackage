@@ -1,9 +1,8 @@
-import { collectParts, bakePart, materialInfo, texturePng, zip, download } from './common.js';
+import { bakePart, materialInfo, texturePng, zip, download } from './common.js';
 
 const num = (n) => (+n.toFixed(6)).toString();
 
-export async function exportOBJ(character) {
-  const pose = character.player.data;
+export async function exportOBJ({ meshes, pose, liftY }) {
   const textures = new Map(); // texture → 文件名
   const files = [];
   const objLines = ['# Sky 衣橱 OBJ 导出', 'mtllib model.mtl'];
@@ -12,8 +11,8 @@ export async function exportOBJ(character) {
   let offV = 0, offT = 0, offN = 0;
 
   let i = 0;
-  for (const { mesh } of collectParts(character)) {
-    const b = bakePart(mesh, pose);
+  for (const mesh of meshes) {
+    const b = bakePart(mesh, pose, liftY);
     const mat = materialInfo(mesh);
     let texFile = null;
     if (mat.texture?.userData?.url) {

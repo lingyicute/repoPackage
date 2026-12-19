@@ -30,6 +30,15 @@ export class Character {
     return Object.fromEntries([...this.parts].map(([slot, p]) => [slot, p.item]));
   }
 
+  // 加载导出器、骨架和贴图期间仍能换装。只复制会变的姿势和偏移。
+  snapshotForExport() {
+    const meshes = Array.from(this.parts.values(), ({ mesh }) => ({
+      geometry: mesh.geometry, material: mesh.material, position: mesh.position.clone(),
+    }));
+    if (!meshes.length) throw new Error('当前没有可导出的模型');
+    return { meshes, pose: this.player.data.slice(), liftY: this.group.position.y, animInfo: this.animInfo };
+  }
+
   #ensurePoses() {
     if (!this.poses) {
       this.poses = loadBank(this.animInfo.poses.url).then((bank) => this.player.setRest(bank, this.restFrame));
@@ -45,6 +54,11 @@ export class Character {
       this.acts.catch(() => { this.acts = null; });
     }
     return this.acts;
+  }
+
+  // 选回当前穿搭也要让在途的换装请求失效。
+  cancelWear(slot) {
+    for (const key of slot ? [slot] : SLOT_ORDER) this.tokens[key] = (this.tokens[key] ?? 0) + 1;
   }
 
   /**

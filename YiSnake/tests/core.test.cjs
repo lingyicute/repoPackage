@@ -114,7 +114,7 @@ test('每吃 5 个食物出现一颗会消失的奖励星，吃到得 50 × 倍�
   }
   assert.ok(game.bonus, '应出现奖励星');
   const head = game.snake[0];
-  game.bonus = { x: head.x + 1, y: head.y, ttl: 5, maxTtl: 5 };
+  game.bonus = { x: head.x + 1, y: head.y, remainingMs: 500 };
   const event = stepGame(game, null, seeded());
   assert.equal(event.type, 'bonus');
   assert.equal(event.points, 100);
@@ -123,9 +123,39 @@ test('每吃 5 个食物出现一颗会消失的奖励星，吃到得 50 × 倍�
   // 超时消失
   const g2 = running(createGame(mini({ size: 20 }), seeded()));
   g2.food = { x: 0, y: 0 };
-  g2.bonus = { x: 19, y: 19, ttl: 2, maxTtl: 2 };
+  g2.bonus = { x: 19, y: 19, remainingMs: 200 };
   stepGame(g2, null, seeded()); assert.ok(g2.bonus);
   stepGame(g2, null, seeded()); assert.equal(g2.bonus, null);
+});
+
+test('奖励星按游戏时间计时，加速后仍保留七秒', () => {
+  const game = running(createGame(mini({ size: 200 }), seeded()));
+  const rng = () => 0;
+  for (let i = 0; i < 6; i++) {
+    const head = game.snake[0];
+    game.food = { x: head.x + 1, y: head.y };
+    stepGame(game, null, rng);
+  }
+  // 第五个苹果刷星，95 ms 后吃到第六个，此后每步 94 ms。
+  for (let i = 0; i < 73; i++) stepGame(game, null, rng);
+  assert.ok(game.bonus, '6957 ms 时奖励星仍在');
+  stepGame(game, null, rng);
+  assert.equal(game.bonus, null);
+});
+
+test('到达奖励星时若已超过七秒，不加分也不增长', () => {
+  const game = running(createGame(mini({ size: 200, base: 96, accel: 0 }), seeded()));
+  game.eaten = 4;
+  game.food = { x: game.snake[0].x + 1, y: game.snake[0].y };
+  stepGame(game, null, () => 0);
+  game.bonus.x = game.snake[0].x + 73;
+  game.bonus.y = game.snake[0].y;
+  for (let i = 0; i < 72; i++) stepGame(game, null);
+  assert.ok(game.bonus);
+  assert.equal(stepGame(game, null).type, 'move'); // 7008 ms
+  assert.equal(game.bonus, null);
+  assert.equal(game.score, 10);
+  assert.equal(game.snake.length, 4);
 });
 
 test('食物和奖励星永远不会刷在蛇身上', () => {
@@ -173,7 +203,7 @@ test('奖励星占住最后一个空格时，它消失后食物会补出来（�
   game.snake = [{ x: 1, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 1 }, { x: 0, y: 2 }, { x: 1, y: 2 }, { x: 2, y: 2 }, { x: 2, y: 1 }];
   game.dir = DIRS.right;
   game.food = { x: 2, y: 0 };
-  game.bonus = { x: 1, y: 1, ttl: 3, maxTtl: 8 };
+  game.bonus = { x: 1, y: 1, remainingMs: 298 };
   assert.equal(stepGame(game, null, seeded()).type, 'eat');
   assert.equal(game.food, null);
   assert.ok(game.bonus);

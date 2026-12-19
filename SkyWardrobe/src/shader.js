@@ -145,7 +145,7 @@ export const FRAGMENT = /* glsl */ `
       vec2 sp = gl_FragCoord.xy * 0.045;
       vec2 sid = floor(sp);
       float h = fract(sin(dot(sid, vec2(127.1, 311.7))) * 43758.5453);
-      float star = smoothstep(0.86, 0.95, h) * smoothstep(0.35, 0.06, length(fract(sp) - 0.5));
+      float star = smoothstep(0.86, 0.95, h) * (1.0 - smoothstep(0.06, 0.35, length(fract(sp) - 0.5)));
       star *= 0.5 + 0.5 * sin(uTime * 3.2 + h * 6.2831);
       col += vec3(star) * 1.8;
     }

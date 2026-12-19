@@ -1,6 +1,6 @@
 // MMD PMX 2.0（zip：model.pmx + 贴图 PNG）。顶点 = 绑定姿势，骨架同 GLB，权重一律写 BDEF4
 // （mmd_tools 对 BDEF1/BDEF2 的读取和规范有出入，统一用 BDEF4 最稳）。
-import { collectParts, bakePart, materialInfo, texturePng, loadRig, zip, download } from './common.js';
+import { bakePart, materialInfo, texturePng, loadRig, zip, download } from './common.js';
 import { buildSkeleton } from './skeleton.js';
 
 function writer(initial = 65536) {
@@ -37,9 +37,8 @@ function writer(initial = 65536) {
   return w;
 }
 
-export async function exportPMX(character) {
-  const parts = collectParts(character);
-  const rig = await loadRig(character);
+export async function exportPMX({ meshes, animInfo }) {
+  const rig = await loadRig(animInfo);
   const sk = buildSkeleton(rig, { withIK: true });
   const scale = 1 / 15;
   // 顶点在 bakePart 里绕 Y 转了 180°（x、z 取反），骨骼位置必须做同样的变换，权重才对得上
@@ -50,7 +49,7 @@ export async function exportPMX(character) {
   const materials = [];
   const materialOf = new Map();
   const baked = [];
-  for (const { mesh } of parts) {
+  for (const mesh of meshes) {
     const m = materialInfo(mesh);
     let file = null;
     if (m.texture?.userData?.url) {

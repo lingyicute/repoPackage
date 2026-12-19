@@ -51,7 +51,7 @@ export async function loadCatalog() {
 
 // 贴图（常驻）
 const textures = new Map();
-const created = new Map(); // rel → THREE.Texture，上下文恢复时要用
+const created = new Map(); // rel → { tex, width, height }，上下文恢复时要用
 
 /** 上传完 GPU 就不需要 CPU 侧的位图了，及时释放 */
 function attachBitmap(tex, bitmap) {
@@ -65,13 +65,15 @@ function attachBitmap(tex, bitmap) {
 
 /**
  * WebGL 上下文丢失后，three 会用 tex.image 重新上传，而位图早已 close()，
- * 会抛 InvalidStateError 或得到空白贴图。先同步换成 1x1 占位图，再重新下载位图。
+ * 会抛 InvalidStateError 或得到空白贴图。占位图可能先上传，尺寸必须和原图一致，
+ * 否则 WebGL 无法将原图写进已分配的不可变纹理存储。
  */
 export function restoreTextures() {
-  return Promise.all([...created].map(async ([rel, tex]) => {
+  return Promise.all([...created].map(async ([rel, { tex, width, height }]) => {
     if (tex.onUpdate) return; // 还没上传过，位图仍然有效
     const holder = document.createElement('canvas');
-    holder.width = holder.height = 1;
+    holder.width = width;
+    holder.height = height;
     tex.image = holder;
     tex.needsUpdate = true;
     try { attachBitmap(tex, await request('bitmap', rel)); } catch { /* 保持占位图 */ }
@@ -92,7 +94,7 @@ export function loadTexture(rel) {
       tex.needsUpdate = true;
       tex.userData.url = rel;
       tex.onUpdate = () => { bitmap.close(); tex.onUpdate = null; }; // 上传完 GPU 就不需要 CPU 侧的位图了
-      created.set(rel, tex);
+      created.set(rel, { tex, width: bitmap.width, height: bitmap.height });
       return tex;
     });
     p.catch(() => textures.delete(rel));

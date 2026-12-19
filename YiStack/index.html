@@ -1115,6 +1115,7 @@
         els.stage.addEventListener('pointerdown', e => {
           if (e.target.closest('.stage-pause') || (e.pointerType === 'mouse' && e.button !== 0)) return;
           e.preventDefault();
+          els.stage.focus({ preventScroll: true });
           primaryAction();
         });
 
@@ -1146,7 +1147,6 @@
           else if (key === 'r') { e.preventDefault(); requestRestart(); }
         });
         document.addEventListener('visibilitychange', () => { if (document.hidden && !state.over && !state.paused) setPaused(true); });
-        window.addEventListener('pagehide', () => saveGame());
 
         if (typeof ResizeObserver === 'function') new ResizeObserver(() => resizeCanvas()).observe(els.stage);
         else window.addEventListener('resize', resizeCanvas);
@@ -1199,7 +1199,8 @@
 
       // ===== 对局生命周期 =====
       function isValidSavedGame(s) {
-        if (!s || !CONFIGS[s.difficulty] || !Array.isArray(s.blocks) || s.blocks.length < 2 || s.blocks.length > 5000) return false;
+        if (!s || !Object.keys(CONFIGS).includes(s.difficulty)) return false;
+        if (!Array.isArray(s.blocks) || s.blocks.length < 2 || s.blocks.length > 5000) return false;
         const ok = s.blocks.every(b => Array.isArray(b) && b.length === 2 && Number.isFinite(b[0]) && Number.isFinite(b[1]) && b[1] > 1 && b[1] <= W && Math.abs(b[0]) < 1e5);
         const ints = ['score', 'perfects', 'combo', 'maxCombo'].every(k => Number.isSafeInteger(s[k]) && s[k] >= 0 && s[k] <= 1e7);
         return ok && ints;
@@ -1238,8 +1239,8 @@
         setPaused(!!restore, restore ? '欢迎回来' : '');
         renderAll();
         snapCamera();
-        saveGame();
         if (restore) { showToast(`已恢复上次的${config.label}难度 · 第 ${floorsOf()} 层`); return; }
+        saveGame();
         if (announce) showToast(`已开始${config.label}难度 · 目标 ${config.goal} 层`);
       }
 
@@ -1256,11 +1257,7 @@
           <h2 id="modalTitle">${title}</h2><p class="modal-lead">${summary}${tail}</p>
           <div class="modal-actions"><button class="text-button" data-action="cancel">继续当前进度</button><button class="filled-button" data-action="confirm">${switching ? `切换到${CONFIGS[difficulty].label}` : '重新开始'}</button></div>
         `);
-        $('[data-action="cancel"]', els.modal).addEventListener('click', () => {
-          // 方向键切换时焦点已先移到目标按钮；取消后把焦点放回仍然选中的那一项。
-          if (switching) lastFocusedBeforeModal = $('.difficulty-button.active', els.difficultyOptions);
-          closeModal();
-        });
+        $('[data-action="cancel"]', els.modal).addEventListener('click', closeModal);
         $('[data-action="confirm"]', els.modal).addEventListener('click', () => startNewGame(difficulty, true));
       }
       function requestRestart() { requestStart(state.difficulty); }
@@ -1287,7 +1284,6 @@
           els.pauseTitle.textContent = note || '已暂停';
           els.pauseNote.textContent = note ? '上次的高塔还在，点一下就接着往上叠。' : '休息一下，准备好了就继续。';
           if (els.modalLayer.hidden && (els.stagePause.contains(document.activeElement) || document.activeElement === document.body || document.activeElement === els.stage || document.activeElement === els.pause)) els.resumeButton.focus({ preventScroll: true });
-          saveGame();
         } else if (els.stagePause.contains(document.activeElement)) {
           els.stage.focus({ preventScroll: true });
         }
@@ -1457,9 +1453,8 @@
       function updateStats() {
         const config = cfg();
         const floors = floorsOf();
-        const shownBest = Math.max(bestScores[state.difficulty].score, state.score);
         setOdometer(els.score, state.score);
-        setOdometer(els.best, shownBest);
+        setOdometer(els.best, bestScores[state.difficulty].score);
         setOdometer(els.progressFloors, floors);
         if (els.stageScore.textContent !== String(state.score)) {
           els.stageScore.textContent = state.score;
@@ -1693,7 +1688,9 @@
         $('main').inert = false;
         document.body.style.overflow = previousBodyOverflow;
         document.body.style.paddingRight = previousBodyPaddingRight;
-        const previous = lastFocusedBeforeModal;
+        // 方向键预选的难度可能已取消，关闭后始终回到实际选中的按钮。
+        const previous = els.difficultyOptions.contains(lastFocusedBeforeModal)
+          ? $('.difficulty-button.active', els.difficultyOptions) : lastFocusedBeforeModal;
         lastFocusedBeforeModal = null;
         if (previous?.isConnected && previous !== document.body && !previous.closest('[hidden], [inert]')) previous.focus({ preventScroll: true });
         else if (!state.paused) els.stage.focus({ preventScroll: true });
@@ -1827,7 +1824,9 @@
         if (state.over) {
           const { minL, maxR } = towerBounds();
           const towerH = n * BH;
-          const zoom = clamp(Math.min((view.hh - 190) / (towerH + BH), (W - 60) / Math.max(1, maxR - minL)), .14, 1);
+          // 矮屏至少留一半高度给塔身；缩放下限会让高塔的顶部出画。
+          const availableH = Math.max(view.hh - 190, view.hh / 2);
+          const zoom = Math.min(1, availableH / (towerH + BH), (W - 60) / Math.max(1, maxR - minL));
           return { x: (minL + maxR) / 2, y: -46 / zoom, zoom };
         }
         return { x: top.x, y: Math.max(-GROUND_MARGIN, (n + .5) * BH - .62 * view.hh), zoom: 1 };
@@ -2097,7 +2096,8 @@
         const first = Math.max(1, Math.floor(cam.y / (BH * 10)));
         const last = Math.ceil((cam.y + view.hh / z) / (BH * 10)) + 1;
         const ink = pal.dark ? '255,255,255' : '40,30,70';
-        for (let m = first; m <= last; m++) {
+        const step = Math.max(1, Math.ceil(14 / (BH * 10 * z)));
+        for (let m = Math.ceil(first / step) * step; m <= last; m += step) {
           const floor = m * 10;
           if (floor === config.goal) continue;
           const y = sy(floor * BH + BH);
@@ -2115,7 +2115,7 @@
           ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([9, 7]);
           ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); ctx.setLineDash([]);
           const label = `目标 ${config.goal} 层`;
-          // 标签尺寸由字号决定，而不是直接乘以镜头缩放：结算纵览时 zoom 会降到 ~0.14，
+          // 标签尺寸由字号决定，而不是直接乘以镜头缩放：结算纵览时 zoom 可能很小，
           // 字号有 10px 下限而胶囊高度却跟着缩成几像素，标签就会被压扁。
           const fs = Math.max(10, 13 * z);
           ctx.font = `900 ${fs}px ${fontFamily}`;

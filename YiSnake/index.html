@@ -934,6 +934,11 @@
           return { type: 'die', cause: 'wall' };
         }
         const eatsFood = sameCell(game.food, next);
+        // 用本步加速前的间隔计时；到达时已超时的星星不能再吃。
+        if (game.bonus) {
+          game.bonus.remainingMs -= tickMs(game.config, game.eaten);
+          if (game.bonus.remainingMs <= 0) game.bonus = null;
+        }
         const eatsBonus = sameCell(game.bonus, next);
         const grow = eatsFood || eatsBonus;
         // 没吃东西时尾巴会同步让开，所以允许“追着自己的尾巴”走。
@@ -947,9 +952,6 @@
         if (!grow) game.snake.pop();
         game.steps++;
 
-        // 奖励星倒计时（本步刚刷出的不在这里扣）。
-        if (game.bonus && !eatsBonus && --game.bonus.ttl <= 0) game.bonus = null;
-
         let event = { type: 'move', x: next.x, y: next.y, points: 0 };
         const mult = game.config.mult;
         if (eatsFood) {
@@ -959,10 +961,7 @@
           game.food = pickFreeCell(game, rng);
           if (game.eaten % BONUS_EVERY === 0 && !game.bonus) {
             const cell = pickFreeCell(game, rng);
-            if (cell) {
-              const ttl = Math.max(8, Math.round(BONUS_SECONDS * 1000 / tickMs(game.config, game.eaten)));
-              game.bonus = { x: cell.x, y: cell.y, ttl, maxTtl: ttl };
-            }
+            if (cell) game.bonus = { ...cell, remainingMs: BONUS_SECONDS * 1000 };
           }
         } else if (eatsBonus) {
           game.bonusEaten++;
@@ -1013,7 +1012,7 @@
 
       let prefs = loadJSON(STORAGE.prefs, {});
       let bestScores = normalizeBestScores(loadJSON(STORAGE.best, {}));
-      let difficulty = CONFIGS[prefs.difficulty] ? prefs.difficulty : 'easy';
+      let difficulty = Object.keys(CONFIGS).includes(prefs.difficulty) ? prefs.difficulty : 'easy';
       let sound = prefs.sound !== false;
       let game = null;
       let prevSnake = [];
@@ -1024,7 +1023,7 @@
       let startBest = 0;
       let recordNotified = false;
       let showOver = false;
-      let runToken = 0;
+      let resultTimer = 0;
       let lastFrame = 0;
       let lastTimeSecond = -1;
       let toastTimer = 0;
@@ -1143,6 +1142,7 @@
       const MODAL_CLOSE_MS = 180;
       let modalCloseTimer = 0;
       function openModal(html, dismissible = true) {
+        clearTimeout(resultTimer);
         closePopovers();
         // 打开任何弹窗都先暂停正在进行的对局，关闭后由玩家自己点“继续”。
         if (game && game.status === 'running' && !paused) setPaused(true);
@@ -1266,8 +1266,8 @@
       }
 
       function startNewGame(key) {
-        if (game) commitBest();
-        runToken++;
+        saveProgress();
+        clearTimeout(resultTimer);
         clearEffects();
         difficulty = key;
         game = createGame(CONFIGS[key]);
@@ -1294,6 +1294,11 @@
         $('[data-action="confirm"]', els.modal).addEventListener('click', () => { closeModal(); startNewGame(key); });
       }
       function requestRestart() { requestStart(difficulty); }
+
+      // 结束时已结算，之后清除的纪录不能在离开页面或重开时写回来。
+      function saveProgress() {
+        if (game?.status === 'running') commitBest();
+      }
 
       function commitBest() {
         if (game.score > bestScores[difficulty]) { bestScores[difficulty] = game.score; saveBest(); }
@@ -1322,7 +1327,7 @@
       function queueDirection(dir) {
         if (game.status === 'dead' || game.status === 'won') return;
         const last = queue.length ? queue[queue.length - 1] : game.dir;
-        if (game.status === 'ready' && sameCell(dir, game.dir)) { startRun(); return; }
+        if (game.status === 'ready' && !canTurn(game.dir, dir)) { startRun(); return; }
         // 暂停时“任意方向键继续”：即使这个方向本身不能转（同向/反向），也先恢复对局。
         const wasPaused = game.status === 'running' && paused;
         if (wasPaused) setPaused(false);
@@ -1351,7 +1356,6 @@
       }
 
       function finishGame() {
-        const token = runToken;
         const won = game.status === 'won';
         const isRecord = commitBest();
         updateStats();
@@ -1363,7 +1367,7 @@
           els.shell.classList.remove('shake'); void els.shell.offsetWidth; els.shell.classList.add('shake');
           playDie();
         }
-        setTimeout(() => { if (token === runToken) showResult(isRecord); }, won ? 500 : 850);
+        resultTimer = setTimeout(() => showResult(isRecord), won ? 500 : 850);
       }
 
       function recordBannerHTML(isRecord) {
@@ -1427,7 +1431,7 @@
 
       function updateStats(bump = false) {
         els.score.textContent = format(game.score);
-        els.best.textContent = format(Math.max(bestScores[difficulty], game.score));
+        els.best.textContent = format(game.status === 'running' ? Math.max(bestScores[difficulty], game.score) : bestScores[difficulty]);
         els.length.textContent = String(game.snake.length);
         els.eaten.textContent = String(game.eaten + game.bonusEaten);
         els.speed.textContent = (1000 / interval()).toFixed(1);
@@ -1457,7 +1461,7 @@
         // 3x 屏上 700px 的棋盘要 4.4M 像素，每帧清空/重画很吃力；2x 已足够锐利。
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const px = Math.max(120, Math.round(rect.width * dpr));
-        if (els.canvas.width !== px) {
+        if (els.canvas.width !== px || els.canvas.height !== px) {
           els.canvas.width = px; els.canvas.height = px; dirty = true;
           // 改尺寸会清空画布，而 ResizeObserver 在 rAF 之后才触发：不立刻补画的话，缩放窗口时棋盘会闪一帧空白。
           if (game && palette) { draw(performance.now()); dirty = false; }
@@ -1527,7 +1531,8 @@
       function drawBonus(cell, now) {
         const bonus = game.bonus;
         if (!bonus) return;
-        const ratio = bonus.ttl / bonus.maxTtl;
+        const ratio = (bonus.remainingMs - acc) / (BONUS_SECONDS * 1000);
+        if (ratio <= 0) return;
         if (ratio < .3 && !prefersReducedMotion() && Math.floor(now / 170) % 2) return; // 快消失时闪烁提醒
         const cx = (bonus.x + .5) * cell, cy = (bonus.y + .5) * cell;
         const spin = prefersReducedMotion() ? 0 : now / 900;
@@ -1912,8 +1917,8 @@
           else if (key === 'r') { e.preventDefault(); requestRestart(); }
         });
 
-        document.addEventListener('visibilitychange', () => { if (document.hidden) { setPaused(true); if (game) commitBest(); } }); // 移动端切后台常常收不到 pagehide
-        window.addEventListener('pagehide', () => { if (game) commitBest(); });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) { setPaused(true); saveProgress(); } }); // 移动端切后台常常收不到 pagehide
+        window.addEventListener('pagehide', saveProgress);
         if (typeof ResizeObserver === 'function') new ResizeObserver(resizeCanvas).observe(els.canvas);
         window.addEventListener('resize', resizeCanvas);
       }

@@ -16,10 +16,12 @@ import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.hardware.display.DisplayManager;
+import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -39,6 +41,7 @@ import android.widget.TextView;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -59,7 +62,6 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private String fg = "";
     private long lastQuery;
     private boolean screenOn = true;
-    private boolean fgDirty = true;
     private int W, H, slot;
     private float density = 1f;
 
@@ -68,12 +70,10 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         @Override
         public void run() {
             if (!running || !screenOn || !Store.wlOn(FloatService.this) || Store.edit(FloatService.this)) return;
-            if (hasUsage(FloatService.this)) {
-                String f = foreground();
-                if (f != null && !f.equals(fg)) {
-                    fg = f;
-                    sync();
-                }
+            String next = foreground();
+            if (!fg.equals(next)) {
+                fg = next;
+                sync();
             }
             h.postDelayed(this, 1000);
         }
@@ -89,10 +89,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         @Override
         public void onReceive(Context c, Intent i) {
             screenOn = Intent.ACTION_SCREEN_ON.equals(i.getAction());
-            if (screenOn) {
-                fgDirty = true;
-                schedule();
-            }
+            if (screenOn) schedule();
             updatePoll();
         }
     };
@@ -181,7 +178,6 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     public void onSharedPreferenceChanged(SharedPreferences p, String key) {
         if ("edit".equals(key)) startFg();
         if ("edit".equals(key) || "wlOn".equals(key)) {
-            fgDirty = true;
             updatePoll();
         }
         schedule();
@@ -207,21 +203,19 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         boolean land = Store.land(m), large = Store.large(m);
         boolean edit = Store.edit(this);
         boolean wlOn = Store.wlOn(this);
-        if (!edit && wlOn && fgDirty && hasUsage(this)) {
-            fgDirty = false;
-            String f = foreground();
-            if (f != null) fg = f;
-        }
-        boolean allowed = edit || !wlOn || Store.wl(this).contains(fg);
+        if (!edit && wlOn && !hasUsage(this)) fg = forgetForeground();
+        boolean allowed = edit || !wlOn || (!fg.isEmpty() && Store.wl(this).contains(fg));
 
         List<Store.Item> items = Store.items(this);
         Set<String> keep = new HashSet<>();
+        Map<String, TextView> pending = new LinkedHashMap<>();
         int visIdx = 0;
         for (int i = 0; i < items.size(); i++) {
             Store.Item it = items.get(i);
             if (!allowed || it.text.isEmpty() || !it.fits(land, large)) continue;
             keep.add(it.id);
-            show(it, visIdx++, edit);
+            TextView v = prepare(it, visIdx++, edit);
+            if (v != null) pending.put(it.id, v);
         }
         for (Iterator<Map.Entry<String, TextView>> e = views.entrySet().iterator(); e.hasNext(); ) {
             Map.Entry<String, TextView> en = e.next();
@@ -232,16 +226,56 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
             }
             e.remove();
         }
+        if (!edit && Build.VERSION.SDK_INT >= 31 && !pending.isEmpty()) limitObscuringOpacity(pending);
+        for (Map.Entry<String, TextView> entry : pending.entrySet()) {
+            String id = entry.getKey();
+            TextView v = entry.getValue();
+            try {
+                if (views.containsKey(id)) {
+                    wm.updateViewLayout(v, v.getLayoutParams());
+                } else {
+                    wm.addView(v, v.getLayoutParams());
+                    views.put(id, v);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @android.annotation.TargetApi(31)
+    private void limitObscuringOpacity(Map<String, TextView> pending) {
+        float limit = getSystemService(InputManager.class).getMaximumObscuringOpacityForTouch();
+        Map<TextView, Rect> bounds = new HashMap<>();
+        for (TextView v : pending.values()) {
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) v.getLayoutParams();
+            bounds.put(v, new Rect(lp.x, lp.y, lp.x + v.getMeasuredWidth(), lp.y + v.getMeasuredHeight()));
+        }
+        for (TextView v : pending.values()) {
+            Rect rect = bounds.get(v);
+            int count = 1;
+            for (Rect other : bounds.values()) {
+                if (other != rect && Rect.intersects(rect, other)) count++;
+            }
+            // Android combines window alpha as 1 - product(1 - alpha). Allow for rounding.
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) v.getLayoutParams();
+            lp.alpha = count == 1 ? limit
+                    : (float) (1 - Math.pow(1 - Math.max(0, limit - 0.001), 1.0 / count));
+        }
     }
 
     private int dp(int v) {
         return Math.round(v * density);
     }
 
-    private void show(Store.Item it, int idx, boolean edit) {
+    private TextView prepare(Store.Item it, int idx, boolean edit) {
         TextView tv = views.get(it.id);
         boolean add = tv == null;
         if (add) tv = new TextView(this);
+        if (edit && tv.getTag() instanceof Drag drag && drag.down) {
+            // A pending sync (e.g. another item's save) must not rewind an active drag.
+            if (drag.width == W && drag.height == H && drag.slotAtDown == slot) return null;
+            drag.down = false;
+        }
 
         tv.setMaxWidth(W);
         tv.setText(it.text);
@@ -273,6 +307,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 0, PixelFormat.TRANSLUCENT)
                 : (WindowManager.LayoutParams) tv.getLayoutParams();
+        if (edit) lp.alpha = 1f;
         // Locked: NOT_TOUCHABLE => taps pass through to the app below. Edit: touchable so it can be dragged.
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -291,15 +326,8 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         float[] p = it.posFor(slot, idx);
         lp.x = clamp(Math.round(p[0] * W), 0, W - tv.getMeasuredWidth());
         lp.y = clamp(Math.round(p[1] * H), 0, H - tv.getMeasuredHeight());
-        try {
-            if (add) {
-                wm.addView(tv, lp);
-                views.put(it.id, tv);
-            } else {
-                wm.updateViewLayout(tv, lp);
-            }
-        } catch (Exception ignored) {
-        }
+        if (add) tv.setLayoutParams(lp);
+        return tv;
     }
 
     private static int clamp(int v, int lo, int hi) {
@@ -309,7 +337,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private final class Drag implements View.OnTouchListener {
         private final String id;
         private float dx, dy;
-        private int sx, sy;
+        private int sx, sy, width, height, slotAtDown, pointerId;
         private boolean down;
 
         Drag(String id) {
@@ -322,13 +350,18 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     down = true;
+                    pointerId = e.getPointerId(0);
+                    width = W;
+                    height = H;
+                    slotAtDown = slot;
                     sx = lp.x;
                     sy = lp.y;
                     dx = e.getRawX();
                     dy = e.getRawY();
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (!down) break;
+                    // The no-argument raw coordinates always refer to index zero.
+                    if (!down || e.getPointerId(0) != pointerId) break;
                     lp.x = clamp(sx + Math.round(e.getRawX() - dx), 0, W - v.getWidth());
                     lp.y = clamp(sy + Math.round(e.getRawY() - dy), 0, H - v.getHeight());
                     try {
@@ -336,13 +369,23 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
                     } catch (Exception ignored) {
                     }
                     break;
-                case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     if (!down) break;
                     down = false;
-                    if (W > 0 && H > 0) {
-                        Store.savePos(FloatService.this, id, slot, lp.x / (float) W, lp.y / (float) H);
+                    schedule();
+                    break;
+                case MotionEvent.ACTION_POINTER_UP:
+                case MotionEvent.ACTION_UP:
+                    if (!down || e.getPointerId(e.getActionIndex()) != pointerId) break;
+                    down = false;
+                    if (width > 0 && height > 0 && (lp.x != sx || lp.y != sy)) {
+                        // A display change may still be waiting for the delayed sync.
+                        DisplayMetrics m = Store.real(FloatService.this);
+                        if (width == m.widthPixels && height == m.heightPixels && slotAtDown == Store.slot(m)) {
+                            Store.savePos(FloatService.this, id, slotAtDown, lp.x / (float) width, lp.y / (float) height);
+                        }
                     }
+                    schedule();
                     break;
                 default:
                     break;
@@ -353,20 +396,38 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
 
     // ---- foreground app detection (for the whitelist) ----
 
+    private String forgetForeground() {
+        lastQuery = 0;
+        return "";
+    }
+
     @SuppressWarnings("deprecation")
     private String foreground() {
         UsageStatsManager u = getSystemService(UsageStatsManager.class);
-        if (u == null) return null;
+        if (u == null || !hasUsage(this)) return forgetForeground();
         long now = System.currentTimeMillis();
-        UsageEvents ev = u.queryEvents(Math.max(lastQuery, now - 86400000L), now);
+        long start = Math.max(lastQuery, now - 86400000L);
+        if (start >= now) start = now - 86400000L;
+        UsageEvents ev;
+        try {
+            ev = u.queryEvents(start, now);
+        } catch (SecurityException denied) {
+            return forgetForeground();
+        }
+        if (ev == null) return forgetForeground();
+        // Only an uninterrupted incremental query can reuse the previous package.
+        String r = start == lastQuery ? fg : "";
         lastQuery = now - 3000;
         UsageEvents.Event e = new UsageEvents.Event();
-        String r = null;
-        while (ev != null && ev.hasNextEvent()) {
-            ev.getNextEvent(e);
-            if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) r = e.getPackageName();
+        while (ev.getNextEvent(e)) {
+            if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                r = e.getPackageName();
+            } else if (e.getEventType() == UsageEvents.Event.MOVE_TO_BACKGROUND
+                    && r != null && r.equals(e.getPackageName())) {
+                r = "";
+            }
         }
-        return r;
+        return r == null ? "" : r;
     }
 
     @SuppressWarnings("deprecation")
