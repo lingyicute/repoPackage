@@ -7,7 +7,7 @@ const path = require('node:path');
 // 直接加载发布的单文件代码（不额外暴露调试 API）：去掉 init() 调用，在 IIFE 结尾导出核心函数。
 const scripts = [...fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)];
 let script = scripts[scripts.length - 1][1];
-script = script.replace(/\binit\(\);\s*\}\)\(\);\s*$/, 'globalThis.core = { MODES, ORDER, genLevel, initState, tryMove, undoMove, isSolved, isDeadlocked, Solver, firstPush, verifyLevel, nbTable, countDone, lowerBound };\n})();');
+script = script.replace(/\binit\(\);\s*\}\)\(\);\s*$/, 'globalThis.core = { MODES, ORDER, genLevel, initState, tryMove, undoMove, isSolved, isDeadlocked, Solver, firstPush, verifyLevel, nbTable, countDone, lowerBound, validRecords, savedMode };\n})();');
 assert.ok(script.includes('globalThis.core'), '没有找到 init() 结尾，测试无法导出核心函数');
 const context = vm.createContext({ performance, document: { querySelector: () => null }, localStorage: { getItem: () => null }, navigator: {} });
 vm.runInContext(script, context);
@@ -197,4 +197,76 @@ test('求解器：最后一次允许的展开找到解仍算成功', () => {
   assert.equal(sv.nodes, 1);
   assert.equal(sv.path.length, 1);
   assert.equal(solve(L, core.initState(L), 1).status, 'fail');
+});
+
+// 在独立上下文里运行实际的提示流程，模拟搜索达到上限，不等待真实定时器。
+function hintGame() {
+  const el = { classList: { contains: () => false, remove() {}, add() {}, toggle() {} },
+    style: { setProperty() {} }, querySelector: () => null, appendChild() {} };
+  const ctx = vm.createContext({ performance, navigator: {}, clearTimeout() {}, clearInterval() {}, setTimeout: () => 1,
+    document: { querySelector: () => el, querySelectorAll: () => [], createElement: () => el } });
+  vm.runInContext(script.replace('globalThis.core =', `
+    const L = genLevel('easy', 3);
+    G = { L, mode: L.mode, s: initState(L), hist: [], pushes: 0, hints: HINTS, moves: 0, dead: false };
+    scrim = playerEl = document.querySelector();
+    boxEls = L.boxes.map(() => playerEl);
+    Solver = () => ({ run: () => 'fail' });
+    globalThis.game = { G, move, undo, useHint, firstPush, clearHint };
+    globalThis.core =`), ctx);
+  return ctx.game;
+}
+
+test('提示搜索达到上限：只走路或撤销首次推动后仍可使用开局解', () => {
+  const { G, move, undo, useHint, firstPush } = hintGame();
+  const { d } = firstPush(G.L);
+  assert.ok(move(0));
+  assert.equal(G.pushes, 0);
+  useHint();
+  assert.equal(G.hints, 2);
+  assert.ok(move(2));
+  assert.ok(move(d));
+  assert.equal(G.pushes, 1);
+  useHint();
+  assert.equal(G.hints, 2);
+  undo();
+  useHint();
+  assert.equal(G.hints, 1);
+});
+
+test('提示箭头仍在显示时重复请求不再扣次数', () => {
+  const { G, useHint, clearHint } = hintGame();
+  useHint();
+  useHint();
+  assert.equal(G.hints, 2);
+  clearHint();
+  useHint();
+  assert.equal(G.hints, 1);
+});
+
+test('读取记录时保留有效难度的正整数，忽略损坏的计数', () => {
+  for (const data of [null, 'bad', [], { easy: -1, medium: 1.5, hard: '3', expert: {} }]) {
+    assert.deepEqual({ ...core.validRecords(data) }, {});
+  }
+  assert.deepEqual({ ...core.validRecords({ easy: 21, hard: 0, expert: 3, other: 1 }) }, { easy: 21, expert: 3 });
+});
+
+test('只恢复已知难度的字符串', t => {
+  const store = context.localStorage;
+  t.after(() => { context.localStorage = store; });
+  for (const mode of ['constructor', 'unknown', ['hard'], null, ...core.ORDER]) {
+    context.localStorage = { getItem: () => JSON.stringify(mode) };
+    assert.equal(core.savedMode(), core.ORDER.includes(mode) ? mode : 'easy');
+  }
+});
+
+test('死局警告在步行和撤销步行后保持，撤销推动后解除', () => {
+  const { G, move, undo } = hintGame();
+  for (const d of [3, 3, 2, 3, 0, 0, 0, 0, 0]) assert.ok(move(d));
+  assert.equal(G.dead, true);
+  assert.ok(move(2));
+  assert.equal(G.dead, true);
+  undo();
+  assert.equal(G.dead, true);
+  undo();
+  assert.equal(G.dead, false);
 });

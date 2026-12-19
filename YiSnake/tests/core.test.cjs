@@ -264,24 +264,29 @@ test('渲染：底纹是独立 canvas 层（不再 toDataURL）；蛇身折线�
   assert.ok(!/toDataURL/.test(html), '底纹不应编码成 PNG data URL');
   assert.ok(/id="gridCanvas"/.test(html));
   assert.ok(!/backdrop-filter\s*:/.test(html), '吸顶栏/弹窗不应使用实时背景模糊');
-  const draw = html.slice(html.indexOf('let rawX ='), html.indexOf('function draw(now)'));
+  const draw = html.slice(html.indexOf('// 路径顶点缓冲'), html.indexOf('function draw(now)'));
   const snake = [{ x: 2, y: 0 }, { x: 2, y: 1 }, { x: 1, y: 1 }];
   const tail = { x: 0, y: 1 };
-  function bodyPath(steps, cells, prevTail) {
+  function bodyPath(steps, cells, prevTail, t = .5) {
     let path, body;
     const ctx = {
       beginPath() { path = []; },
       moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
       stroke() { if (!body) body = path; }, arc() {}, fill() {}
     };
-    vm.runInNewContext(`${draw}\ndrawSnake(10, .5, 0);`, {
-      ctx, palette: {}, game: { steps, snake: cells, dir: DIRS.up }, prevTail
+    vm.runInNewContext(`${draw}\ndrawSnake(10, t, 0);`, {
+      ctx, t, palette: {}, game: { steps, snake: cells, dir: DIRS.up }, prevTail
     });
     return body;
   }
   assert.deepEqual(bodyPath(1, snake, tail), [[25, 10], [25, 15], [10, 15]]);
   assert.deepEqual(bodyPath(1, [...snake, tail], null), [[25, 10], [25, 15], [5, 15]]);
   assert.deepEqual(bodyPath(0, snake, null), [[25, 5], [25, 15], [15, 15]]);
+  const bend = { x: 1, y: 2 };
+  assert.deepEqual(bodyPath(1, snake, bend, 0), [[25, 15], [15, 15], [15, 25]]);
+  assert.deepEqual(bodyPath(1, snake, bend, 1), [[25, 5], [25, 15], [15, 15]]);
+  const rows = Array.from({ length: 80 }, (_, i) => ({ x: i % 40 < 20 ? i % 20 : 19 - i % 20, y: Math.floor(i / 20) }));
+  assert.deepEqual(bodyPath(1, rows, null), [[10, 5], [195, 5], [195, 15], [5, 15], [5, 25], [195, 25], [195, 35], [5, 35]]);
 });
 
 test('页面保持单文件、零网络依赖', () => {
@@ -294,4 +299,34 @@ test('预绘制脚本与色板按钮的配色列表保持同步', () => {
   const early = html.match(/const accents = \[([^\]]*)\]/)[1].match(/'(\w+)'/g).map(s => s.slice(1, -1));
   const swatches = [...html.matchAll(/class="swatch"[^>]*data-accent="(\w+)"/g)].map(m => m[1]);
   assert.deepEqual(early, swatches);
+});
+
+test('简单难度直行五步撞墙，帧时间带小数时结算仍为整一秒', () => {
+  const game = running(createGame(CONFIGS.easy, () => 0));
+  const frameCode = html.slice(html.indexOf('const IDLE_DRAW_MS'), html.indexOf('/* ===== 特效'));
+  const finish = html.slice(html.indexOf('function finishGame()'), html.indexOf('const won =', html.indexOf('function finishGame()')));
+  const clock = vm.runInNewContext(`
+    let elapsed = 0, acc = 0, lastFrame = .04, lastDraw = 0, dirty = true, paused = false;
+    ${finish} }
+    function tick() { if (stepGame(game).type === 'die') finishGame(); }
+    ${frameCode}
+    for (let i = 1; i <= 61; i++) frame(.04 + i * 16.67);
+    elapsed;
+  `, { game, stepGame, interval: () => 200, requestAnimationFrame() {}, updateTime() {}, draw() {}, prefersReducedMotion: () => true });
+  assert.equal(game.cause, 'wall');
+  assert.equal(clock, 1000);
+});
+
+test('空格按行均匀抽取，刚吃掉的苹果与蛇头只占一格', () => {
+  const game = { size: 3, snake: [{ x: 1, y: 1 }, { x: 1, y: 0 }], bonus: { x: 2, y: 2 } };
+  game.food = { ...game.snake[0] };
+  const free = [0, 2, 3, 5, 6, 7];
+  free.forEach((index, i) => {
+    const cell = pickFreeCell(game, () => (i + .5) / free.length);
+    assert.equal(cell.y * game.size + cell.x, index);
+  });
+  game.food = { x: 1, y: 2 };
+  assert.deepEqual(plain(pickFreeCell(game, () => 1)), { x: 0, y: 2 });
+  game.snake.push(...free.slice(0, -1).map(i => ({ x: i % 3, y: Math.floor(i / 3) })));
+  assert.equal(pickFreeCell(game, () => assert.fail('满盘无需取随机数')), null);
 });

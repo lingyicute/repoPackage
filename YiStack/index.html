@@ -956,13 +956,23 @@
       let needsDraw = true;    // 暂停时画面冻结，仅在被标记为“脏”时补画一帧
       let camSettled = false;  // 镜头与天空是否已收敛（收敛后可降帧）
       let lastDraw = 0;
-      const markDirty = () => { needsDraw = true; };
+      let framePending = false;
+      function requestFrame() {
+        if (framePending) return;
+        framePending = true;
+        requestAnimationFrame(frame);
+      }
+      function markDirty() {
+        needsDraw = true;
+        requestFrame();
+      }
       const colorCache = new Map();   // 方块颜色字符串缓存（随配色变化清空）
       let boundsCache = { blocks: null, n: 0, minL: 0, maxR: 0 };
       const skyCache = { key: '', sky: null, halo: null, sun: '', bx: 0, by: 0 };
       const labelCache = { key: '', width: 0 };
       let actionToken = 0;
       let finishTimer = 0;
+      let pendingResult = null;
       let toastTimer = 0;
       let toastHideTimer = 0;
       let comboTimer = 0;
@@ -1172,7 +1182,8 @@
           const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
           const isAction = [' ', 'spacebar', 'enter', 'arrowdown'].includes(key);
           // 焦点在按钮 / 链接上时，空格与回车属于这些控件本身；舞台自身（role=button 的 div）不算。
-          if (isAction && document.activeElement?.closest('button, a, [role="radio"]')) return;
+          if (e.defaultPrevented) return; // 难度和配色选项已处理方向键。
+          if (isAction && key !== 'arrowdown' && document.activeElement?.closest('button, a, [role="radio"]')) return;
           if (e.repeat) { if (isAction) e.preventDefault(); return; }
           if (isAction) { e.preventDefault(); primaryAction(); }
           else if (key === 'p') { e.preventDefault(); setPaused(!state.paused); }
@@ -1185,8 +1196,13 @@
 
         if (typeof ResizeObserver === 'function') new ResizeObserver(() => resizeCanvas()).observe(els.stage);
         else window.addEventListener('resize', resizeCanvas);
-        document.fonts?.ready.then(() => { fitAllStatValues(); markDirty(); });
-        document.fonts?.addEventListener?.('loadingdone', markDirty);
+        // 字体就绪后 ctx.font 字符串不变，但回退字体测得的标签宽度已失效。
+        const refreshFontMetrics = () => {
+          labelCache.key = '';
+          markDirty();
+        };
+        document.fonts?.ready.then(() => { fitAllStatValues(); refreshFontMetrics(); });
+        document.fonts?.addEventListener?.('loadingdone', refreshFontMetrics);
         watchDevicePixelRatio();
       }
 
@@ -1256,6 +1272,7 @@
         const config = CONFIGS[difficulty];
         actionToken++;
         clearTimeout(finishTimer);
+        pendingResult = null;
         clearEffects();
         state.difficulty = difficulty;
         if (restore) {
@@ -1327,6 +1344,7 @@
       function setPaused(paused, note = '') {
         if (state.over && paused) return;
         state.paused = paused;
+        if (paused) lastFrame = null;
         markDirty();
         els.stagePause.hidden = !paused;
         els.pause.classList.toggle('is-paused', paused);
@@ -1439,7 +1457,8 @@
           if (token !== actionToken) return;
           if (isRecord || floors >= cfg().goal) celebrate();
           playFinish();
-          showResult(isRecord);
+          if (els.modalLayer.hidden) showResult(isRecord);
+          else pendingResult = isRecord;
         }, prefersReducedMotion() ? 250 : 1100);
       }
 
@@ -1620,6 +1639,7 @@
       function setOdometer(el, value) {
         const text = format(value);
         let odo = odoCache.get(el);
+        if (odo?.text === text) return;
         if (!odo || odo.text.length !== text.length) {
           el.textContent = '';
           const live = document.createElement('span');
@@ -1732,6 +1752,13 @@
       }
       function finishCloseModal() {
         clearTimeout(modalCloseTimer);
+        // 结算倒计时内打开了其他弹窗，等它关闭再交接焦点，保留原来的滚动锁。
+        if (pendingResult !== null) {
+          const isRecord = pendingResult;
+          pendingResult = null;
+          showResult(isRecord);
+          return;
+        }
         els.modalLayer.classList.remove('is-closing');
         els.modalLayer.hidden = true;
         els.modal.innerHTML = '';
@@ -2199,24 +2226,24 @@
         ctx.restore();
       }
 
-      let lastFrame = 0;
+      let lastFrame = null;
       // 只剩背景氛围动画（云飘、星闪）而没有任何游戏内运动：结算 / 弹窗打开且镜头已收敛。
       function isAmbientOnly() {
         return (state.over || !els.modalLayer.hidden) && camSettled
           && !pieces.length && !rings.length && landT > .3 && flashT > .4;
       }
       function frame(ts) {
-        requestAnimationFrame(frame);
+        framePending = false;
         if (!view.cssW) resizeCanvas();
         // 暂停：世界与时钟都冻结，画面不会变化——不再每帧重画（更不必每帧重算 backdrop-filter 模糊）。
         if (state.paused) {
-          lastFrame = ts;
           if (needsDraw && view.cssW) { draw(); needsDraw = false; }
           return;
         }
+        requestFrame();
         // 弹窗 / 结算界面背后只有氛围动画，降到约 30fps，省电且不影响观感。
         if (!needsDraw && isAmbientOnly() && ts - lastDraw < 32) return;
-        const dt = Math.min(.05, (ts - lastFrame) / 1000 || 0);
+        const dt = lastFrame === null ? 0 : Math.min(.05, (ts - lastFrame) / 1000);
         lastFrame = ts; lastDraw = ts;
         updateWorld(dt);
         draw();
@@ -2333,7 +2360,6 @@
       resizeCanvas();
       syncBest();
       restoreOrCreateGame();
-      requestAnimationFrame(frame);
     })();
   </script>
 </body>

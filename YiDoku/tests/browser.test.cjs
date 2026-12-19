@@ -268,7 +268,9 @@ test('board focus stays synchronized with selection on Escape and hints', async 
 
 test('menu mutations are disabled while a new puzzle is pending', async t => {
   const page = await open(t);
-  await page.clock.install();
+  // Keep the 30 ms generation window open across Playwright round trips.
+  await page.clock.install({ time: new Date('2025-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2025-01-01T00:01:00Z'));
   await page.evaluate(() => document.querySelectorAll('#chips button')[2].click());
   assert.equal(await page.locator('#board').getAttribute('aria-busy'), 'true');
   assert.equal(await page.locator('[data-act="reset"]').isDisabled(), true);
@@ -286,6 +288,22 @@ test('menu mutations are disabled while a new puzzle is pending', async t => {
   await page.clock.runFor(30);
   assert.equal((await savedState(page)).diff, 'easy');
   assert.equal(await page.locator('#btnNotes').getAttribute('aria-pressed'), 'false');
+});
+
+test('passive saves in a stale tab cannot overwrite or resurrect another tab’s game', async t => {
+  const stale = await open(t);
+  const active = await stale.context().newPage();
+  await active.goto(url);
+  await active.locator('.cell[data-i="2"]').click();
+  await active.keyboard.press('4');
+  await stale.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  assert.equal((await savedState(active)).values[2], 4);
+  await active.evaluate(() => localStorage.removeItem('yidoku:state'));
+  await stale.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await savedState(active), null);
+  // Explicit play in either tab still saves immediately.
+  await stale.keyboard.press('h');
+  assert.equal((await savedState(active)).hints, 1);
 });
 
 test('wins in two tabs are both counted', async t => {
@@ -329,4 +347,35 @@ test('theme choices follow other tabs, including clearing data', async t => {
   await first.locator('#dlgActions .primary').click();
   await second.waitForFunction(() => document.documentElement.style.colorScheme === 'light' &&
     document.querySelector('.sw.sel').dataset.id === 'purple', null, { timeout: 2000 });
+});
+
+test('a queued close event cannot dismiss a newly opened dialog', async t => {
+  const page = await open(t);
+  const title = await page.evaluate(async () => {
+    const dialog = document.querySelector('#dlg');
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    document.querySelector('[data-act="rules"]').click();
+    document.querySelector('#dlgActions .primary').click();
+    document.querySelector('[data-act="stats"]').click();
+    await closed;
+    return dialog.open && document.querySelector('#dlgTitle').textContent;
+  });
+  assert.equal(title, '游戏统计');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('body:not(.dlg-open)');
+});
+
+test('moving selection reuses digits and notes while updating candidate highlights', async t => {
+  const s = state(); s.notes[2] = (1 << 5) | (1 << 3);
+  const page = await open(t, s);
+  const digit = await page.locator('.cell').first().evaluateHandle(el => el.firstChild);
+  const notes = await page.locator('.notes').elementHandle();
+  await page.locator('.cell').first().click();
+  assert.equal(await page.locator('.notes .hl').textContent(), '5');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('.notes .hl').textContent(), '3');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('.notes .hl').count(), 0);
+  assert.equal(await digit.evaluate(node => node.isConnected), true);
+  assert.equal(await notes.evaluate(node => node.isConnected), true);
 });

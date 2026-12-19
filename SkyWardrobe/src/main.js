@@ -154,9 +154,9 @@ async function main() {
       return;
     }
     playSfx('ObjectSelect');
-    await character.setOutfit(def);
+    const ok = await character.setOutfit(def);
     ui.setWorn(character.worn);
-    playSfx('cloth_3_' + (1 + Math.floor(Math.random() * 4)));
+    if (ok) playSfx('cloth_3_' + (1 + Math.floor(Math.random() * 4)));
   });
 
   // 导出功能体积不小，用到才加载

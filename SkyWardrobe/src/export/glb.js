@@ -58,6 +58,13 @@ class GlbWriter {
   node(n) { this.json.nodes.push(n); return this.json.nodes.length - 1; }
 
   finish() {
+    // glTF 可选数组不能留空，纯色部件也不需要采样器。
+    if (!this.json.images.length) {
+      delete this.json.images;
+      delete this.json.textures;
+      delete this.json.samplers;
+    }
+    if (!this.json.skins.length) delete this.json.skins;
     this.json.buffers[0].byteLength = this.length;
     const json = new TextEncoder().encode(JSON.stringify(this.json));
     const jsonPadded = new Uint8Array(pad4(json.length)).fill(0x20);

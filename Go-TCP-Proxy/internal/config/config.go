@@ -76,9 +76,40 @@ func LoadWithRemote(path string) (Config, bool, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Defaults, false, fmt.Errorf("解析配置文件 %s: %w", path, err)
 	}
+	if !validSurrogateEscapes(data) {
+		return Defaults, false, fmt.Errorf("解析配置文件 %s: Unicode 转义不完整", path)
+	}
 	remoteSet := cfg.RemoteAddr != ""
 	cfg.FillDefaults()
 	return cfg, remoteSet, nil
+}
+
+// JSON 语法已由 Unmarshal 检查，但它会把孤立代理项静默替换为 U+FFFD。
+// 跳过普通转义（尤其是反斜杠本身），只检查真正的 Unicode 转义。
+func validSurrogateEscapes(data []byte) bool {
+	for {
+		i := bytes.IndexByte(data, '\\')
+		if i < 0 {
+			return true
+		}
+		data = data[i+1:]
+		if data[0] != 'u' {
+			data = data[1:]
+			continue
+		}
+		// 十六进制前两位转为小写：d8..db 后必须紧跟 dc..df，后者不能单独出现。
+		first := data[1] | 0x20
+		second := data[2] | 0x20
+		data = data[5:]
+		if first != 'd' || second < '8' {
+			continue
+		}
+		if second >= 'c' || len(data) < 6 || data[0] != '\\' || data[1] != 'u' ||
+			data[2]|0x20 != 'd' || data[3]|0x20 < 'c' {
+			return false
+		}
+		data = data[6:]
+	}
 }
 
 // read 读出 path 处的配置文件并统一成 UTF-8；文件不存在时返回 ErrNotFound。
@@ -174,7 +205,10 @@ func Save(path string, cfg Config) error {
 
 	// 配置文件是符号链接时（dotfiles 仓库里常见的做法）写到它指向的文件：rename 换掉的是目录项，
 	// 直接对着 path 做会把链接本身换成一个普通文件，仓库里的那一份从此不再更新。
-	path = resolveSymlink(path)
+	path, err := resolveSymlink(path)
+	if err != nil {
+		return fmt.Errorf("解析配置路径: %w", err)
+	}
 
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -188,7 +222,11 @@ func Save(path string, cfg Config) error {
 		return fmt.Errorf("创建临时文件: %w", err)
 	}
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) // 成功 rename 之后这里会因为文件不存在而静默失败
+	defer func() {
+		if tmpPath != "" {
+			os.Remove(tmpPath)
+		}
+	}()
 
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
@@ -204,6 +242,7 @@ func Save(path string, cfg Config) error {
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("保存配置文件到 %s: %w", path, err)
 	}
+	tmpPath = ""
 	return nil
 }
 
@@ -250,19 +289,21 @@ func (c Config) Validate() error {
 
 // resolveSymlink 解开 path 的符号链接链；即使目标文件或父目录尚未创建（悬空符号链接），
 // 也顺着链接找到最终应写入的路径，避免首次保存把符号链接覆盖成普通文件或因父目录是悬空链接而创建失败。
-func resolveSymlink(path string) string {
+func resolveSymlink(path string) (string, error) {
 	steps := 40
-	var resolve func(string) string
-	resolve = func(cur string) string {
-		for steps > 0 {
+	var resolve func(string) (string, error)
+	resolve = func(cur string) (string, error) {
+		for {
 			if target, err := filepath.EvalSymlinks(cur); err == nil {
-				return target
+				return target, nil
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return "", err
 			}
 			dir, base := filepath.Dir(cur), filepath.Base(cur)
 			if dir != cur {
-				rdir := resolve(dir)
-				if steps == 0 {
-					return path
+				rdir, err := resolve(dir)
+				if err != nil {
+					return "", err
 				}
 				if rdir != dir {
 					cur = filepath.Join(rdir, base)
@@ -270,8 +311,14 @@ func resolveSymlink(path string) string {
 				}
 			}
 			target, err := os.Readlink(cur)
+			if errors.Is(err, fs.ErrNotExist) {
+				return cur, nil
+			}
 			if err != nil {
-				return cur
+				return "", err
+			}
+			if steps == 0 {
+				return "", errors.New("配置路径中的符号链接过多")
 			}
 			steps--
 			if !filepath.IsAbs(target) {
@@ -279,7 +326,6 @@ func resolveSymlink(path string) string {
 			}
 			cur = filepath.Clean(target)
 		}
-		return path
 	}
 	return resolve(path)
 }

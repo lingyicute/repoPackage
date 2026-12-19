@@ -52,7 +52,7 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
 
   const keyOf = (item) => `${item.type}:${item.id}`;
 
-  function getItemButton(item) {
+  function getItemButton(item, cross = false) {
     const key = keyOf(item);
     let btn = btnCache.get(key);
     if (!btn) {
@@ -80,7 +80,13 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       }
       btnCache.set(key, btn);
     }
-    if (btn._catTag) {
+    if (cross && !btn._catTag) {
+      const tag = document.createElement('span');
+      tag.className = 'item-cat-tag';
+      tag.textContent = CAT_LABEL.get(item.type) ?? item.type;
+      btn.append(tag);
+      btn._catTag = tag;
+    } else if (!cross && btn._catTag) {
       btn._catTag.remove();
       btn._catTag = null;
     }
@@ -181,12 +187,7 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       note.textContent = noteText;
       frag.append(note);
       for (const item of cross) {
-        const btn = getItemButton(item);
-        const tag = document.createElement('span');
-        tag.className = 'item-cat-tag';
-        tag.textContent = CAT_LABEL.get(item.type) ?? item.type;
-        btn.append(tag);
-        btn._catTag = tag;
+        const btn = getItemButton(item, true);
         const key = keyOf(item);
         frag.append(btn);
         shown.set(key, item);
@@ -239,8 +240,8 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
       if (prev) setActive(btnCache.get(keyOf(prev)), false);
       if (cur) setActive(btnCache.get(keyOf(cur)), true);
     }
+    renderWorn(next);
     worn = next;
-    renderWorn();
   }
 
   const itemOf = (e) => shown.get(e.target.closest('.item-btn')?.dataset.key);
@@ -281,56 +282,60 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
     }
   }
 
-  function renderWorn() {
-    wornList.replaceChildren();
-    const rows = CATEGORIES.filter((c) => worn[c.id]);
-    if (!rows.length) {
-      wornList.innerHTML = '<div class="worn-empty">还没有穿上任何物品</div>';
-      return;
-    }
-    const frag = document.createDocumentFragment();
-    for (const cat of rows) {
-      const item = worn[cat.id];
-      const row = document.createElement('div');
-      row.className = 'worn-item';
-      row.tabIndex = 0;
-      row.setAttribute('role', 'button');
-      row.title = `定位到「${cat.label}」`;
-      row.innerHTML = '<div class="worn-icon"></div><div class="worn-info"><span class="worn-cat"></span><span class="worn-name"></span></div>';
-      const iconBox = row.querySelector('.worn-icon');
-      if (item.icon) {
-        const img = iconImg(item.icon);
-        img.addEventListener('error', () => { img.remove(); iconBox.textContent = shortLabel(item).slice(0, 2); }, { once: true });
-        iconBox.append(img);
-      } else {
-        iconBox.textContent = shortLabel(item).slice(0, 2);
+  function renderWorn(next) {
+    wornList.querySelector('.worn-empty')?.remove();
+    // 前 index 行已按分类排好，未变化的行留在原处，保留焦点和图标。
+    let index = 0;
+    for (const cat of CATEGORIES) {
+      const prev = worn[cat.id], item = next[cat.id];
+      if (item !== prev) {
+        if (prev) wornList.children[index].remove();
+        if (item) wornList.insertBefore(makeWornRow(cat, item), wornList.children[index] ?? null);
       }
-      row.querySelector('.worn-cat').textContent = cat.label;
-      row.querySelector('.worn-name').textContent = item.label;
-      row.addEventListener('click', (e) => {
-        if (e.target.closest('.worn-remove')) return;
+      if (item) index++;
+    }
+    if (!index) wornList.innerHTML = '<div class="worn-empty">还没有穿上任何物品</div>';
+  }
+
+  function makeWornRow(cat, item) {
+    const row = document.createElement('div');
+    row.className = 'worn-item';
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    row.title = `定位到「${cat.label}」`;
+    row.innerHTML = '<div class="worn-icon"></div><div class="worn-info"><span class="worn-cat"></span><span class="worn-name"></span></div>';
+    const iconBox = row.querySelector('.worn-icon');
+    if (item.icon) {
+      const img = iconImg(item.icon);
+      img.addEventListener('error', () => { img.remove(); iconBox.textContent = shortLabel(item).slice(0, 2); }, { once: true });
+      iconBox.append(img);
+    } else {
+      iconBox.textContent = shortLabel(item).slice(0, 2);
+    }
+    row.querySelector('.worn-cat').textContent = cat.label;
+    row.querySelector('.worn-name').textContent = item.label;
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.worn-remove')) return;
+      locateItem(cat.id, item);
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.target.closest('.worn-remove')) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
         locateItem(cat.id, item);
-      });
-      row.addEventListener('keydown', (e) => {
-        if (e.target.closest('.worn-remove')) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          locateItem(cat.id, item);
-        }
-      });
-      // 默认身体不可脱下，不展示无效的「×」按钮；非默认身体提供「恢复默认」按钮
-      if (!(cat.id === 'body' && item.isDefault)) {
-        const rm = document.createElement('button');
-        rm.className = 'worn-remove';
-        rm.textContent = cat.id === 'body' ? '↺' : '×';
-        rm.title = cat.id === 'body' ? '恢复默认身体' : '脱下';
-        rm.setAttribute('aria-label', rm.title);
-        rm.onclick = () => onUnwear(cat.id);
-        row.append(rm);
       }
-      frag.append(row);
+    });
+    // 默认身体不可脱下，不展示无效的「×」按钮；非默认身体提供「恢复默认」按钮
+    if (!(cat.id === 'body' && item.isDefault)) {
+      const rm = document.createElement('button');
+      rm.className = 'worn-remove';
+      rm.textContent = cat.id === 'body' ? '↺' : '×';
+      rm.title = cat.id === 'body' ? '恢复默认身体' : '脱下';
+      rm.setAttribute('aria-label', rm.title);
+      rm.onclick = () => onUnwear(cat.id);
+      row.append(rm);
     }
-    wornList.append(frag);
+    return row;
   }
 
   // 工具栏
@@ -354,7 +359,7 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
   const total = [...itemsOf.values()].reduce((n, l) => n + l.filter((i) => !i.none).length, 0);
   $('#itemCount').textContent = total;
   renderGrid();
-  renderWorn();
+  renderWorn(worn);
 
   return {
     setWorn,

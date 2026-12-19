@@ -400,12 +400,17 @@ function search(grid, limit, rand) {
       if (n < bestN) { bestN = n; best = i; bestMask = mask; if (n === 1) break; }
     }
     if (best < 0) { count++; if (!solution) solution = g.slice(); return count >= limit; }
-    const ds = [];
-    for (let d = 1; d <= 9; d++) if (bestMask & (1 << d)) ds.push(d);
-    if (rand) shuffle(ds);
+    // 唯一性搜索按低位依次取候选数，只有随机出题才需要打乱数组。
+    const ds = rand && bestN > 1 ? [] : null;
+    if (ds) {
+      for (let d = 1; d <= 9; d++) if (bestMask & (1 << d)) ds.push(d);
+      shuffle(ds);
+    }
     const r = ROW[best], c = COL[best], b = BOX[best];
-    for (const d of ds) {
-      const bit = 1 << d;
+    for (let j = 0; bestMask; j++) {
+      const bit = ds ? 1 << ds[j] : bestMask & -bestMask;
+      const d = 31 - Math.clz32(bit);
+      bestMask ^= bit;
       g[best] = d; rows[r] |= bit; cols[c] |= bit; boxes[b] |= bit;
       if (rec()) return true;
       g[best] = 0; rows[r] &= ~bit; cols[c] &= ~bit; boxes[b] &= ~bit;
@@ -455,7 +460,19 @@ window.addEventListener('storage', e => {
   if (e.key === null || e.key === 'yidoku:mode' || e.key === 'yidoku:palette') { loadPrefs(); applyTheme(); }
 });
 
-function save() { if (!S || cleared) return; syncClock(); store.set('state', S); }
+let lastSaved;
+function save(passive = false) {
+  if (!S || cleared) return;
+  syncClock();
+  try {
+    // 定时或离开页面时只更新本页的存档，不覆盖其他标签页的进度或清除操作。
+    const key = 'yidoku:state';
+    if (passive && localStorage.getItem(key) !== lastSaved) return;
+    const data = JSON.stringify(S);
+    localStorage.setItem(key, data);
+    lastSaved = data;
+  } catch {}
+}
 function startState(diff, g) {
   cleared = false;
   S = { diff, puzzle: g.puzzle, solution: g.solution, values: g.puzzle.slice(), notes: Array(81).fill(0), seconds: 0, mistakes: 0, hints: 0, complete: false };
@@ -552,10 +569,13 @@ function renderChips() {
   });
 }
 
+const rendered = Array.from({ length: 81 }, () => ({}));
 function render() {
+  const used = Array(10).fill(0);
   const sv = sel >= 0 ? S.values[sel] : 0;
   for (let i = 0; i < 81; i++) {
     const el = cells[i], v = S.values[i], given = S.puzzle[i] !== 0;
+    if (v && v === S.solution[i]) used[v]++;
     let cls = 'cell';
     if (given) cls += ' given';
     if (sel >= 0) {
@@ -566,29 +586,41 @@ function render() {
     if (v && !given && v !== S.solution[i]) cls += ' wrong';
     if (el.classList.contains('bump')) cls += ' bump';
     if (el.classList.contains('shake')) cls += ' shake';
-    el.className = cls;
-    el.setAttribute('aria-selected', i === sel ? 'true' : 'false');
-    el.tabIndex = i === (sel < 0 ? 0 : sel) ? 0 : -1;
-    el.setAttribute('aria-readonly', String(given || S.complete));
-    el.setAttribute('aria-invalid', String(!!v && v !== S.solution[i]));
-    const notes = [];
-    for (let d = 1; d <= 9; d++) if (S.notes[i] & (1 << d)) notes.push(d);
-    el.setAttribute('aria-label', `${ROW[i] + 1}行 ${COL[i] + 1}列：${v || (notes.length ? '笔记 ' + notes.join('、') : '空')}${given ? '，给定' : ''}`);
-    if (v) el.textContent = v;
-    else if (S.notes[i]) {
-      let h = '<div class="notes">';
-      for (let d = 1; d <= 9; d++) {
-        const has = S.notes[i] & (1 << d);
-        h += `<span${has && sv === d ? ' class="hl"' : ''}>${has ? d : ''}</span>`;
-      }
-      el.innerHTML = h + '</div>';
-    } else el.textContent = '';
+    if (el.className !== cls) el.className = cls;
+    const prev = rendered[i], selected = i === sel, tab = i === (sel < 0 ? 0 : sel) ? 0 : -1;
+    const readonly = given || S.complete, invalid = !!v && v !== S.solution[i];
+    if (prev.selected !== selected) el.setAttribute('aria-selected', String(selected));
+    if (prev.tab !== tab) el.tabIndex = tab;
+    if (prev.readonly !== readonly) el.setAttribute('aria-readonly', String(readonly));
+    if (prev.invalid !== invalid) el.setAttribute('aria-invalid', String(invalid));
+    prev.selected = selected; prev.tab = tab; prev.readonly = readonly; prev.invalid = invalid;
+
+    // 移动选区只切换候选数高亮，不重建数字和笔记节点。
+    const mask = S.notes[i], highlight = mask & (1 << sv) ? sv : 0;
+    if (prev.v !== v || prev.mask !== mask || prev.given !== given) {
+      const notes = [];
+      if (mask) {
+        let h = '<div class="notes">';
+        for (let d = 1; d <= 9; d++) {
+          const has = mask & (1 << d);
+          if (has) notes.push(d);
+          h += `<span>${has ? d : ''}</span>`;
+        }
+        el.innerHTML = h + '</div>';
+      } else el.textContent = v || '';
+      el.setAttribute('aria-label', `${ROW[i] + 1}行 ${COL[i] + 1}列：${v || (notes.length ? '笔记 ' + notes.join('、') : '空')}${given ? '，给定' : ''}`);
+      prev.v = v; prev.mask = mask; prev.given = given; prev.highlight = 0;
+    }
+    if (prev.highlight !== highlight) {
+      const spans = el.firstElementChild.children;
+      if (prev.highlight) spans[prev.highlight - 1].classList.remove('hl');
+      if (highlight) spans[highlight - 1].classList.add('hl');
+      prev.highlight = highlight;
+    }
   }
   // 数字键盘剩余
   for (let d = 1; d <= 9; d++) {
-    let used = 0;
-    for (let i = 0; i < 81; i++) if (S.values[i] === d && S.solution[i] === d) used++;
-    const left = 9 - used;
+    const left = 9 - used[d];
     // 九个数字已填齐时仍允许点按移除当前数字/笔记，与实体键盘一致。
     const removable = sel >= 0 && !S.puzzle[sel] &&
       (notesMode ? !!(S.notes[sel] & (1 << d)) : sv === d);
@@ -731,7 +763,8 @@ function openDialog({ title, body, actions }) {
     dlg.showModal();
   }
 }
-dlg.addEventListener('close', closeDialog);
+// close 异步派发，复用同一弹窗时不能关闭刚打开的内容。
+dlg.addEventListener('close', () => { if (!dlg.open) closeDialog(); });
 dlg.addEventListener('click', e => {
   if (e.target !== dlg) return;
   const r = dlg.getBoundingClientRect();
@@ -857,19 +890,19 @@ function resetClock() {
 setInterval(() => {
   syncClock();
   if (!S || !clockRunning) return;
-  if (++tick % 5 === 0) save();
+  if (++tick % 5 === 0) save(true);
 }, 1000);
 document.addEventListener('visibilitychange', () => {
   syncClock();
   clockRunning = canTick();
-  if (S) save();
+  if (S) save(true);
 });
-window.addEventListener('pagehide', () => { if (S) save(); clockRunning = false; });
+window.addEventListener('pagehide', () => { if (S) save(true); clockRunning = false; });
 window.addEventListener('pageshow', () => {
   lastClock = performance.now();
   clockRunning = canTick();
 });
-window.addEventListener('beforeunload', () => { if (S) save(); });
+window.addEventListener('beforeunload', () => { if (S) save(true); });
 
 /* ---------- 窄屏等比缩放：以 400px 为基准宽度 ---------- */
 const BASE_W = 400;

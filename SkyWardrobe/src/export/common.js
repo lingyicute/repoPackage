@@ -24,7 +24,8 @@ export function floats(geo, name) {
   const n = Math.min(a.itemSize, name === 'normal' ? 3 : a.itemSize);
   let out;
   if (a.array instanceof Float32Array && a.itemSize === n && !a.normalized) {
-    out = new Float32Array(a.array);
+    // 导出器只读 UV；位置和法线会原地变换，必须保留独立副本。
+    out = name === 'uv' ? a.array : new Float32Array(a.array);
   } else if (a.array instanceof Int8Array && a.normalized) {
     out = new Float32Array(count * n);
     const src = a.array, s = a.itemSize;
@@ -62,15 +63,13 @@ const GROUP = [-1 / 15, 0, 0, 0, 0, 1 / 15, 0, 0, 0, 0, -1 / 15, 0, 0, 0, 0, 1];
  */
 export function bakePart(mesh, pose, liftY = 0) {
   const geo = mesh.geometry;
-  const src = floats(geo, 'position');
-  const srcN = floats(geo, 'normal');
+  const pos = floats(geo, 'position');
+  const nrm = floats(geo, 'normal');
   const uv = floats(geo, 'uv');
-  const count = src.length / 3;
+  const count = pos.length / 3;
   const bi = pose ? geo.getAttribute('boneIndices')?.array : null;
   const bw = pose ? geo.getAttribute('boneWeights')?.array : null;
   const t = mesh.position;
-  const pos = new Float32Array(src.length);
-  const nrm = srcN && new Float32Array(srcN.length);
   const v = new THREE.Vector3(), n = new THREE.Vector3();
   const skin = new THREE.Matrix4(), se = skin.elements;
   // Matrix4.set 是行主序：平移在第 4 列（n14/n24/n34）。此前把 liftY 写在第 4 行，
@@ -79,8 +78,8 @@ export function bakePart(mesh, pose, liftY = 0) {
     GROUP[0], 0, 0, 0, 0, GROUP[5], 0, liftY, 0, 0, GROUP[10], 0, 0, 0, 0, 1)
     .multiply(new THREE.Matrix4().makeTranslation(t.x, t.y, t.z));
   for (let i = 0; i < count; i++) {
-    v.fromArray(src, i * 3);
-    if (srcN) n.fromArray(srcN, i * 3);
+    v.fromArray(pos, i * 3);
+    if (nrm) n.fromArray(nrm, i * 3);
     if (bi) {
       se.fill(0);
       let wsum = 0;
@@ -95,11 +94,11 @@ export function bakePart(mesh, pose, liftY = 0) {
       if (wsum > 0) {
         if (Math.abs(wsum - 1) > 1e-4) for (let j = 0; j < 16; j++) se[j] /= wsum;
         v.applyMatrix4(skin);
-        if (srcN) n.transformDirection(skin);
+        if (nrm) n.transformDirection(skin);
       }
     }
     v.applyMatrix4(world);
-    if (srcN) n.transformDirection(world);
+    if (nrm) n.transformDirection(world);
     pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z;
     if (nrm) { nrm[i * 3] = n.x; nrm[i * 3 + 1] = n.y; nrm[i * 3 + 2] = n.z; }
   }

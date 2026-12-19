@@ -69,7 +69,13 @@ export class Character {
    */
   async wear(slot, item) {
     const token = (this.tokens[slot] = (this.tokens[slot] ?? 0) + 1);
-    if (!item || item.none) { this.#unmount(slot); this.#refresh(); return true; }
+    if (!item || item.none) {
+      if (this.parts.has(slot)) {
+        this.#unmount(slot);
+        this.#refresh();
+      }
+      return true;
+    }
 
     const skinned = !!item.skinned;
     const geoReq = loadGeometry(item.mesh, { retain: true });
@@ -103,9 +109,14 @@ export class Character {
     return true;
   }
 
-  /** 一次性设置整套穿搭（初始化/重置） */
+  /** 一次性设置整套穿搭（初始化/重置），全部成功且未被后续操作覆盖才返回 true。 */
   async setOutfit(worn) {
-    await Promise.all(SLOT_ORDER.map((slot) => this.wear(slot, worn[slot] ?? null)));
+    this.actToken++; // 空槽不再触发刷新，重置时仍要取消等待中的动作。
+    const requests = SLOT_ORDER.map((slot) => this.wear(slot, worn[slot] ?? null));
+    // 先完成的槽位也可能在等待其他部件时被重新选择。
+    const tokens = { ...this.tokens };
+    const results = await Promise.all(requests);
+    return SLOT_ORDER.every((slot, i) => results[i] && tokens[slot] === this.tokens[slot]);
   }
 
   /** 播放该槽位对应的换装动作（斗篷有两个动作，随机一个） */

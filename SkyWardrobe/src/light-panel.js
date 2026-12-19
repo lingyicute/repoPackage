@@ -18,8 +18,8 @@ export function createLightPanel({ container = document.body, anchorEl = null, g
   el.innerHTML = `
     <div class="light-head">光影调节<button class="light-close" title="关闭" aria-label="关闭">×</button></div>
     ${ROWS.map((r) => `
-      <div class="light-row"><label>${r.label}</label>
-        <input data-k="${r.k}" ${r.color ? 'type="color"' : `type="range" min="${r.min}" max="${r.max}" step="${r.step}"`}>
+      <div class="light-row"><label for="light-${r.k}">${r.label}</label>
+        <input id="light-${r.k}" data-k="${r.k}" ${r.color ? 'type="color"' : `type="range" min="${r.min}" max="${r.max}" step="${r.step}"`}>
         <span class="light-val" data-v="${r.k}"></span></div>`).join('')}
     <div class="light-actions"><button class="light-btn" data-act="reset">重置预设</button></div>`;
   container.append(el);
@@ -41,10 +41,11 @@ export function createLightPanel({ container = document.body, anchorEl = null, g
     new ResizeObserver(position).observe(anchorEl);
   }
 
-  const sync = () => {
+  const sync = (key) => {
     const s = getState();
     for (const r of refs) {
-      r.input.value = s[r.k];
+      if (key && key !== r.k) continue;
+      if (!key) r.input.value = s[r.k];
       r.val.textContent = r.color ? s[r.k] : Math.round(s[r.k] * 100) / 100 + (r.unit ?? '');
     }
   };
@@ -57,7 +58,7 @@ export function createLightPanel({ container = document.body, anchorEl = null, g
     const k = e.target.dataset.k;
     if (!k) return;
     setState({ [k]: e.target.type === 'range' ? Number(e.target.value) : e.target.value });
-    sync();
+    sync(k);
   });
   el.querySelector('.light-close').onclick = () => setOpen(false);
   el.querySelector('[data-act="reset"]').onclick = () => { reset(); sync(); };
