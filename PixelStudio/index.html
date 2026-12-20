@@ -3263,8 +3263,39 @@
           throw new Error("JPEG 缺少结束标记");
         },
 
+        // For browser exports, reuse contiguous ranges of the encoder Blob instead of
+        // copying all compressed pixels into a second full-size byte array.
+        _assembleImage(parts, source, blob) {
+          if (!blob) {
+            const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+            let cursor = 0;
+            for (const part of parts) {
+              out.set(part, cursor);
+              cursor += part.length;
+            }
+            return out;
+          }
+
+          const chunks = [];
+          for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (part.buffer !== source.buffer) {
+              chunks.push(part); // New metadata
+              continue;
+            }
+            const start = part.byteOffset - source.byteOffset;
+            let end = start + part.length;
+            // A PNG may contain thousands of consecutive IDAT chunks.
+            while (parts[i + 1]?.buffer === source.buffer && parts[i + 1].byteOffset === source.byteOffset + end) {
+              end += parts[++i].length;
+            }
+            chunks.push(blob.slice(start, end));
+          }
+          return new Blob(chunks, { type: blob.type });
+        },
+
         // Strip or replace APP1 (EXIF / XMP). A privacy export also drops IPTC/comment segments.
-        processJpegBytes(jpegBytes, stripExif, meta, dims) {
+        processJpegBytes(jpegBytes, stripExif, meta, dims, blob) {
           const chunks = [jpegBytes.subarray(0, 2)];
           let insertAt = 1;
           let end = 2;
@@ -3277,7 +3308,7 @@
             else chunks.push(jpegBytes.subarray(start, end));
           }
           // Bytes after EOI are not image data and must not leak into the processed result.
-          if (stripExif && !removed) return end === jpegBytes.length ? jpegBytes : jpegBytes.subarray(0, end);
+          if (stripExif && !removed && end === jpegBytes.length) return blob || jpegBytes;
 
           if (!stripExif) {
             const tiffBytes = this.buildTiffBuffer(meta, dims, true);
@@ -3297,18 +3328,11 @@
             chunks.splice(insertAt, 0, app1Seg);
           }
 
-          const totalLen = chunks.reduce((sum, c) => sum + c.length, 0);
-          const merged = new Uint8Array(totalLen);
-          let cursor = 0;
-          for (const c of chunks) {
-            merged.set(c, cursor);
-            cursor += c.length;
-          }
-          return merged;
+          return this._assembleImage(chunks, jpegBytes, blob);
         },
 
         // Inject or strip PNG eXIf chunk in a PNG Uint8Array
-        injectPngExif(pngBytes, stripExif, meta, dims) {
+        injectPngExif(pngBytes, stripExif, meta, dims, blob) {
           const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
           if (pngBytes.length < 33 || this.detectFormat(view) !== "image/png" ||
               view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) {
@@ -3356,16 +3380,9 @@
           }
           if (!ended) throw new Error("PNG 容器不完整");
           if (!stripExif && pos < pngBytes.length) parts.push(pngBytes.subarray(pos));
-          if (stripExif && !removedAny && pos === pngBytes.length) return pngBytes;
+          if (stripExif && !removedAny && pos === pngBytes.length) return blob || pngBytes;
 
-          const totalLen = parts.reduce((sum, p) => sum + p.length, 0);
-          const out = new Uint8Array(totalLen);
-          let cursor = 0;
-          for (const p of parts) {
-            out.set(p, cursor);
-            cursor += p.length;
-          }
-          return out;
+          return this._assembleImage(parts, pngBytes, blob);
         },
 
         // RFC 9649: chunk bounds include the zero padding byte, and trailing bytes are not part of RIFF.
@@ -4582,8 +4599,9 @@
             nh = maxBottom - ny;
           }
 
-          // Enforce locked aspect ratio if selected (anchor = the edge/corner opposite to the dragged one)
-          if (lockedRatio) {
+          // At the starting edge, keep both original integers: reversing a rounded ratio
+          // can lose a pixel (31×17 at 16:9 would become 30×17).
+          if (lockedRatio && (nw !== initCropW || nh !== initCropH)) {
             const anchorRight = dir.includes("w");  // dragging a west handle keeps the right edge fixed
             const anchorBottom = dir.includes("n"); // dragging a north handle keeps the bottom edge fixed
             const right = initCropX + initCropW;
@@ -5010,18 +5028,14 @@
 
         try {
           // Inject or strip binary EXIF metadata (JPEG APP1 / PNG eXIf / WebP RIFF EXIF chunk)
-          if (requestedFormat === "image/jpeg") {
+          if (requestedFormat === "image/jpeg" || requestedFormat === "image/png") {
             const buf = await rawBlob.arrayBuffer();
             if (seq !== encodeSeq) return;
             const bytes = new Uint8Array(buf);
-            const processed = ExifEngine.processJpegBytes(bytes, state.stripExif, state.exif, { w: outW, h: outH });
-            if (processed !== bytes) finalBlob = new Blob([processed], { type: "image/jpeg" });
-          } else if (requestedFormat === "image/png") {
-            const buf = await rawBlob.arrayBuffer();
-            if (seq !== encodeSeq) return;
-            const bytes = new Uint8Array(buf);
-            const processed = ExifEngine.injectPngExif(bytes, state.stripExif, state.exif, { w: outW, h: outH });
-            if (processed !== bytes) finalBlob = new Blob([processed], { type: "image/png" });
+            const dims = { w: outW, h: outH };
+            finalBlob = requestedFormat === "image/jpeg"
+              ? ExifEngine.processJpegBytes(bytes, state.stripExif, state.exif, dims, rawBlob)
+              : ExifEngine.injectPngExif(bytes, state.stripExif, state.exif, dims, rawBlob);
           } else if (requestedFormat === "image/webp") {
             const buf = await rawBlob.arrayBuffer();
             if (seq !== encodeSeq) return;

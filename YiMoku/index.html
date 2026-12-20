@@ -953,42 +953,23 @@ function candidateList(b, radius) {
     for (let i = 0; i < N * N; i++) {
       if (!b[i]) continue;
       any = true;
-      const x = i % N, y = (i / N) | 0;
       if (AI_LINE_CAND && R === 2) {
-        /* ⑲-b 半径 2 的候选从「5×5 方块 25 格」收紧为「切比雪夫 1 邻域 9 格
-           ∪ 四条线上距离 2 的 8 格」共 17 格。
-           被去掉的格子（典型是马步位 (2,1)）沿 4 个方向、距离 2 以内都不存在
-           任何棋子，于是 r1=r2=g1=g2=0、run=1、gapLen=1：棋型最高只可能是
-           TWO，既做不出冲四/活三，也不可能是必挡点。
-           实测（600 局随机面）：半径-2 候选数 −17.7%，被剔除的 5.6 万个格子
-           中 tier≥THREE 的有 0 个（一次性验证脚本，未随仓库发布）。 */
-        const x0 = x > 0 ? x - 1 : 0, x1 = x < N - 1 ? x + 1 : N - 1;
-        const y0 = y > 0 ? y - 1 : 0, y1 = y < N - 1 ? y + 1 : N - 1;
-        for (let ny = y0; ny <= y1; ny++) {
-          const base = ny * N;
-          for (let nx = x0; nx <= x1; nx++) if (!b[base + nx]) CAND_MARK[base + nx] = CAND_STAMP;
-        }
-        for (let d2 = 0; d2 < 4; d2++) {
-          const dx = DX4[d2], dy = DY4[d2];
-          for (let t2 = 0; t2 < 2; t2++) {
-            const s = t2 === 0 ? 1 : -1;
-            const nx = x + dx * 2 * s, ny = y + dy * 2 * s;
-            if (nx < 0 || nx >= N || ny < 0 || ny >= N) continue;
-            if (!b[ny * N + nx]) CAND_MARK[ny * N + nx] = CAND_STAMP;
-          }
-        }
+        /* 邻接八格及四条线上距离 2 的八格；统一在下方按格序滤掉已有棋子。 */
+        const base = i * 16, len = NB2_LINE_LEN[i];
+        for (let k = 0; k < len; k++) CAND_MARK[NB2_LINE_IDX[base + k]] = CAND_STAMP;
       } else {
+        const x = i % N, y = (i / N) | 0;
         const x0 = x - R < 0 ? 0 : x - R, x1 = x + R > N - 1 ? N - 1 : x + R;
         const y0 = y - R < 0 ? 0 : y - R, y1 = y + R > N - 1 ? N - 1 : y + R;
         for (let ny = y0; ny <= y1; ny++) {
           const base = ny * N;
-          for (let nx = x0; nx <= x1; nx++) if (!b[base + nx]) CAND_MARK[base + nx] = CAND_STAMP;
+          for (let nx = x0; nx <= x1; nx++) CAND_MARK[base + nx] = CAND_STAMP;
         }
       }
     }
     if (!any) return [idx(7, 7)];
     const out = [];
-    for (let i = 0; i < N * N; i++) if (CAND_MARK[i] === CAND_STAMP) out.push(i);
+    for (let i = 0; i < N * N; i++) if (CAND_MARK[i] === CAND_STAMP && !b[i]) out.push(i);
     if (!out.length) for (let i = 0; i < N * N; i++) if (!b[i]) out.push(i);
     return out;
   }
@@ -3518,11 +3499,10 @@ function endGame(winner, cells, automatic = false) {
   bar.classList.add('show');
   /* 自动应手无法核实或清档时，别页可能已经结算。玩家主动落子也要防止
      清档失败后重放同一局；从未存下棋谱时仍可在内存计分。 */
-  if (!saveSession(automatic) && lastSessionJSON !== null) {
-    if (automatic || (lastSessionJSON !== 'null' && store.get('session', null, lastSessionJSON) === lastSessionJSON)) {
-      refreshRecords();
-      return;
-    }
+  if (!saveSession(automatic) && lastSessionJSON !== null && lastSessionJSON !== 'null' &&
+      (automatic || store.get('session', null, lastSessionJSON) === lastSessionJSON)) {
+    refreshRecords();
+    return;
   }
   recordResult();
 }
@@ -3675,16 +3655,21 @@ function safeAiMove(board, diff, p) {
   return pick < 0 ? null : { x: pick % N, y: (pick / N) | 0, i: pick };
 }
 function tryPlace(x, y) {
-  if (S.over || S.aiThinking) return;
+  if (S.over || S.aiThinking) return false;
   const p = turn();
-  if (!isHuman(p) || !inB(x, y)) return;
+  if (!isHuman(p) || !inB(x, y)) return false;
   const i = idx(x, y);
   if (S.board[i]) {
     const el = cellsEl[i];
     if (el) { el.classList.remove('wig'); void el.offsetWidth; el.classList.add('wig'); }
-    return;
+    return false;
   }
-  doMove(x, y);
+  return doMove(x, y);
+}
+
+function placeAtCursor() {
+  /* 落子成功时 syncTurn 已同步棋盘；只有未落子时才需单独更新光标。 */
+  if (!tryPlace(S.cursor.x, S.cursor.y)) syncBoardState();
 }
 
 /* ---------- 撤销 / 重开 ---------- */
@@ -3918,8 +3903,7 @@ function onKey(e) {
     e.preventDefault();
     if (e.repeat || S.over || S.aiThinking) return;
     S.cursorVisible = true;
-    tryPlace(S.cursor.x, S.cursor.y);
-    syncBoardState();
+    placeAtCursor();
     return;
   }
   if (k === 'z') { e.preventDefault(); if (!e.repeat) undo(); return; }
@@ -4017,8 +4001,7 @@ function init() {
     if (!c) return;
     if (e.detail > 0) S.cursorVisible = false;
     S.cursor.x = +c.dataset.x; S.cursor.y = +c.dataset.y;
-    tryPlace(S.cursor.x, S.cursor.y);
-    syncBoardState();
+    placeAtCursor();
   });
 
   /* 按钮 */

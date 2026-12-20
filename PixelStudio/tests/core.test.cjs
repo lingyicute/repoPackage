@@ -168,6 +168,36 @@ test('WebP inserts EXIF before XMP, keeps alpha, and validates padding', () => {
   assert.throws(() => exif.injectWebpExif(webp(badPadding), true), /WebP/);
 });
 
+test('JPEG and PNG Blob edits match byte edits and reuse unchanged image spans', async () => {
+  for (const [type, base, edit] of [
+    ['image/jpeg', jpeg(), exif.processJpegBytes.bind(exif)],
+    ['image/png', png(), exif.injectPngExif.bind(exif)]
+  ]) {
+    const dims = { w: 1, h: 1 };
+    const tagged = edit(base, false, { artist: 'Old' }, dims);
+    for (const input of [base, tagged, Buffer.concat([tagged, Buffer.from('tail')]), Buffer.concat([base, Buffer.from('tail')])]) {
+      // The byte view need not start at offset zero in its backing buffer.
+      const bytes = Buffer.concat([Buffer.alloc(7), input]).subarray(7);
+      for (const strip of [false, true]) {
+        const meta = { artist: 'New' };
+        const expected = edit(bytes, strip, meta, dims);
+        const blob = new Blob([bytes], { type });
+        const spans = [];
+        blob.slice = (start, end) => {
+          spans.push([start, end]);
+          return Blob.prototype.slice.call(blob, start, end);
+        };
+        const result = edit(bytes, strip, meta, dims, blob);
+        assert.equal(result.type, type);
+        assert.deepEqual(Buffer.from(await result.arrayBuffer()), Buffer.from(expected));
+        if (strip && input === base) assert.equal(result, blob);
+        else assert.ok(spans.length > 0);
+        if (!strip && input === base) assert.equal(spans.length, 2);
+      }
+    }
+  }
+});
+
 test('PNG stripping removes text, EXIF and trailing data, but rejects a missing IEND', async () => {
   const base = png();
   const withText = png(pngChunk('tEXt', ascii('Author\0Private')));

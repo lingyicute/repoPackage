@@ -77,6 +77,26 @@ function withJpegOrientation(jpeg, orientation) {
 }
 
 for (const engine of engines) {
+  test(`${engine}: returning a locked edge to its start restores the rounded crop`, () => open(engine, async (page) => {
+    const fixture = await imageFixture(page, 'rounded.png', 31, 31, []);
+    await page.locator('#fileInput').setInputFiles(fixture);
+    await ready(page, '31×31 · PNG');
+    await click(page, '[data-ratio="16:9"]');
+    await ready(page, '31×17 · PNG');
+    const handle = page.locator('.crop-handle[data-dir="s"]');
+    const { x, y, width, height } = await handle.boundingBox();
+    const cx = Math.round(x + width / 2), cy = Math.round(y + height / 2);
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx, cy - 80);
+    assert.ok(Number(await page.inputValue('#inpCropH')) < 17);
+    await page.mouse.move(cx + 5, cy);
+    await page.mouse.up();
+    assert.equal(await page.inputValue('#inpCropW'), '31');
+    assert.equal(await page.inputValue('#inpCropH'), '17');
+    await ready(page, '31×17 · PNG');
+  }));
+
   test(`${engine}: half-pixel drags keep the opposite crop corner fixed`, () => open(engine, async (page) => {
     const fixture = await imageFixture(page, 'anchor.png', 32, 32, []);
     await page.locator('#fileInput').setInputFiles(fixture);

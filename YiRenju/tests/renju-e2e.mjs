@@ -510,6 +510,22 @@ ok('计时按墙钟推算且存档用时为真实值',await page.evaluate(async(
   Date.now=real;
   return shown==='01:30'&&saved>=90&&saved<93;
 }));
+/* 固定墙钟，刷新前后的两段时间应能凑满一秒。 */
+{
+  const tab=await browser.newPage();
+  await tab.addInitScript(()=>{Date.now=()=>10000;});
+  await tab.goto('http://localhost:8600/'+pageName);
+  await tab.evaluate(()=>{
+    setMode('pvp');newGame(true);placeAt(7,7,turn);
+    Date.now=()=>10600;saveSession();
+  });
+  await tab.reload();
+  ok('刷新续局保留不足一秒的用时',await tab.evaluate(()=>{
+    Date.now=()=>10400;saveSession();
+    return history.length===1&&elapsed===1&&timerFrac===0;
+  }));
+  await tab.close();
+}
 ok('悔至空盘后用时归零，新落子不继承旧计时',await page.evaluate(()=>{
   setMode('pvp');newGame(true);placeAt(7,7,turn);
   timerLast-=91000;           /* 模拟停在第一手 91 秒后悔棋，无需真的等待 */
@@ -610,6 +626,33 @@ ok('pagehide 时存档进行中的对局',await page.evaluate(()=>{
   return !!s&&s.mode==='pvp'&&s.moves.length===2;
 }));
 await page.evaluate(()=>{history.length=0;localStorage.clear();});
+
+/* 旧存档能读，空间不足以写回更大的新格式；缩短为 null 仍会成功。 */
+{
+  const tab=await browser.newPage();
+  await tab.addInitScript(()=>{
+    const key='yirenju.session';
+    const raw=JSON.stringify({mode:'pvp',moves:[{x:7,y:7}],elapsed:42});
+    localStorage.setItem(key,raw);
+    const write=Storage.prototype.setItem;
+    window.restoreWrites=()=>{Storage.prototype.setItem=write;};
+    Storage.prototype.setItem=function(k,v){
+      if(k===key&&v.length>raw.length)throw new DOMException('full','QuotaExceededError');
+      return write.call(this,k,v);
+    };
+  });
+  await tab.goto('http://localhost:8600/'+pageName);
+  ok('续局写回空间不足时仍保留原棋谱',await tab.evaluate(()=>
+    history.length===1&&board[7][7]===BLACK&&LS.get('session')?.elapsed===42
+  ));
+  ok('释放空间后隐藏页面可补存续下的棋局',await tab.evaluate(()=>{
+    placeAt(8,8,turn);
+    restoreWrites();
+    window.dispatchEvent(new Event('pagehide'));
+    return LS.get('session')?.moves.length===2;
+  }));
+  await tab.close();
+}
 
 /* 22. 系统开启「减少动态效果」时 canvas 不播落子缩放（CSS 动画早已按此关闭） */
 const animQueued=()=>page.evaluate(()=>{

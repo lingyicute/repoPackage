@@ -669,6 +669,8 @@ async function main() {
     [`sha256sum ${spaced}  release.iso`, 'SHA-256', 'release.iso'],
     [`SHA256: ${spaced}  release.iso`, 'SHA-256', 'release.iso'],
     [`SHA-256: ${sha256.match(/.{4}/g).join(':')}  release.iso`, 'SHA-256', 'release.iso'],
+    [`SHA256: ${sha256.match(/../g).join(':')} release.iso`, 'SHA-256', 'release.iso'],
+    [`${sha256.match(/.{8}/g).join('-')}\tLICENSE`, null, 'LICENSE'],
     [`${spaced}  LICENSE`, null, 'LICENSE'],
     [`sha256sum ${spaced}  说明`, 'SHA-256', '说明'],
     [`SHA-256: ${spaced} release.iso`, 'SHA-256', 'release.iso'],
@@ -676,6 +678,12 @@ async function main() {
   ]) {
     const parsed = parseExpected(line);
     assert.deepStrictEqual(parsed.entries.map(entry => [entry.algorithm, entry.hex, entry.file]), [[algorithm, sha256, file]], line);
+  }
+  for (const space of ['\u00a0', '\u3000', '\u2028', '\u2029', '\u202f']) {
+    const file = `a${space}b\u200b.iso`;
+    const grouped = sha256.match(/../g).join(`\u200b${space}`);
+    const parsed = parseExpected(`SHA256: ${grouped}  ${file}`);
+    assert.deepStrictEqual(parsed.entries, [{algorithm: 'SHA-256', hex: sha256, file, path: file}]);
   }
   assert.strictEqual(parseExpected(`${spaced}  trailing garbage`).invalid, true);
   assert.strictEqual(parseExpected(`sha256sum ${spaced.slice(0, -1)}  release.iso`).malformed.strayLength, 63);
@@ -685,8 +693,12 @@ async function main() {
     assert.strictEqual(entriesForFile(parsed.entries, 'stdin', parsed.files).entries.length, 1, line);
     assert.strictEqual(entriesForFile(parsed.entries, 'other.iso', parsed.files).entries.length, 0, line);
   }
+  const dashFile = parseExpected(`SHA256 hash of -:\n${sha256}`);
+  assert.deepStrictEqual(dashFile.files, [{file: '-', path: '-'}]);
+  assert.strictEqual(entriesForFile(dashFile.entries, '-', dashFile.files).entries.length, 1);
+  assert.strictEqual(entriesForFile(dashFile.entries, 'other.iso', dashFile.files).entries.length, 0);
   // 从标准输入计算时 coreutils 打印 -，OpenSSL 打印 (stdin)：都不是文件名，应当比对当前文件。
-  for (const line of [`${sha256}  -`, `${sha256} *-`, `${sha256} -`, `\\${sha256}  -`, `SHA2-256(stdin)= ${sha256}`, `(stdin)= ${sha256}`, `SHA256 (stdin) = ${sha256}`]) {
+  for (const line of [`${sha256}  -`, `${sha256} *-`, `${sha256} -`, `\\${sha256}  -`, `SHA256 (-) = ${sha256}`, `SHA2-256(stdin)= ${sha256}`, `(stdin)= ${sha256}`, `SHA256 (stdin) = ${sha256}`]) {
     const parsed = parseExpected(line);
     assert.deepStrictEqual(parsed.entries.map(entry => [entry.hex, entry.file]), [[sha256, '']], line);
     assert.deepStrictEqual(parsed.files, [], line);
