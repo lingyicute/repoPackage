@@ -380,9 +380,10 @@
         const audio = new Audio(urlFor(id));
         audio.volume = clamp(volume, 0, 1);
         audio.muted = this.muted;
-        this.effects.add(audio);
-        audio.play().catch(() => this.effects.delete(audio));
         const cleanup = () => this.effects.delete(audio);
+        // Register only after play() returns; older players return no promise.
+        Promise.resolve(audio.play()).catch(cleanup);
+        this.effects.add(audio);
         audio.addEventListener('ended', cleanup, {once: true});
         audio.addEventListener('error', cleanup, {once: true});
       } catch (_) {}
@@ -415,7 +416,8 @@
           this.hiddenPaused = true;
           this.hiddenAt = typeof performance !== 'undefined' ? performance.now() : 0;
         }
-        if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {});
+        // A pending resume() can still report 'suspended'. Queue the hide after it.
+        if (ctx) ctx.suspend().catch(() => {});
         if (!this.music.paused || this.fallbackMusic) {
           this.musicWasPlaying = true;
           this.fallbackGeneration++;

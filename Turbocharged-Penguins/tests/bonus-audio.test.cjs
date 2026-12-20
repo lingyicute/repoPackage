@@ -847,3 +847,67 @@ test('tile upkeep runs only on row changes and handles backtracking and jumps', 
   Physics.ensureTiles(next);
   assert.deepEqual([...next.tiles.keys()], [30, 31]);
 });
+
+test('hiding again while resume is pending keeps the context silent', async () => {
+  class AudioContext {
+    state = 'suspended';
+    resume() { return Promise.resolve().then(() => { this.state = 'running'; }); }
+    suspend() { return Promise.resolve().then(() => { this.state = 'suspended'; }); }
+  }
+  const window = {AudioContext};
+  loadSource(vm.createContext({window, Audio: class { paused = true; }}), 'audio.js');
+  const audio = new window.GameAudio();
+  audio.unlocked = true;
+  audio.setHidden(true);
+  audio.setHidden(false);
+  audio.setHidden(true);
+  await nextTick();
+  assert.equal(audio.audioContext.state, 'suspended');
+  audio.setHidden(false);
+  await nextTick();
+  assert.equal(audio.audioContext.state, 'running');
+});
+
+test('fallback effects are released on playback failure or completion', async () => {
+  const window = {};
+  let play;
+  class Audio extends EventTarget {
+    play() { return play(); }
+  }
+  loadSource(vm.createContext({window, Audio}), 'audio.js');
+  const audio = new window.GameAudio();
+  play = () => { throw new Error('blocked'); };
+  audio.effect(87);
+  assert.equal(audio.effects.size, 0);
+  play = () => Promise.reject(new Error('blocked'));
+  audio.effect(87);
+  await nextTick();
+  assert.equal(audio.effects.size, 0);
+  play = () => undefined;
+  for (const event of ['ended', 'error']) {
+    audio.effect(87);
+    assert.equal(audio.effects.size, 1);
+    const [effect] = audio.effects;
+    effect.dispatchEvent(new Event(event));
+    assert.equal(audio.effects.size, 0);
+  }
+});
+
+test('recording a shorter paint trims expired fades and removed clips', async () => {
+  const {app, Physics} = await createApp();
+  app.mode = 'ending';
+  app.game = Physics.createInitialGame(1);
+  app.game.tiles.set(1, {bonuses: [{x: 100, collected: app.now}]});
+  const clips = app.timeline.clips;
+  clips.set('first', {id: 7, frame: 2, playing: true});
+  clips.set('last', {id: 5, frame: 1, playing: false});
+  app.visualStateChanged(false, true);
+  assert.equal(app.visualStateChanged(true), false);
+  app.now += 561;
+  clips.delete('last');
+  assert.equal(app.visualStateChanged(true), true);
+  app.visualStateChanged(false, true);
+  assert.equal(app.visualStateChanged(true), false);
+  clips.get('first').playing = false;
+  assert.equal(app.visualStateChanged(true), true);
+});

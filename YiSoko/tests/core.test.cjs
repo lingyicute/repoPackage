@@ -204,23 +204,24 @@ test('求解器：最后一次允许的展开找到解仍算成功', () => {
 });
 
 // 在独立上下文里运行实际的提示流程，模拟搜索达到上限，不等待真实定时器。
-function hintGame() {
+function hintGame(search = () => 'fail') {
   const boxWrites = [], undoButton = {};
   let visible = false;
   const toast = { classList: { add() { visible = true; }, remove() { visible = false; } } };
   const el = { classList: { contains: () => false, remove() {}, add() {}, toggle() {} },
     style: { setProperty() {} }, querySelector: () => null, appendChild() {} };
-  const ctx = vm.createContext({ performance, navigator: {}, boxWrites, clearTimeout() {}, clearInterval() {}, setTimeout: () => 1,
+  const ctx = vm.createContext({ performance, navigator: {}, boxWrites, search, clearTimeout() {}, clearInterval() {},
+    setTimeout(fn, ms) { if (!ms) ctx.tick = fn; return 1; },
     document: { querySelector: s => s === '#toast' ? toast : s === '#btnUndo' ? undoButton : el, querySelectorAll: () => [], createElement: () => el } });
   vm.runInContext(script.replace('globalThis.core =', `
     const L = genLevel('easy', 3);
     G = { L, mode: L.mode, s: initState(L), hist: [], pushes: 0, hints: HINTS, moves: 0, dead: false, over: false };
     scrim = playerEl = document.querySelector();
     boxEls = L.boxes.map((_, i) => ({ ...playerEl, style: { setProperty(k) { if (k === '--x') boxWrites.push(i); } } }));
-    Solver = () => ({ run: () => 'fail' });
+    Solver = () => ({ run: search });
     globalThis.game = { G, move, undo, useHint, firstPush, clearHint };
     globalThis.core =`), ctx);
-  return { ...ctx.game, boxWrites, undoButton, toastVisible: () => visible };
+  return { ...ctx.game, ctx, boxWrites, undoButton, toastVisible: () => visible };
 }
 
 test('提示搜索达到上限：只走路或撤销首次推动后仍可使用开局解', () => {
@@ -351,10 +352,13 @@ function inputGame() {
   const pad = { addEventListener(type, fn) { events[type] = fn; } };
   const el = { addEventListener() {}, setAttribute() {}, appendChild() {}, dataset: {} };
   const gridEl = { addEventListener(type, fn) { board[type] = fn; } };
-  const ctx = vm.createContext({ window: el, moves, gridEl, setTimeout() {}, clearTimeout() {}, clearInterval() {},
+  let pending = false;
+  const ctx = vm.createContext({ window: el, moves, gridEl, clearInterval() {},
+    setTimeout() { pending = true; return 1; }, clearTimeout(id) { if (id === 1) pending = false; },
     document: { ...el, querySelector: s => s === '#dpad' ? pad : el, createElement: () => el } });
   vm.runInContext(script.replace('globalThis.core =', `
-    G = {};
+    G = { hist: [] };
+    globalThis.undo = undo;
     grid = gridEl;
     scrim = dlg = document.querySelector();
     move = d => moves.push(d);
@@ -362,7 +366,7 @@ function inputGame() {
     walkTimer = 1;
     globalThis.walking = () => !!walkTimer;
     globalThis.core =`), ctx);
-  return { events, board, moves, walking: ctx.walking };
+  return { events, board, moves, walking: ctx.walking, undo: ctx.undo, pending: () => pending };
 }
 
 test('按下棋盘时立即停下自动行走，不等到手指抬起', () => {
@@ -460,4 +464,46 @@ test('步行和撤销只更新玩家与步数，推动只重绘对应的箱子',
   assert.ok(move(d));
   undo();
   assert.deepEqual(boxWrites, [id, id]);
+});
+
+test('首步尚未走出时撤销也会取消自动行走', () => {
+  const { undo, walking } = inputGame();
+  assert.ok(walking());
+  undo();
+  assert.ok(!walking());
+});
+
+test('长按方向键不受其他指针离开影响，松手或操作棋盘时停止', () => {
+  const { events, board, pending } = inputGame();
+  const target = { closest: () => ({ dataset: { d: '1' } }) };
+  const touch = { target, isPrimary: true, button: 0, pointerId: 2, preventDefault() {} };
+  events.pointerdown(touch);
+  events.pointerleave({ isPrimary: true, pointerId: 1 });
+  assert.ok(pending());
+  events.pointerup(touch);
+  assert.ok(!pending());
+  events.pointerdown(touch);
+  board.pointerdown({ ...touch, pointerId: 1 });
+  assert.ok(!pending());
+});
+
+test('切到后台中断提示搜索时收起思考消息，不扣提示次数', () => {
+  const { G, useHint, ctx, toastVisible } = hintGame(() => 'run');
+  useHint();
+  assert.ok(G.solving && toastVisible());
+  ctx.document.hidden = true;
+  ctx.tick();
+  assert.equal(G.solving, false);
+  assert.equal(G.hints, 3);
+  assert.ok(!toastVisible());
+});
+
+test('连续两次推动都处于死局时，撤销第二次推动仍保留警告', () => {
+  const { G, move, undo } = hintGame();
+  for (const d of [3, 3, 2, 3, 0, 0, 0, 0, 0, 1, 0, 3]) assert.ok(move(d));
+  assert.ok(G.hist.at(-1).push && G.dead);
+  undo();
+  assert.equal(G.dead, true);
+  undo(); undo(); undo();
+  assert.equal(G.dead, false);
 });

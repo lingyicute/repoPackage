@@ -7,8 +7,8 @@ export async function fetchBuffer(url, cache) {
 }
 
 /** 图片解码交给浏览器原生解码器。不预乘、不做色彩转换，保证 shader 拿到的就是构建时写进去的 RGBA。 */
-export async function fetchBitmap(url) {
-  const res = await fetch(url);
+export async function fetchBitmap(url, cache) {
+  const res = await fetch(url, { cache });
   if (!res.ok) throw new Error(`${res.status} ${url}`);
   return createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
 }

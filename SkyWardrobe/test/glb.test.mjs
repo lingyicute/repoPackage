@@ -8,7 +8,7 @@ globalThis.document = {
 };
 const { exportGLB } = await import('../src/export/glb.js');
 
-async function skin(t, weights) {
+async function skin(t, weights, position = new Vector3()) {
   const bones = ['M_hip', 'M_head'].map((name) => ({ name, parent: -1, ibm: new Matrix4().elements }));
   t.mock.method(globalThis, 'fetch', async () => Response.json({ bones }));
   let blob;
@@ -16,14 +16,18 @@ async function skin(t, weights) {
   t.mock.method(globalThis, 'setTimeout', () => {});
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0), 3));
-  geo.setAttribute('boneIndices', new BufferAttribute(Uint8Array.of(1, 0, 1, 0, 0, 1, 2, 0, 0, 0, 0, 0), 4));
-  geo.setAttribute('boneWeights', new BufferAttribute(weights, 4, true));
+  if (weights) {
+    geo.setAttribute('boneIndices', new BufferAttribute(Uint8Array.of(1, 0, 1, 0, 0, 1, 2, 0, 0, 0, 0, 0), 4));
+    geo.setAttribute('boneWeights', new BufferAttribute(weights, 4, true));
+  }
   geo.setIndex([0, 1, 2]);
   const material = { uniforms: {
     uTex: { value: null }, uTint: { value: new Vector3(1, 1, 1) }, uOpacity: { value: 1 },
   } };
-  const mesh = { geometry: geo, material, position: new Vector3() };
+  const original = geo.attributes.position.array.slice();
+  const mesh = { geometry: geo, material, position };
   await exportGLB({ meshes: [mesh], animInfo: { rig: 'rig.json' } });
+  assert.deepEqual(geo.attributes.position.array, original);
   const buf = await blob.arrayBuffer();
   const len = new DataView(buf).getUint32(12, true);
   const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, len)));
@@ -31,8 +35,9 @@ async function skin(t, weights) {
   return (name) => {
     const a = json.accessors[attrs[name]], view = json.bufferViews[a.bufferView];
     const Type = { 5121: Uint8Array, 5123: Uint16Array, 5126: Float32Array }[a.componentType];
-    assert.equal(view.byteLength, a.count * 4 * Type.BYTES_PER_ELEMENT);
-    return { ...a, data: [...new Type(buf, 28 + len + view.byteOffset, a.count * 4)] };
+    const length = a.count * (a.type === 'VEC3' ? 3 : 4);
+    assert.equal(view.byteLength, length * Type.BYTES_PER_ELEMENT);
+    return { ...a, data: [...new Type(buf, 28 + len + view.byteOffset, length)] };
   };
 }
 
@@ -61,4 +66,17 @@ test('GLB 去掉单位矩阵槽后权重和不足 255 时保留浮点精度', as
   assert.equal(weights.componentType, 5126);
   assert.ok(!weights.normalized);
   assert.deepEqual(weights.data, [Math.fround(128 / 255), Math.fround(127 / 255), 0, 0, 0.5, 0.5, 0, 0, 1, 0, 0, 0]);
+});
+
+test('GLB 的蒙皮和静态部件仅在导出时应用穿戴偏移，边界与顶点一致', async (t) => {
+  for (const weights of [new Uint8Array(12), undefined]) {
+    for (const offset of [new Vector3(), new Vector3(2, -3, 0.5)]) {
+      const read = await skin(t, weights, offset);
+      const { x, y, z } = offset;
+      const pos = read('POSITION');
+      assert.deepEqual(pos.data, [x, y, z, x + 1, y, z, x, y + 1, z]);
+      assert.deepEqual(pos.min, [x, y, z]);
+      assert.deepEqual(pos.max, [x + 1, y + 1, z]);
+    }
+  }
 });

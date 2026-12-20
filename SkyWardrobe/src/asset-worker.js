@@ -4,7 +4,7 @@ import { fetchBuffer, fetchBitmap } from './asset-io.js';
 self.onmessage = async ({ data: { id, kind, url, cache } }) => {
   try {
     if (kind === 'bitmap') {
-      const bitmap = await fetchBitmap(url);
+      const bitmap = await fetchBitmap(url, cache);
       self.postMessage({ id, result: bitmap }, [bitmap]);
     } else {
       const buffer = await fetchBuffer(url, cache);

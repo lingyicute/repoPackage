@@ -128,11 +128,23 @@ export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
     const prim = { attributes: {} };
     let nodeExtra = {};
 
+    // 无穿戴偏移时直接写入 SKM 的位置视图。需要平移时只改副本，不能影响预览。
+    const { x, y, z } = mesh.position;
+    const position = geo.getAttribute('position');
+    const shift = x !== 0 || y !== 0 || z !== 0;
+    const pos = !shift && position.array instanceof Float32Array && !position.normalized
+      ? position.array : floats(geo, 'position');
+    if (shift) {
+      for (let i = 0; i < pos.length; i += 3) { pos[i] += x; pos[i + 1] += y; pos[i + 2] += z; }
+    }
+    const count = pos.length / 3;
+    const nrm = floats(geo, 'normal'), uv = floats(geo, 'uv');
+    prim.attributes.POSITION = w.position(pos);
+    if (nrm) prim.attributes.NORMAL = w.accessor(nrm, FLOAT, 'VEC3', count);
+    if (uv) prim.attributes.TEXCOORD_0 = w.accessor(uv, FLOAT, 'VEC2', count);
+
     if (skinned) {
-      // 绑定姿势：顶点保持部件本地坐标，权重换成 MMD 骨架下标
-      const pos = floats(geo, 'position'), nrm = floats(geo, 'normal'), uv = floats(geo, 'uv');
       const bi = geo.getAttribute('boneIndices').array, bw = geo.getAttribute('boneWeights').array;
-      const count = pos.length / 3;
       const joints = [];                 // 这个部件用到的 MMD 骨骼
       const jointPos = new Map();
       const JointArray = bones.length <= 256 ? Uint8Array : Uint16Array;
@@ -172,12 +184,6 @@ export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
         for (let k = 0; k < used; k++) W[base4 + k] = weights[k] / divisor;
       }
       if (!joints.length) joints.push(0);
-      // 穿戴偏移（斗篷/鞋/颈饰）在游戏里是蒙皮之后再平移的，这里直接加进绑定姿势的顶点
-      const { x, y, z } = mesh.position;
-      for (let i = 0; i < pos.length; i += 3) { pos[i] += x; pos[i + 1] += y; pos[i + 2] += z; }
-      prim.attributes.POSITION = w.position(pos);
-      if (nrm) prim.attributes.NORMAL = w.accessor(nrm, FLOAT, 'VEC3', count);
-      if (uv) prim.attributes.TEXCOORD_0 = w.accessor(uv, FLOAT, 'VEC2', count);
       prim.attributes.JOINTS_0 = w.accessor(J, JointArray === Uint8Array ? UBYTE : USHORT, 'VEC4', count);
       prim.attributes.WEIGHTS_0 = W instanceof Uint8Array
         ? w.accessor(W, UBYTE, 'VEC4', count, { normalized: true })
@@ -189,15 +195,8 @@ export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
         inverseBindMatrices: w.accessor(ibm, FLOAT, 'MAT4', joints.length),
       });
       nodeExtra = { skin: w.json.skins.length - 1 };
-    } else {
-      if (lift) nodeExtra.translation = [0, lift, 0];
-      // 没有骨骼的部件：和蒙皮部件同一个空间（部件本地坐标 + 穿戴偏移）
-      const pos = floats(geo, 'position'), nrm = floats(geo, 'normal'), uv = floats(geo, 'uv');
-      const { x, y, z } = mesh.position;
-      for (let i = 0; i < pos.length; i += 3) { pos[i] += x; pos[i + 1] += y; pos[i + 2] += z; }
-      prim.attributes.POSITION = w.position(pos);
-      if (nrm) prim.attributes.NORMAL = w.accessor(nrm, FLOAT, 'VEC3', pos.length / 3);
-      if (uv) prim.attributes.TEXCOORD_0 = w.accessor(uv, FLOAT, 'VEC2', pos.length / 3);
+    } else if (lift) {
+      nodeExtra.translation = [0, lift, 0];
     }
     prim.indices = w.indices(geo.index.array);
     prim.material = material(mat, png);

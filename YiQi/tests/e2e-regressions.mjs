@@ -286,6 +286,15 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.id), 'btnPalette');
   });
 
+  await test('clicking the board to dismiss the menu does not play a stone', async page => {
+    await page.click('#btnMenu');
+    await page.click('#board');
+    assert.equal(await page.getAttribute('#btnMenu', 'aria-expanded'), 'false');
+    assert.equal(await page.evaluate(() => window.yiqi.game.moveNumber), 0);
+    await page.click('#board');
+    assert.equal(await page.evaluate(() => window.yiqi.game.moveNumber), 1);
+  });
+
   await test('a dialog opened from the closed menu returns focus to the menu button', async page => {
     await page.click('#btnMenu');
     await page.focus('[data-act="help"]');
@@ -405,6 +414,26 @@ try {
     await page.click('#modes .chip[data-mode="ai-hard"]');
     await page.waitForFunction(() => window.yiqi.dialogOpen);
     assert.equal(await page.evaluate(() => document.querySelector('.dlg-title')?.textContent), '无法启用 AI');
+  });
+
+  await test('a held touch cannot play for the next turn or in a new game', async page => {
+    const counts = await page.evaluate(() => {
+      const app = window.yiqi;
+      const board = document.getElementById('board');
+      const rect = board.getBoundingClientRect();
+      const touch = type => board.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerType: 'touch', pointerId: 7,
+        clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+      }));
+      const tap = between => {
+        touch('pointerdown');
+        between();
+        touch('pointerup');
+        return app.game.moveNumber;
+      };
+      return [tap(() => app.humanPlace(0, 0)), tap(() => app.newGame()), tap(() => {})];
+    });
+    assert.deepEqual(counts, [1, 0, 1]);
   });
 
   await test('keyboard move rejected by rules keeps the keyboard cursor visible', async page => {

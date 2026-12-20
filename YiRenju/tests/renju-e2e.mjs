@@ -545,6 +545,24 @@ ok('终局停表后用时不再增长',await page.evaluate(async()=>{
 }));
 await page.evaluate(()=>{closeDialog();newGame(true);});
 
+ok('同一次后台停留多次补存合计最多计五分钟，回到前台正常计时',await page.evaluate(()=>{
+  const real=Date.now;
+  let now=10000,hidden=false;
+  Date.now=()=>now;
+  Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
+  const change=v=>{hidden=v;document.dispatchEvent(new Event('visibilitychange'));};
+  try{
+    setMode('pvp');newGame(true);placeAt(7,7,turn);
+    now+=1500;change(true);
+    now+=240000;saveSession(true);
+    now+=240000;window.dispatchEvent(new Event('pagehide'));
+    const saved=LS.get('session');
+    now+=240000;change(false);
+    now+=1200;syncElapsed();
+    return saved.elapsed===301&&saved.timerFrac===500&&elapsed===302&&timerFrac===700;
+  }finally{delete document.hidden;Date.now=real;newGame(true);}
+}));
+
 /* 18. 存储中的主题/配色无效时回落到合法值 */
 await page.evaluate(()=>{history.length=0;localStorage.setItem('yirenju.settings',JSON.stringify({theme:'foo',accent:'bar'}));});
 await page.reload();await page.waitForTimeout(250);
@@ -721,6 +739,16 @@ await page.evaluate(()=>{history.length=0;localStorage.clear();});
   await ctx.close();
   ok('别的标签页改了主题/配色/音效：本页同步套用，回写不覆盖',r.live&&r.kept,JSON.stringify(r));
 }
+
+/* 别页写入的通知还在排队时，本页已经选了新配色。 */
+ok('晚到的设置事件不会撤销新配色或让下次写入回滚',await page.evaluate(()=>{
+  applyAccent('blue');
+  const stale=localStorage.getItem('yirenju.settings');
+  applyAccent('teal');
+  window.dispatchEvent(new StorageEvent('storage',{key:'yirenju.settings',newValue:stale}));
+  setMode(mode);
+  return document.documentElement.dataset.accent==='teal'&&LS.get('settings').accent==='teal';
+}));
 
 /* 24. 已终局对局在 pagehide 时不得清空另一标签页保存的进行中存档 */
 ok('已终局对局在 pagehide 时不覆盖别页进行中的存档',await page.evaluate(()=>{

@@ -30270,11 +30270,17 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
 
     flushPending(clip) {
       if (this.pending.length === 0) return false;
-      const left = [];
+      // Frame scripts can append child requests while we drain the queue.
+      // Keep the live length and compact only after the first match.
+      let kept = 0;
       let handled = false;
       for (let i = 0; i < this.pending.length; i++) {
         const item = this.pending[i];
-        if (item.path !== clip.path) { left.push(item); continue; }
+        if (item.path !== clip.path) {
+          if (kept !== i) this.pending[kept] = item;
+          kept++;
+          continue;
+        }
         if (item.frame == null) {
           if (!handled) {
             handled = true;
@@ -30287,7 +30293,7 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
           this.goto(clip, item.frame, item.playing, !!item.retrigger);
         }
       }
-      this.pending = left;
+      if (handled) this.pending.length = kept;
       return handled;
     }
 
@@ -30843,9 +30849,10 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
         const audio = new Audio(urlFor(id));
         audio.volume = clamp(volume, 0, 1);
         audio.muted = this.muted;
-        this.effects.add(audio);
-        audio.play().catch(() => this.effects.delete(audio));
         const cleanup = () => this.effects.delete(audio);
+        // Register only after play() returns; older players return no promise.
+        Promise.resolve(audio.play()).catch(cleanup);
+        this.effects.add(audio);
         audio.addEventListener('ended', cleanup, {once: true});
         audio.addEventListener('error', cleanup, {once: true});
       } catch (_) {}
@@ -30878,7 +30885,8 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
           this.hiddenPaused = true;
           this.hiddenAt = typeof performance !== 'undefined' ? performance.now() : 0;
         }
-        if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {});
+        // A pending resume() can still report 'suspended'. Queue the hide after it.
+        if (ctx) ctx.suspend().catch(() => {});
         if (!this.music.paused || this.fallbackMusic) {
           this.musicWasPlaying = true;
           this.fallbackGeneration++;
@@ -32311,7 +32319,7 @@ window.TURBO_AUDIO = {"1":"data:audio/mpeg;base64,//NAwAAAAAJYAUAAAAIAAAAEACGEBA
     loop(now) {
       const raf = this._rafLoop || (this._rafLoop = t => this.loop(t));
       if (document.hidden) {
-        this.lastTime = now;
+        this.lastTime = 0;
         requestAnimationFrame(raf);
         return;
       }
@@ -32351,7 +32359,7 @@ window.TURBO_AUDIO = {"1":"data:audio/mpeg;base64,//NAwAAAAAJYAUAAAAIAAAAEACGEBA
     // standalone check also records the state for the next comparison.
     visualStateChanged(fast = false, recordOnly = false) {
       const previous = this.visualParts[this.visualPartIndex];
-      const current = recordOnly ? previous : this.visualParts[this.visualPartIndex ^ 1];
+      const current = this.visualParts[this.visualPartIndex ^ 1];
       const g = this.game;
       current.length = 0;
       current.push(this.rootFrame, this.panelFrame, this.mode, this.audio.muted ? 1 : 0,
@@ -32373,10 +32381,22 @@ window.TURBO_AUDIO = {"1":"data:audio/mpeg;base64,//NAwAAAAAJYAUAAAAIAAAAEACGEBA
         }
       }
       const clips = this.timeline.clips;
-      if (recordOnly || !fast) {
+      if (recordOnly) {
+        // Keep the large snapshot's backing store across paints. Only the
+        // small, variable-length header needs to be built from scratch.
+        let i = 0;
+        for (; i < current.length; i++) previous[i] = current[i];
+        for (const clip of clips.values()) {
+          previous[i++] = clip.id;
+          previous[i++] = clip.frame;
+          previous[i++] = clip.playing ? 1 : 0;
+        }
+        if (i < previous.length) previous.length = i;
+        return false;
+      }
+      if (!fast) {
         for (const clip of clips.values())
           current.push(clip.id, clip.frame, clip.playing ? 1 : 0);
-        if (recordOnly) return false;
         this.visualPartIndex ^= 1;
       }
       // On refresh, compare clip fields directly instead of copying every

@@ -110,6 +110,18 @@ test('已知糖果重复、冲突或越界时不能判定为解，也不给提�
   }
 });
 
+test('空盘搜索：普通、单格和空区域的解数与独立穷举一致', () => {
+  const rnd = Core.mulberry32(17);
+  const n = 6, cols = Core.placeCandies(n, rnd);
+  const rows = Array.from({ length: n * n }, (_, i) => Math.floor(i / n));
+  const single = rows.map((k, i) => k === 0 && i !== cols[0] ? 1 : k);
+  const empty = rows.map(k => k === 0 ? 1 : k);
+  for (const reg of [rows, single, empty]) {
+    const expected = Core.countSolutions(n, reg, 1000);
+    assert.equal(Core.countWithAlt(n, reg, cols, 1000).count, expected);
+  }
+});
+
 test('计入预设解后不重复计数，首个不同解与完整搜索一致', () => {
   const rnd = Core.mulberry32(101);
   for (const n of [6, 8, 10, 12]) {

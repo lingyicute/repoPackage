@@ -164,6 +164,27 @@ export function loadParts(meshes) {
 }
 
 // 骨架
+// 导出按名字合并骨骼并沿父链建树；无效层级不能进入共享缓存。
+function validHierarchy(bones) {
+  const names = new Set();
+  for (const { name, parent } of bones) {
+    if (typeof name !== 'string' || names.has(name) ||
+        !Number.isInteger(parent) || parent < -1 || parent >= bones.length) return false;
+    names.add(name);
+  }
+  // 标记每条路径的起点，遇到同一路径的节点说明存在环。
+  const seen = new Int32Array(bones.length).fill(-1);
+  for (let i = 0; i < bones.length; i++) {
+    let j = i;
+    while (j !== -1 && seen[j] === -1) {
+      seen[j] = i;
+      j = bones[j].parent;
+    }
+    if (j !== -1 && seen[j] === i) return false;
+  }
+  return true;
+}
+
 let rigPromise = null;
 let reloadRig = false;
 export function loadRig(animInfo) {
@@ -174,7 +195,8 @@ export function loadRig(animInfo) {
         // 最后一个骨槽是单位矩阵，不在骨架文件中。
         if (!Array.isArray(bones) || !bones.length ||
             (animInfo.slots != null && bones.length + 1 !== animInfo.slots) ||
-            bones.some((b) => !b?.name || !Array.isArray(b.ibm) || b.ibm.length !== 16 || !b.ibm.every(Number.isFinite))) {
+            bones.some((b) => !b?.name || !Array.isArray(b.ibm) || b.ibm.length !== 16 || !b.ibm.every(Number.isFinite)) ||
+            !validHierarchy(bones)) {
           throw new Error('骨架数据不完整');
         }
         return bones;

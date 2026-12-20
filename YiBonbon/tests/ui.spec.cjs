@@ -65,6 +65,7 @@ const MULBERRY = Core.mulberry32.toString();
   await page.keyboard.press('r');
   assert.equal(await page.locator('#grid').evaluate(el => el.inert), false);
   await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#paletteBtn:focus').count(), 1, '从面板标题按 Esc 也应回到配色按钮');
 
   // Tab 离开菜单时收起浮层，不抢回焦点
   await page.click('#menuBtn');
@@ -235,10 +236,7 @@ const MULBERRY = Core.mulberry32.toString();
   });
   assert.ok(saved, '读取失败时保留原存档');
 
-  // 无法持久化时，连续通关仍应累计本页的成绩
-  await page.reload();
-  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('quota'); }; });
-  for (let wins = 1; wins <= 2; wins++) {
+  async function finishEasy() {
     await page.click('#readyBtn');
     const reg = await cells.evaluateAll(list => list.map(c => Number(c.style.getPropertyValue('--rc').match(/\d+/)[0])));
     await page.evaluate(({ n, solution }) => {
@@ -248,6 +246,32 @@ const MULBERRY = Core.mulberry32.toString();
         c.click(); c.click();
       });
     }, { n: 6, solution: Core.findSolution(6, reg) });
+  }
+
+  // 第一次结算读不到存档，第二次恢复时只补记本页的通关，不覆盖原有成绩。
+  await page.reload();
+  const restoreRead = await page.evaluateHandle(() => {
+    const key = 'yibonbon.web.v1';
+    localStorage.setItem(key, JSON.stringify({ records: {
+      easy: { time: 0, wins: 5 }, hard: { time: 6789, wins: 3 },
+    } }));
+    const get = Storage.prototype.getItem;
+    Storage.prototype.getItem = () => { throw new Error('read failed'); };
+    return () => { Storage.prototype.getItem = get; };
+  });
+  await finishEasy();
+  await restoreRead.evaluate(restore => restore());
+  await page.click('#restartBtn');
+  await finishEasy();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('yibonbon.web.v1')).records), {
+    easy: { time: 0, wins: 7 }, hard: { time: 6789, wins: 3 },
+  });
+
+  // 无法持久化时，连续通关仍应累计本页的成绩
+  await page.reload();
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('quota'); }; });
+  for (let wins = 1; wins <= 2; wins++) {
+    await finishEasy();
     await page.waitForSelector('#scrim.open');
     assert.equal(await page.locator('.result strong').last().textContent(), String(wins));
     if (wins === 1) {

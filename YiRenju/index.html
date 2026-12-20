@@ -481,23 +481,21 @@ function wcTouch(x,y,c,d){       /* d=+1 落子 / -1 撤子；c 为该子颜色 
 const EVS=new Int32Array(WN),EVD=new Uint8Array(WN).fill(1);
 /* 空格缓存两色试落分，已有棋子缓存自身分。占用变化总会标脏本格，故共用 EVD。 */
 const POINT_B=new Int32Array(WN),POINT_W=new Int32Array(WN);
-function evTouch(x,y){
-  EVD[x*N+y]=1;
-  for(let i=0;i<4;i++){
-    const dx=DIRS[i][0],dy=DIRS[i][1];
-    for(let s=-1;s<=1;s+=2){
-      let nx=x+dx*s,ny=y+dy*s;
-      if(!inB(nx,ny))continue;
-      const q=board[nx][ny];
-      let run=q!==EMPTY;          /* 紧贴本格的同色连段：超出 4 格的子仍会经 runInfo 读到本格 */
-      for(let k=1;inB(nx,ny);k++,nx+=dx*s,ny+=dy*s){
-        /* 连段另一端的首个空点试落时也能读到本格，须先决定是否继续，再更新 run。 */
-        if(k>4&&!run)break;
-        if(run&&board[nx][ny]!==q)run=false;
-        EVD[nx*N+ny]=1;
-      }
-    }
+/* 分离形只看 ±4。连段读到第五格时，中心加中间四子已成五，
+   只需区分恰五与长连，六连及以上的 dirScore 不再受长度和开口影响。
+   预存每个落点可能影响的评分下标，落撤子时不再逐射线探盘。 */
+const EV_NEAR=[];
+for(let x=0;x<N;x++)for(let y=0;y<N;y++){
+  const ids=[x*N+y];
+  for(const [dx,dy] of DIRS)for(let t=-5;t<=5;t++){
+    const a=x+t*dx,b=y+t*dy;
+    if(t&&inB(a,b))ids.push(a*N+b);
   }
+  EV_NEAR.push(Uint8Array.from(ids));
+}
+function evTouch(x,y){
+  const ids=EV_NEAR[x*N+y];
+  for(let i=0;i<ids.length;i++)EVD[ids[i]]=1;
 }
 /* 静态估值只遍历实子。撤子时用末项补洞，换色不改位置；空格的反向下标不读取。 */
 const occupied=new Uint8Array(WN),slot=new Uint8Array(WN);
@@ -679,7 +677,7 @@ function winCellsAt(x,y,p){
    设正向连子长 R、负向连子长 L（lrInfo），则正侧只有 o=R+1 可能成立
    （o≤R 落在连子上非空；o≥R+2 的中途 o=R+1 格为空），负侧同理只有 o=-(L+1)。
    故只需检查至多 2 个候选点，结果与原枚举逐位相同（还需 |o|≤4 与在盘内）。 */
-function ptsToFiveThrough(x,y,dx,dy,p){
+function ptsToFiveThrough(x,y,dx,dy,p,points){
   let cnt=0;
   const lr=lrInfo(x,y,dx,dy,p);
   const L=lr[0],R=lr[1];
@@ -694,7 +692,10 @@ function ptsToFiveThrough(x,y,dx,dy,p){
     if(!inB(nx,ny)||board[nx][ny]!==EMPTY)continue;
     let n=base;
     while(n<=5&&inB(nx+=sx,ny+=sy)&&board[nx][ny]===p)n++;
-    if(p===BLACK?n===5:n>=5)cnt++;
+    if(p===BLACK?n===5:n>=5){
+      cnt++;
+      if(points&&points.length<2)points.push({x:x+sx*gap,y:y+sy*gap});
+    }
   }
   return cnt;
 }
@@ -912,12 +913,22 @@ function hasBlackMove(){
   }
   return false;
 }
+/* 搜索内部递归只走两类着法：双方无胜点时落子，或己方无胜点时堵住唯一威胁。
+   落子不能给对手新增胜点，己方新胜点的胜线必过本子。各方向的补点互异，
+   两个就已判负，无需排序。入口（含 guardSafe）没有此前提，仍扫全盘。 */
+function childWins(x,y,p){
+  const opp=[],k=(p===BLACK?0:WN)+x*N+y;
+  for(let i=0;i<4&&opp.length<2;i++){
+    if(WC[i][k]>=3)ptsToFiveThrough(x,y,DIRS[i][0],DIRS[i][1],p,opp);
+  }
+  return {mine:[],opp};
+}
 function qNode(p,alpha,beta,qd,knownWins){
   qNodes++;
   /* 静默子树也受同一时限约束；不能等到第 1024 个结点才首次检查。 */
   if(searchAborted||Date.now()>searchDeadline)searchAborted=true;
   if(searchAborted)return evalDiff(p);
-  /* negamax 在同一盘面已扫描过时直接复用；递归子结点仍独立扫描。 */
+  /* negamax 在同一盘面已扫描过时直接复用；递归子结点只查末手。 */
   if(boardStones===N*N)return 0; /* 无胜线的满盘是和棋，不是静态优势 */
   const w=knownWins||winPointsBoth(p);
   if(w.mine.length)return qMate(qd);                 /* 轮到我走且有胜点 */
@@ -930,7 +941,7 @@ function qNode(p,alpha,beta,qd,knownWins){
     if(p===BLACK){const t=blackLegality(b.x,b.y);if(t!=='ok'&&t!=='win')return -qMate(qd);}
     if(qd<=0)return evalDiff(p);     /* 有合法挡点才允许在静态延伸上限返回估值 */
     pushStone(b.x,b.y,p);                            /* 走 pushStone：本子树的 candidates() 必须看得见这手棋 */
-    const v=-qNode(3-p,-beta,-alpha,qd-1);
+    const v=-qNode(3-p,-beta,-alpha,qd-1,childWins(b.x,b.y,p));
     pushStone(b.x,b.y,EMPTY);
     return v;
   }
@@ -943,7 +954,7 @@ function qNode(p,alpha,beta,qd,knownWins){
   const fours=fourMoves(p,4);
   for(const f of fours){
     pushStone(f.x,f.y,p);
-    const v=-qNode(3-p,-beta,-Math.max(alpha,best),qd-1);
+    const v=-qNode(3-p,-beta,-Math.max(alpha,best),qd-1,childWins(f.x,f.y,p));
     pushStone(f.x,f.y,EMPTY);
     if(searchAborted)return stand;
     if(v>best)best=v;
@@ -1242,15 +1253,12 @@ const AI_CFG={
   'ai-hard':{d:[2,4,6,8],t:1200,w:12},
   'ai-expert':{d:[2,4,6,8,10],t:3000,w:16}
 };
-function negamax(depth,alpha,beta,p,lastX,lastY){
+function negamax(depth,alpha,beta,p,lastX,lastY,knownWins){
   if(lastX>=0&&isWinRun(lastX,lastY,3-p))return -9000000-depth*1000;
   if(boardStones===N*N)return 0;
   if(searchAborted||Date.now()>searchDeadline){searchAborted=true;return evalDiff(p);}
-  /* 速胜检出：当前方有一步取胜点直接返回。
-     一次 winPointsBoth 同时得到双方杀点（winPointsBoth.mine 与 fivePoint/blackWinPoint
-     的判据、扫描顺序逐点一致），下面的强制应着又正好要看对手那半。
-     原实现分两次扫（己方五连点 + winPointsAll(对手)），同一轮射程计算做了两遍。 */
-  const wpb=winPointsBoth(p);
+  /* 根着可能没能挡住对方的胜点，只有内部递归才传入 childWins。 */
+  const wpb=knownWins||winPointsBoth(p);
   if(wpb.mine.length)return 9000000+depth*1000;
   /* 置换表探测 */
   const a0=alpha,k1=zh1^(p===WHITE?ZS1:0),k2=zh2^(p===WHITE?ZS1:0);
@@ -1296,14 +1304,15 @@ function negamax(depth,alpha,beta,p,lastX,lastY){
   for(const m of moves){
     pushStone(m.x,m.y,p);
     searchPly++;
+    const nextWins=childWins(m.x,m.y,p);
     let v;
     /* PVS：主变首着全窗定标尺；其余着法先零窗试探，证明可能更好才全窗复核，剪枝只多不少 */
     if(pv){
-      v=-negamax(depth-1,-beta,-alpha,3-p,m.x,m.y);
+      v=-negamax(depth-1,-beta,-alpha,3-p,m.x,m.y,nextWins);
       pv=false;
     }else{
-      v=-negamax(depth-1,-alpha-1,-alpha,3-p,m.x,m.y);
-      if(!searchAborted&&v>alpha&&v<beta)v=-negamax(depth-1,-beta,-alpha,3-p,m.x,m.y);
+      v=-negamax(depth-1,-alpha-1,-alpha,3-p,m.x,m.y,nextWins);
+      if(!searchAborted&&v>alpha&&v<beta)v=-negamax(depth-1,-beta,-alpha,3-p,m.x,m.y,nextWins);
     }
     searchPly--;
     pushStone(m.x,m.y,EMPTY);
@@ -1570,8 +1579,8 @@ function syncExternalSettings(s){
 }
 window.addEventListener('storage',e=>{
   if(e.key!=='yirenju.settings'||!e.newValue)return;
-  let s=null;try{s=JSON.parse(e.newValue);}catch(err){}
-  syncExternalSettings(s);
+  /* 事件排队期间本页或别页可能又改过设置，以当前存储值为准。 */
+  syncExternalSettings(LS.get('settings',null));
 });
 /* 从往返缓存（bfcache）恢复时页面冻结期间收不到 storage 事件，计时基准也停在离开前：
    重置 timerLast 避免把离开页面的时间算入用时，并重新同步设置与棋盘尺寸。 */
@@ -1766,7 +1775,13 @@ window.addEventListener('orientationchange',()=>setTimeout(fitBoard,120));
 /* 离开页面前的存档挂在 pagehide 上：注册 beforeunload 的页面在 Firefox 里进不了往返缓存（bfcache），
    后退回来只能整页重载；pagehide 在关闭、刷新、跳转与进入 bfcache 时都会触发 */
 window.addEventListener('pagehide',saveSessionOnHide);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)saveSessionOnHide();});
+document.addEventListener('visibilitychange',()=>{
+  syncElapsed(); /* 按切换前的状态结算，前台时间不占后台额度。 */
+  if(document.hidden){
+    if(hiddenLeft===null)hiddenLeft=TIMER_GAP_CAP;
+    saveSessionOnHide();
+  }else hiddenLeft=null;
+});
 
 /* ================= 计时 ================= */
 function fmt(t){
@@ -1778,18 +1793,22 @@ function fmt(t){
    会少算大量时间。改为累加相邻两次同步之间的墙钟间隔，并做两处保护：
    时钟回拨（间隔为负）记 0，不会停表；单次间隔最多记 5 分钟，设备休眠或标签页长期后台不计入对局用时。
    后台 tick 约每分钟一次、每段都低于封顶，逐 tick 累加仍会把整段后台时长记满：
-   故页面隐藏期间不同步，回到前台后整段隐藏只算一次间隔。 */
+   故隐藏时跳过 tick，AI 回手、离页补存和返回前台共用同一次隐藏的额度。 */
 const TIMER_GAP_CAP=300000;
+let hiddenLeft=null;
 function syncElapsed(){
   if(!timerRunning)return;
   const now=Date.now();
-  timerFrac+=Math.min(Math.max(0,now-timerLast),TIMER_GAP_CAP);
+  const delta=Math.min(Math.max(0,now-timerLast),hiddenLeft??TIMER_GAP_CAP);
+  if(hiddenLeft!==null)hiddenLeft-=delta;
+  timerFrac+=delta;
   timerLast=now;
   if(timerFrac>=1000){const sec=Math.floor(timerFrac/1000);elapsed+=sec;timerFrac-=sec*1000;}
 }
 function startTimer(){
   if(timerRunning)return;
   timerRunning=true;
+  hiddenLeft=document.hidden?TIMER_GAP_CAP:null;
   timerLast=Date.now();
   timerId=setInterval(()=>{if(document.hidden)return;syncElapsed();$('timer').textContent=fmt(elapsed);},250);
 }

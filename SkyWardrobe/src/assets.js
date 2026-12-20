@@ -26,7 +26,7 @@ try {
   worker.onerror = () => { // Worker 挂了：把挂起与后续请求全部无缝回退到主线程
     worker = null;
     for (const p of pending.values()) {
-      (p.kind === 'bitmap' ? fetchBitmap(p.url) : fetchBuffer(p.url, p.cache)).then(p.resolve, p.reject);
+      (p.kind === 'bitmap' ? fetchBitmap(p.url, p.cache) : fetchBuffer(p.url, p.cache)).then(p.resolve, p.reject);
     }
     pending.clear();
   };
@@ -34,7 +34,7 @@ try {
 
 function request(kind, relUrl, cache) {
   const url = assetUrl(relUrl);
-  if (!worker) return kind === 'bitmap' ? fetchBitmap(url) : fetchBuffer(url, cache);
+  if (!worker) return kind === 'bitmap' ? fetchBitmap(url, cache) : fetchBuffer(url, cache);
   return new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { kind, url, cache, resolve, reject });
@@ -61,6 +61,19 @@ export async function loadCatalog() {
   const res = await fetch(assetUrl('catalog.json'));
   if (!res.ok) throw new Error('catalog.json 加载失败 ' + res.status);
   return res.json();
+}
+
+// 解码也在 Worker 内完成。失败后下次加载或恢复时绕开永久缓存。
+const failedBitmaps = new Set();
+async function readBitmap(rel) {
+  try {
+    const bitmap = await request('bitmap', rel, failedBitmaps.has(rel) ? 'reload' : 'default');
+    failedBitmaps.delete(rel);
+    return bitmap;
+  } catch (err) {
+    failedBitmaps.add(rel);
+    throw err;
+  }
 }
 
 // 贴图（常驻）
@@ -106,7 +119,7 @@ export function restoreTextures(invalidate) {
     async function reload() {
       failedRestores.delete(rel); // 联网和换装同时触发时只发一次请求
       let bitmap;
-      try { bitmap = await request('bitmap', rel); } catch {
+      try { bitmap = await readBitmap(rel); } catch {
         if (tex.image === holder) failedRestores.set(rel, reload);
         return;
       }
@@ -123,7 +136,7 @@ export function loadTexture(rel) {
   retryTexture(rel);
   let p = textures.get(rel);
   if (!p) {
-    p = request('bitmap', rel).then((bitmap) => {
+    p = readBitmap(rel).then((bitmap) => {
       const tex = new THREE.Texture(bitmap);
       tex.colorSpace = THREE.NoColorSpace;
       tex.flipY = false; // 位图第一行 = v 的起点，和构建时的 RGBA 行序一致
@@ -146,6 +159,15 @@ export function loadTexture(rel) {
 const MAX_GEOMETRIES = 64;
 const geometries = new Map();   // rel → { promise, refs, inflight }
 
+// Float16BufferAttribute 构造时会复制传入的 typed array。保留它的半精度读写方法，
+// 但让数据和其他属性一样直接指向 SKM。
+function halfUv(buf, offset, count) {
+  const attr = new THREE.Float16BufferAttribute([], 2);
+  attr.array = new Uint16Array(buf, offset, count * 2);
+  attr.count = count;
+  return attr;
+}
+
 function buildGeometry(buf) {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== 0x314d4b53) throw new Error('不是 SKM 文件'); // 'SKM1'
@@ -156,9 +178,9 @@ function buildGeometry(buf) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, base + h.at.position, n * 3), 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(buf, base + h.at.normal, n * 4), 4, true));
-  if (h.uv === 'f16') geo.setAttribute('uv', new THREE.Float16BufferAttribute(new Uint16Array(buf, base + h.at.uv, n * 2), 2));
+  if (h.uv === 'f16') geo.setAttribute('uv', halfUv(buf, base + h.at.uv, n));
   else if (h.uv === 'f32') geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(buf, base + h.at.uv, n * 2), 2));
-  if (h.uv1) geo.setAttribute('auv1', new THREE.Float16BufferAttribute(new Uint16Array(buf, base + h.at.uv1, n * 2), 2));
+  if (h.uv1) geo.setAttribute('auv1', halfUv(buf, base + h.at.uv1, n));
   if (h.skinned) {
     geo.setAttribute('boneIndices', new THREE.BufferAttribute(new Uint8Array(buf, base + h.at.bone, n * 4), 4));
     geo.setAttribute('boneWeights', new THREE.BufferAttribute(new Uint8Array(buf, base + h.at.weight, n * 4), 4, true));
