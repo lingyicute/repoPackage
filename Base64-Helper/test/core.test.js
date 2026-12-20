@@ -57,6 +57,14 @@ test('76 列换行不会在末尾留下空行', () => {
   assert.deepEqual(core.formatB64('A'.repeat(153), { wrap: true }).split('\n').map((l) => l.length), [76, 76, 1]);
 });
 
+test('76 列换行跨批次时不重行、不漏行', () => {
+  for (const n of [1024 * 76 - 1, 1024 * 76, 1024 * 76 + 1, 2048 * 76]) {
+    const raw = 'AB+/C'.repeat(Math.ceil(n / 5)).slice(0, n);
+    const expected = raw.replaceAll('+', '-').replaceAll('/', '_').match(/.{1,76}/g).join('\n');
+    assert.equal(core.formatB64(raw, { wrap: true, urlsafe: true }), expected);
+  }
+});
+
 test('非法 Base64 给出明确错误', () => {
   assert.throws(() => core.decodeB64('QU*D'), /第 3 个字符/);
   assert.throws(() => core.decodeB64('Q'), /长度无效/);
@@ -70,6 +78,21 @@ test('Data URI：base64、百分号编码与缺失标记', () => {
   assert.deepEqual(bytes(core.decodeB64('data:text/plain;charset=utf-8,%E4%BD%A0')), Array.from(enc('你')));
   assert.deepEqual(bytes(core.decodeB64('data:image/png,%89PNG')), [0x89, 0x50, 0x4e, 0x47]);
   assert.deepEqual(bytes(core.decodeB64('data:image/png,QUJD')), Array.from(enc('ABC')));
+});
+
+test('Data URI：未标记的百分号载荷和 PEM 文本不再被二次解码', () => {
+  const prefix = 'data:application/octet-stream';
+  assert.deepEqual(core.decodeB64(prefix + ',%41%42%43%44').bytes, enc('ABCD'));
+  assert.deepEqual(core.decodeB64(prefix + ';base64,QUJD%2Fw%3D%3D').bytes, Uint8Array.of(65, 66, 67, 255));
+  const pem = '-----BEGIN X-----QUJD-----END X-----';
+  assert.deepEqual(core.decodeB64('data:text/plain,' + pem), { bytes: enc(pem), mime: 'text/plain' });
+});
+
+test('百分号解码保留原始 UTF-8、加号和不完整的转义，只解码一次', () => {
+  const all = Uint8Array.from({ length: 256 }, (_, i) => i);
+  assert.deepEqual(core.percentToBytes(Array.from(all, b => '%' + b.toString(16).padStart(2, '0')).join('')), all);
+  assert.deepEqual(core.percentToBytes('😀+%E4%BD%A0%2541%g0%0G%a'), enc('😀+你%41%g0%0G%a'));
+  assert.deepEqual(core.percentToBytes('%%41%'), enc('%A%'));
 });
 
 test('Data URI：畸形媒体类型被忽略', () => {
@@ -131,6 +154,15 @@ test('截断预览不会切开代理对', () => {
   assert.ok(!/[\ud800-\udbff]\n/.test(clipped));
 });
 
+test('字符计数按码点处理中文、代理对和孤立代理项', () => {
+  for (const input of ['ABC', '中文', 'A😀你', '\ud800X\udfff', '\ud800😀']) {
+    assert.equal(core.computeTask({ type: 'encode', input, opts: {} }).inputChars, Array.from(input).length);
+  }
+  const result = core.computeTask({ type: 'decode', input: '8J+YgA==', counts: true });
+  assert.equal(result.inputChars, 8);
+  assert.equal(result.outputChars, 1);
+});
+
 test('computeTask：空白输入在 skipEmpty 下视为空', () => {
   assert.deepEqual(core.computeTask({ type: 'decode', input: '  \n', skipEmpty: true }), { empty: true });
   const r = core.computeTask({ type: 'encode', input: '你好', opts: {}, counts: true });
@@ -143,7 +175,9 @@ test('PEM：块前后可带说明文字，PGP 装甲的 CRC 行被忽略，标�
   const body = '-----BEGIN CERTIFICATE-----\nQUJD\nREVG\n-----END CERTIFICATE-----';
   assert.deepEqual(bytes(core.decodeB64('Bag Attributes\n  friendlyName: x\n' + body + '\nsome trailing note')), Array.from(enc('ABCDEF')));
   const pgp = '-----BEGIN PGP MESSAGE-----\nVersion: x\n\nQUJD\n=abcd\n-----END PGP MESSAGE-----';
-  assert.deepEqual(bytes(core.decodeB64(pgp)), Array.from(enc('ABC')));
+  for (const eol of ['\n', '\r', '\r\n']) {
+    assert.deepEqual(core.decodeB64(pgp.replaceAll('\n', eol)).bytes, enc('ABC'));
+  }
   assert.throws(() => core.decodeB64('-----BEGIN A-----\nQUJD\n-----END B-----'), /标签不一致/);
 });
 
@@ -201,6 +235,13 @@ test('Worker 源码只依赖 helpers 列表中的函数（在隔离上下文中�
   const d = run({ type: 'decode', input: 'data:image/png;base64,iVBORw0KGgo=', counts: true });
   assert.equal(d.result.info.mime, 'image/png');
   assert.equal(run({ type: 'format', input: 'QUJD', opts: { datauri: true }, mime: 'text/plain' }).result.out, 'data:text/plain;base64,QUJD');
+  assert.equal(run({ type: 'decode', input: 'data:,%E4%BD%A0' }).result.info.text, '你');
+  const text = 'a'.repeat(1999) + '😀' + '后'.repeat(100000);
+  const input = Buffer.from(text).toString('base64');
+  const file = run({ type: 'decode', input, filePreview: true }).result;
+  assert.equal(file.info.text, 'a'.repeat(1999) + '\n…');
+  assert.equal(Buffer.from(file.bytes).toString(), text);
+  assert.equal(run({ type: 'decode', input, counts: true }).result.info.text, text);
   const bad = run({ type: 'decode', input: 'QU*D', counts: true });
   assert.match(bad.error, /第 3 个字符/);
   assert.equal(bad.inputChars, 4);
@@ -243,6 +284,20 @@ test('safeFileName：设备名变体与超长文件名', () => {
   assert.equal(core.safeFileName('ok.txt', 'x'), 'ok.txt');
 });
 
+test('下载文件名的设备名前缀计入 200 字节', () => {
+  const reserved = core.safeFileName('CON.' + 'a'.repeat(220) + '.png.', 'x');
+  assert.ok(reserved.startsWith('_CON.') && reserved.endsWith('.png'));
+  assert.equal(Buffer.byteLength(reserved), 200);
+  assert.equal(core.safeFileName('NUL' + ' '.repeat(200) + 'a.txt', 'x'), '_NUL.txt');
+});
+
+test('编码下载保留原扩展名并为 .base64.txt 预留空间', () => {
+  const encoded = core.safeFileName('😀'.repeat(80) + '.png', 'file', '.base64.txt');
+  assert.ok(encoded.endsWith('.png.base64.txt'));
+  assert.ok(Buffer.byteLength(encoded) <= 200);
+  assert.equal(core.safeFileName('a:b.png', 'file', '.base64.txt'), 'a_b.png.base64.txt');
+});
+
 test('sniff：区分 Matroska 与 WebM，识别 3GPP；无声明类型的 HTML / XML', () => {
   const ebml = (doc) => Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42, 0x82, 0x88, ...Buffer.from(doc)]);
   assert.deepEqual([core.analyze(ebml('matroska'), null).mime, core.analyze(ebml('matroska'), null).ext], ['video/x-matroska', 'mkv']);
@@ -256,6 +311,19 @@ test('sniff：区分 Matroska 与 WebM，识别 3GPP；无声明类型的 HTML /
   assert.equal(core.analyze(enc('<htmlish>'), null).mime, 'text/plain');
   assert.equal(core.analyze(enc('\u001b[31mred\u001b[0m'), null).mime, 'text/plain');
   assert.equal(core.analyze(Uint8Array.of(0, 1, 2), null).mime, 'application/octet-stream');
+});
+
+test('交换使用实际解码结果，包括空文本，但不交换二进制', () => {
+  const bind = new Function('$', 'textState', 'textIn', 'setTextMode', 'toast',
+    between("$('#btnSwap').addEventListener", 'outField.addEventListener'));
+  for (const input of ['data:text/plain,', 'QUJD', '/w==']) {
+    const result = core.computeTask({ type: 'decode', input });
+    const state = { ...result, mode: 'decode', out: result.info.text || '' };
+    const field = { value: input };
+    bind(() => ({ addEventListener: (_, click) => click() }), state, field, mode => { state.mode = mode; }, () => {});
+    assert.equal(field.value, result.info.text ?? input);
+    assert.equal(state.mode, result.info.text === null ? 'decode' : 'encode');
+  }
 });
 
 test('页面不引用任何外部资源（只有页脚的链接可以指向外部）', () => {

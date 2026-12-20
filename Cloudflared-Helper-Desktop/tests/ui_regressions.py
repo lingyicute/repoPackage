@@ -36,6 +36,32 @@ class UIRegressions(unittest.TestCase):
         self.win.config = Config(Path(self.tmp.name) / 'config.json')
         self.win.bm = BinaryManager(Path(self.tmp.name) / 'versions')
 
+    def test_batch_start_resolves_binary_once_and_checks_each_port(self):
+        class Window:
+            start_tunnel = MainWindow.start_tunnel
+            _start_process = MainWindow._start_process
+
+        for start in (MainWindow.start_all, MainWindow._autostart):
+            with self.subTest(start=start.__name__):
+                win = Window()
+                win._closing = False
+                win.toast = Mock()
+                win.current_binary = Mock(return_value='/bin/cloudflared')
+                win.manager = Mock()
+                procs = [Mock(config=TunnelConfig(hostname='x.example.com', autostart=True,
+                                                  port=port)) for port in (8001, 8001, 8002)]
+                for proc in procs:
+                    proc.is_active.return_value = False
+                win.manager.procs = procs
+                win.manager.port_conflict.side_effect = [None, procs[0], None]
+                start(win)
+                win.current_binary.assert_called_once_with()
+                win.manager.get.assert_not_called()
+                self.assertEqual(win.manager.port_conflict.call_count, 3)
+                procs[0].start.assert_called_once_with('/bin/cloudflared')
+                procs[1].start.assert_not_called()
+                procs[2].start.assert_called_once_with('/bin/cloudflared')
+
     def test_tunnel_names_are_literal_text(self):
         name = 'NAS & <b>not bold</b>'
         row = TunnelRow(TunnelProcess(TunnelConfig(name=name, hostname='x.example.com')), self.win)
@@ -69,6 +95,15 @@ class UIRegressions(unittest.TestCase):
         text = window.buffer.get_text(*window.buffer.get_bounds(), False)
         self.assertIn('line 6499', text)
         self.assertNotIn('line 0\n', text)
+        # 第二批超过裁剪余量，末尾换行产生的空行不应挤掉一条真实日志。
+        end = 6500 + window.TRIM_SLACK + 1
+        for n in range(6500, end):
+            window._queue_append(f'line {n}')
+        window._cancel_flush()
+        window._flush_pending()
+        text = window.buffer.get_text(*window.buffer.get_bounds(), False)
+        self.assertEqual(len(text.splitlines()), window.MAX_LINES)
+        self.assertEqual(text.splitlines(), [f'line {n}' for n in range(end - window.MAX_LINES, end)])
         window._on_close()
 
     def test_log_updates_are_batched_and_clear_discards_pending(self):

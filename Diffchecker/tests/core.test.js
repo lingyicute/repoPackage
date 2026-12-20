@@ -2165,3 +2165,64 @@ test('替换图片失败时保留输入，并尝试恢复为载入腾空的对�
   assert.equal(S.W, 120);
   assert.deepEqual(events, ['release', 'compare']);
 });
+
+test('XLSX 导出：转义字符的起始下划线不能补全前面的字面 _xHHHH', () => {
+  for (const [f, end] of [['text-compare.html', 'function colName'], ['excel-compare.html', 'function makeXlsx']]) {
+    const { xe } = run(between(script(f), 'const xe=', end), 'xe');
+    for (const suffix of ['\r', '\0', '\u001f', '\ufffe', '\uffff', '\ud800', '\udfff', '_', '😀']) {
+      const value = '_x0041' + suffix + '_x005F_x000D' + suffix;
+      assert.equal(excel.xstr(xe(value)), value, f);
+    }
+    assert.equal(xe('_x0041😀'), '_x0041😀');
+  }
+});
+
+test('文本按字符对比超长行：保留词内公共前后缀，不拆开代理对', () => {
+  const prefix = 'a'.repeat(10000), suffix = 'b'.repeat(10000);
+  for (const [x, y] of [['X', 'Y'], ['', 'Y'], ['X', ''], ['😀', '😁'], ['😀', '🨀']]) {
+    const a = '“' + prefix + x + suffix + '—', b = '"' + prefix + y + suffix + '-';
+    const spans = text.inlineDiff(a, b, 'char', text.makeNorm({ igQuotes: true, igDashes: true }));
+    assert.equal(spans.map(s => s.a).join(''), a);
+    assert.equal(spans.map(s => s.b).join(''), b);
+    assert.equal(spans.filter(s => s.t === 1).map(s => s.a).join(''), x);
+    assert.equal(spans.filter(s => s.t === 2).map(s => s.b).join(''), y);
+  }
+});
+
+test('文本行内映射：同一改动段内的多处忽略词和首尾空白不参与高亮', () => {
+  const norm = text.makeNorm({ hideWs: true, rules: ['[skip]'] });
+  const a = '  A[skip]A x[skip]y[skip]z 😀  ', b = 'AA   u[skip]v 😀[skip]';
+  for (const level of ['smart', 'word', 'char']) {
+    const spans = text.inlineDiff(a, b, level, norm);
+    assert.equal(spans.map(s => s.a).join(''), a);
+    assert.equal(spans.map(s => s.b).join(''), b);
+    assert.equal(spans.filter(s => s.t === 1).map(s => s.a).join(''), 'xyz');
+    assert.equal(spans.filter(s => s.t === 2).map(s => s.b).join(''), 'uv');
+  }
+});
+
+test('表格同时忽略空白和统一日期时，先折叠日期与时间之间的空白', () => {
+  const saved = { ...excel.opts };
+  try {
+    Object.assign(excel.opts, { normDates: true, ignoreWs: true });
+    assert.equal(excel.normalize('2024/3/5  9:30'), '2024-03-05 09:30:00');
+    assert.equal(excel.normalize(' 15.03.2024\t00:00:00 '), '2024-03-15');
+    assert.equal(excel.normalize('2024/2/30  9:30'), '2024/2/30 9:30');
+    excel.opts.ignoreWs = false;
+    assert.equal(excel.normalize('2024/3/5  9:30'), '2024/3/5  9:30');
+    Object.assign(excel.opts, { normDates: false, ignoreWs: true });
+    assert.equal(excel.normalize('2024/3/5  9:30'), '2024/3/5 9:30');
+  } finally { Object.assign(excel.opts, saved); }
+});
+
+test('图片像素差异：不透明与半透明像素混排时，检测方向和差值导出一致', () => {
+  const { diffPixels } = run(between(script('image-compare.html'), 'function diffPixels', 'function computeDiffMap'), 'diffPixels');
+  const a = Uint8ClampedArray.of(255, 0, 1, 255, 0, 0, 0, 128, 10, 20, 30, 255, 42, 42, 42, 255);
+  const b = Uint8ClampedArray.of(0, 200, 2, 255, 0, 0, 0, 255, 3, 2, 1, 255, 42, 42, 42, 255);
+  const map = new Uint8Array(4), sign = new Int8Array(4), rgba = new Uint8ClampedArray(16);
+  assert.equal(diffPixels(a, b, map, sign), 3);
+  assert.deepEqual([...map], [255, 127, 29, 0]);
+  assert.deepEqual([...sign], [1, -1, -1, -1]);
+  assert.equal(diffPixels(a, b, null, null, rgba), 3);
+  assert.deepEqual([...rgba], [255, 200, 1, 255, 127, 127, 127, 255, 7, 18, 29, 255, 0, 0, 0, 255]);
+});

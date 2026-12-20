@@ -109,6 +109,7 @@ a{color:var(--primary)}
 .book:hover .cover{transform:translateY(-4px);box-shadow:0 2px 4px rgba(0,0,0,.14),0 16px 28px -8px rgba(0,0,0,.35)}
 .book:active .cover{transform:scale(.97)}
 #grid.noanim .book{animation:none}
+#grid [hidden]{display:none}
 .book .meta{padding:0 4px}
 .book b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:15px;line-height:1.3;font-weight:600}
 .book small{display:block;margin-top:2px;font-size:13px;color:var(--on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -301,7 +302,10 @@ input[type=range]::-moz-range-thumb{width:6px;height:40px;border-radius:3px;back
 /* =====================================================================
  * 配置
  * ===================================================================== */
-const BASE = (new URLSearchParams(location.search).get('base') || 'https://bookdata.92li.uk').replace(/\/+$/, '');
+const DEFAULT_BASE = 'https://bookdata.92li.uk';
+const BASE = (new URLSearchParams(location.search).get('base') || DEFAULT_BASE).replace(/\/+$/, '');
+// 默认站沿用原存储键；临时数据站只共享外观设置。
+const bookStore = BASE === DEFAULT_BASE ? 'bs.' : 'bs.base:' + encodeURIComponent(BASE) + ':';
 const COVER_EXTS = ['jpg', 'jpeg', 'png', 'webp'];
 
 /* =====================================================================
@@ -346,10 +350,10 @@ const ic = (n, cls = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" class="
  * ===================================================================== */
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
 const settings = Object.assign({ seed: '#6750a4', mode: 'auto', font: 'sans', size: 19, lh: 1.9, width: 'm', coverColor: false, preloadFonts: true }, (v => isObj(v) ? v : {})(store.get('bs.settings', {})));
-const savedProgress = store.get('bs.progress', {});
+const savedProgress = store.get(bookStore + 'progress', {});
 const progress = Object.assign(Object.create(null), isObj(savedProgress) ? savedProgress : {}); // dir -> {ch, y, t, total}
 const saveSettings = () => store.set('bs.settings', settings);
-const saveProgressStore = () => store.set('bs.progress', progress);
+const saveProgressStore = () => store.set(bookStore + 'progress', progress);
 
 const SEEDS = ['#6750a4', '#3b6fd8', '#00897b', '#43a047', '#ef8a17', '#d8467f', '#d84a3b'];
 // 字体族名 RD * / Nebulove 由下方“阅读字体”模块在运行时从仓库内的 fonts/ 注册；后面的系统字体只是下载完成前（及缺字时）的兜底
@@ -495,7 +499,7 @@ const booksByDir = new Map();
 const textCache = new Map();
 const TEXT_CACHE_LIMIT = 8; // 保留最近阅读和预取的章节
 
-const listOf = d => { const a = Array.isArray(d) ? d : d && d.books; return Array.isArray(a) ? a : []; };
+const listOf = d => { const a = Array.isArray(d) ? d : d && d.books; return Array.isArray(a) ? a : null; };
 function normBook(b) {
   b = isObj(b) ? b : { title: b };
   const str = v => (typeof v === 'string' || typeof v === 'number') ? String(v).trim() : '';
@@ -504,8 +508,8 @@ function normBook(b) {
   const dir = str(b.dir) || str(b.path) || (authors ? `${title} - ${authors}` : title);
   return { ...b, title, authors, dir, searchText: (title + ' ' + authors).toLowerCase(), cover: typeof b.cover === 'string' ? b.cover : '', desc: str(b.description) || str(b.desc) || str(b.summary) };
 }
-function setBooks(data) {
-  state.books = listOf(data).map(normBook);
+function setBooks(list) {
+  state.books = list.map(normBook);
   booksByDir.clear();
   for (const book of state.books) {
     if (!booksByDir.has(book.dir)) booksByDir.set(book.dir, book);
@@ -518,12 +522,14 @@ async function loadList(force) {
     const r = await fetch(urlOf('list.json'), { cache: force ? 'reload' : 'no-cache' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const data = await r.json();
-    store.set('bs.list', data);
+    const list = listOf(data);
+    if (!list) throw new Error('list.json 格式错误');
+    setBooks(list);
+    store.set(bookStore + 'list', data);
     state.chapters = Object.create(null);
     textCache.clear();
-    setBooks(data);
   } catch (e) {
-    const cached = store.get('bs.list', null);
+    const cached = listOf(store.get(bookStore + 'list', null));
     if (cached) {
       setBooks(cached);
       toast('无法连接数据站，已显示本地缓存');
@@ -579,12 +585,12 @@ async function fetchChapters(book, cache) {
   }
   const fromStore = !list.length;
   if (fromStore) {
-    list = store.get('bs.ch.' + book.dir, null);
+    list = store.get(bookStore + 'ch.' + book.dir, null);
     if (!Array.isArray(list) || !list.length || !list.every(c => typeof c?.file === 'string')) list = null;
   }
   if (!list) throw new Error('无法获取章节目录');
   if (cache === state.chapters) {
-    if (!fromStore) store.set('bs.ch.' + book.dir, list);
+    if (!fromStore) store.set(bookStore + 'ch.' + book.dir, list);
     cache[book.dir] = list;
   }
   return list;
@@ -611,6 +617,7 @@ const unesc = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;
 const emph = s => s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>').replace(/~~([^~]+)~~/g, '<del>$1</del>');
 function inline(s, dir) {
   s = esc(s).replace(/\u0000/g, '');
+  if (!/[`\[*~]/.test(s)) return s;
   // 先把行内代码 / 图片 / 链接生成的 HTML 暂存为占位符，再处理强调语法，避免 * ~ 污染 URL 与代码
   const stash = [];
   const keep = h => '\u0000' + (stash.push(h) - 1) + '\u0000';
@@ -636,7 +643,7 @@ function renderMd(md, dir) {
   const flushQuote = () => { if (quote.length) { out.push(`<blockquote>${quote.map(q => `<p>${inline(q, dir)}</p>`).join('')}</blockquote>`); quote = []; } };
   let seenContent = false;
   for (const raw of lines) {
-    const t = raw.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+    const t = raw.trim();
     if (!t) { flushQuote(); continue; }
     let m;
     if ((m = /^>\s?(.*)$/.exec(t))) { quote.push(m[1]); seenContent = true; continue; }
@@ -729,13 +736,23 @@ async function loadFontManifest(url, cache) {
   return null;
 }
 
-async function fetchFontBlob(url, cache, onBytes) {
-  if (cache) {
-    try { const hit = await cache.match(url); if (hit) { const b = await hit.blob(); onBytes(b.size, true); return b; } } catch {}
+async function fetchFontBlob(url, size, cache, onBytes, retry) {
+  const valid = blob => blob.size > 0 && (!Number.isSafeInteger(size) || blob.size === size);
+  let reload = retry;
+  if (cache && !retry) {
+    try {
+      const hit = await cache.match(url);
+      if (hit) {
+        const blob = await hit.blob();
+        if (hit.ok && valid(blob)) { onBytes(blob.size, true); return blob; }
+        reload = true;
+        await cache.delete(url);
+      }
+    } catch {}
   }
   let got = 0;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: reload ? 'reload' : 'default' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     let blob;
     if (res.body && res.body.getReader) {
@@ -743,6 +760,7 @@ async function fetchFontBlob(url, cache, onBytes) {
       for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; onBytes(value.length, false); }
       blob = new Blob(parts, { type: 'font/woff2' });
     } else { blob = await res.blob(); got = blob.size; onBytes(got, false); }
+    if (!valid(blob)) throw new Error('字体文件大小异常');
     if (cache) cache.put(url, new Response(blob, { headers: { 'content-type': 'font/woff2' } })).catch(() => {});
     return blob;
   } catch (e) { onBytes(-got, false); throw e; }
@@ -807,7 +825,7 @@ async function loadFontFiles(id, st) {
     while (next < files.length) {
       const file = files[next++];
       for (let t = 0; t < 3; t++) {
-        try { register(file, await fetchFontBlob(base + file.f, cache, onBytes)); break; }
+        try { register(file, await fetchFontBlob(base + file.f, file.s, cache, onBytes, t > 0)); break; }
         catch { if (t < 2) await sleep(400 * (t + 1)); }
       }
     }
@@ -1003,12 +1021,17 @@ function gridHTML() {
   const q = state.query.trim().toLowerCase();
   if (state.status === 'loading') return `<div class="grid">${skeletonGrid()}</div>`;
   if (state.status === 'error') return `<div class="state"><div class="blob">${ic('cloud')}</div><h3>无法加载书架</h3><p>从 ${esc(BASE)} 读取 list.json 失败（${esc(state.error)}）。请检查网络，或确认数据站已允许跨域访问。</p><button class="btn filled sl" data-act="reload">${ic('refresh')}重试</button></div>`;
-  const list = q ? state.books.filter(b => b.searchText.includes(q)) : state.books;
-  if (!list.length) return `<div class="state"><div class="blob">${ic(q ? 'search' : 'book')}</div><h3>${q ? '没有找到相关书籍' : '书架还是空的'}</h3><p>${q ? '换个关键词试试看。' : '向仓库添加书籍并更新 list.json 后，这里就会出现。'}</p></div>`;
-  return `<div class="grid">${list.map((b, i) => {
+  const empty = `<div class="blob">${ic('search')}</div><h3>没有找到相关书籍</h3><p>换个关键词试试看。</p>`;
+  if (!state.books.length) return `<div class="state">${q ? empty : `<div class="blob">${ic('book')}</div><h3>书架还是空的</h3><p>向仓库添加书籍并更新 list.json 后，这里就会出现。</p>`}</div>`;
+  let matches = 0;
+  const cards = state.books.map(b => {
+    const visible = b.searchText.includes(q);
+    if (visible) matches++;
     const p = pct(b);
-    return `<button class="book" style="--i:${Math.min(i, 12)}" data-act="open-book" data-dir="${esc(b.dir)}">${coverHTML(b)}<div class="meta"><b>${esc(b.title)}</b><small>${esc(b.authors || '佚名')}</small>${p > 0 ? `<div class="bar"><i style="width:${p.toFixed(0)}%"></i></div>` : ''}</div></button>`;
-  }).join('')}</div>`;
+    return `<button class="book" ${visible ? '' : 'hidden'} style="--i:${visible ? Math.min(matches - 1, 12) : 0}" data-act="open-book" data-dir="${esc(b.dir)}">${coverHTML(b)}<div class="meta"><b>${esc(b.title)}</b><small>${esc(b.authors || '佚名')}</small>${p > 0 ? `<div class="bar"><i style="width:${p.toFixed(0)}%"></i></div>` : ''}</div></button>`;
+  }).join('');
+  return `<div class="grid" ${matches ? '' : 'hidden'}>${cards}</div>
+    <div class="state" ${matches ? 'hidden' : ''}>${empty}</div>`;
 }
 function continueHTML() {
   if (state.status !== 'ok' || state.query) return '';
@@ -1018,7 +1041,7 @@ function continueHTML() {
     if (entry?.t && (!p || entry.t > p.t)) { b = book; p = entry; }
   }
   if (!b) return '';
-  const ch = state.chapters[b.dir]?.[p.ch] || store.get('bs.ch.' + b.dir, [])[p.ch];
+  const ch = state.chapters[b.dir]?.[p.ch] || store.get(bookStore + 'ch.' + b.dir, [])[p.ch];
   return `<button class="continue sl" data-act="open-read" data-dir="${esc(b.dir)}" data-ch="${p.ch}">${coverHTML(b)}
     <div class="info"><small>继续阅读</small><b>${esc(b.title)}</b><span>${ch ? `第 ${ch.num} 章 · ${esc(ch.title)}` : `第 ${p.ch + 1} 章`} · 已读 ${pct(b).toFixed(0)}%</span></div><div class="go">${ic('play')}</div></button>`;
 }
@@ -1221,7 +1244,20 @@ document.addEventListener('click', e => {
 function refreshGrid() {
   const g = $('#grid'); if (!g) return;
   g.classList.add('noanim'); // 搜索输入时不重放入场动画，避免闪烁
-  g.innerHTML = gridHTML();
+  const grid = g.querySelector('.grid');
+  if (state.status === 'ok' && !state.books.length) g.innerHTML = gridHTML();
+  else if (grid && state.status === 'ok') {
+    const q = state.query.trim().toLowerCase();
+    let matches = 0;
+    state.books.forEach((book, i) => {
+      const card = grid.children[i];
+      const visible = book.searchText.includes(q);
+      if (card.hidden !== !visible) card.hidden = !visible;
+      if (visible) matches++;
+    });
+    grid.hidden = !matches;
+    grid.nextElementSibling.hidden = !!matches;
+  }
   const c = $('#cont'); if (c) c.innerHTML = continueHTML();
   const b = $('[data-act=clear-q]'); if (b) b.style.visibility = state.query ? 'visible' : 'hidden';
 }

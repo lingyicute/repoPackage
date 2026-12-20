@@ -681,7 +681,7 @@ test('simulated incognito states its limits, skips favicon requests and is not r
   await page.evaluate(() => WM.newWindow(true, 'chrome://version/'));
   const frame = await windowFrame(page, 1);
   assert.equal(await frame.evaluate(() => cur().url), 'chrome://version/');
-  assert.match(await frame.locator('#incchip').getAttribute('data-tt'), /不是真正的无痕/);
+  assert.match(await frame.locator('#incchip').getAttribute('data-tt'), /无法达到真正的无痕浏览/);
   assert.match(await frame.locator('#incchip').getAttribute('aria-label'), /模拟/);
   await frame.evaluate(() => go(cur(), 'chrome://newtab/'));
   const box = await frame.locator('.incbox').innerText();
@@ -1201,3 +1201,141 @@ test('desktop system menus close on Escape and quick settings power menu stays p
   assert.equal(await page.locator('#layer .osmenu').count(), 0);
 });
 
+
+test('long history snapshots retain the current entry after going far back', async t => {
+  const { frame } = await desktop(t);
+  const result = await frame.evaluate(() => {
+    const tab = cur();
+    tab.hist = Array.from({ length: 80 }, (_, i) => ({ url: 'chrome://about/?n=' + i }));
+    tab.idx = 4;
+    load(tab, tab.hist[4].url);
+    const saved = store.get(SK, [])[0];
+    const snapshot = tabSnapshot(tab);
+    newTab('about:blank');
+    closeTab(tab);
+    restoreClosed(closedStack.at(-1));
+    goFwd(cur());
+    return [saved.hist.length, saved.hist[saved.idx].url, snapshot.hist[snapshot.idx].url, cur().url];
+  });
+  assert.deepEqual(result, [50, 'chrome://about/?n=4', 'chrome://about/?n=4', 'chrome://about/?n=5']);
+});
+
+test('invalid entries before the selected history entry do not shift the cursor', async t => {
+  const { frame } = await desktop(t);
+  assert.equal(await frame.evaluate(() => {
+    applyTabSnapshot(cur(), { hist: [null, { url: cur().url }, { url: 'chrome://about/' }], idx: 1 });
+    return cur().idx;
+  }), 0);
+});
+
+test('zoom bubble reset persists the default zoom immediately', async t => {
+  const { frame } = await desktop(t);
+  const result = await frame.evaluate(() => {
+    zoomStep(cur(), 1);
+    layer.querySelector('[data-z="0"]').click();
+    return [cur().zoom, store.get(SK, [])[0].zoom];
+  });
+  assert.deepEqual(result, [1, 1]);
+});
+
+test('changing default page zoom updates saved tabs as well as open tabs', async t => {
+  const { frame } = await desktop(t);
+  await frame.evaluate(() => { newTab('chrome://settings/a11y'); });
+  await frame.locator('select[data-k="pageZoom"]').selectOption('125');
+  assert.deepEqual(await frame.evaluate(() => store.get(SK, []).map(x => x.zoom)), [1.25, 1.25]);
+});
+
+test('close tabs to the right skips pinned neighbors and keeps their selection', async t => {
+  const { frame } = await desktop(t);
+  await frame.evaluate(() => {
+    const first = newTab('chrome://about/', { pinned: true });
+    newTab('chrome://version/', { pinned: true });
+    tabMenu(first, 50, 50);
+  });
+  await frame.locator('.mi').filter({ hasText: '关闭右侧标签页' }).click();
+  assert.deepEqual(await frame.evaluate(() => [tabs.map(x => x.url), cur().url, closedStack.length]),
+    [['chrome://about/', 'chrome://version/'], 'chrome://version/', 1]);
+});
+
+test('duplicating an ungrouped tab saves its navigation cursor and zoom', async t => {
+  const { frame } = await desktop(t);
+  await frame.evaluate(() => {
+    go(cur(), 'chrome://version/');
+    go(cur(), 'chrome://about/');
+    goBack(cur());
+    zoomStep(cur(), 1, true);
+    tabMenu(cur(), 50, 50);
+  });
+  await frame.locator('.mi').filter({ hasText: '复制' }).click();
+  const result = await frame.evaluate(() => {
+    const [original, copy] = store.get(SK, []);
+    goFwd(tabs[1]);
+    return [copy.idx === original.idx, copy.hist.length, copy.zoom, tabs[1].url, tabs[0].url];
+  });
+  assert.deepEqual(result, [true, 3, 1.1, 'chrome://about/', 'chrome://version/']);
+});
+
+test('tab order skips group chips and tabs still animating closed', async t => {
+  const { frame } = await desktop(t);
+  assert.deepEqual(await frame.evaluate(() => {
+    const a = cur(), b = newTab('chrome://about/'), c = newTab('chrome://version/');
+    groups.sample = { id: 'sample', name: 'G', color: 'blue' };
+    b.group = c.group = 'sample';
+    renderTabs();
+    const closing = document.createElement('div');
+    closing.className = 'tab closing';
+    tabsEl.insertBefore(closing, b.el);
+    tabs = [c, b, a];
+    renderTabs();
+    return [closing.isConnected, ...Array.from(tabsEl.children).filter(e => e !== closing)
+      .map(e => e === groups.sample.el ? 'G' : byId(e.dataset.id).url)];
+  }), [true, 'G', 'chrome://version/', 'chrome://about/', 'chrome://newtab/']);
+});
+
+test('session restore renders the strip once after assigning groups and pins', async t => {
+  const { frame } = await desktop(t);
+  const state = await frame.evaluate(() => {
+    S.startup = 'continue';
+    store.set(SK, [
+      { url: 'chrome://about/', g: 'g' },
+      { url: 'chrome://version/', pinned: true },
+      { url: 'chrome://history/', active: true }
+    ]);
+    store.set(GK, { g: { name: 'G', color: 'blue', collapsed: true } });
+    let calls = 0;
+    const original = renderTabs;
+    renderTabs = () => { calls++; original(); };
+    try { restoreStart(); } finally { renderTabs = original; }
+    return [calls, tabsEl.firstElementChild === tabs[0].el, tabs[0].pinned,
+      groups.g.el.nextSibling === tabs[1].el, tabs[1].el.classList.contains('gcol'),
+      cur().url, tabsEl.querySelectorAll('.tab').length];
+  });
+  assert.deepEqual(state, [1, true, true, true, true, 'chrome://history/', 3]);
+});
+
+test('internal section changes persist without adding a navigation entry', async t => {
+  const { frame } = await desktop(t);
+  for (const [page, section] of [['settings', 'appearance'], ['password-manager', 'settings']]) {
+    const url = `chrome://${page}/`;
+    const before = await frame.evaluate(url => { go(cur(), url); return cur().hist.length; }, url);
+    await frame.locator(`nav [data-sec="${section}"]`).click();
+    assert.deepEqual(await frame.evaluate(() => {
+      const tab = store.get(SK, [])[0];
+      return [tab.url, tab.hist[tab.idx].url, tab.hist.length];
+    }), [url + section, url + section, before]);
+  }
+});
+
+test('navigating after going back discards only the forward branch', async t => {
+  const { frame } = await desktop(t);
+  assert.deepEqual(await frame.evaluate(() => {
+    const tab = cur();
+    go(tab, 'chrome://about/');
+    go(tab, 'chrome://version/');
+    goBack(tab);
+    const snapshot = tabSnapshot(tab);
+    go(tab, 'chrome://history/');
+    goFwd(tab);
+    return [tab.idx, tab.hist.map(h => h.url), snapshot.hist.at(-1).url];
+  }), [2, ['chrome://newtab/', 'chrome://about/', 'chrome://history/'], 'chrome://version/']);
+});

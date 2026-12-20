@@ -58,6 +58,18 @@ for (const level of Object.keys(Core.LEVELS)) {
   });
 }
 
+test('联合推理：两条线只含两个区域时，枚举其余四个区域排除线外候选', () => {
+  const rows = ['000111', '000111', '022331', '042331', '042551', '444555'].join('');
+  const transpose = i => i % 6 * 6 + Math.floor(i / 6);
+  for (const index of [i => i, transpose]) {
+    const reg = Array.from({ length: 36 }, (_, i) => Number(rows[index(i)]));
+    const { log, uses } = Core.analyze(6, reg, 3, null, true);
+    const expected = [12, 17, 18, 23, 24, 29].map(index).sort((a, b) => a - b);
+    assert.equal(uses[3], 1);
+    assert.deepEqual(log.map(e => e.elim), expected);
+  }
+});
+
 test('逐级难度：困难需要联合推理，专家需要反证', () => {
   const hard = Core.generate('hard', Core.mulberry32(11));
   assert.ok(!Core.analyze(hard.n, hard.reg, 2, null, false).solved, '困难题不能只靠 1~2 级规则解开');

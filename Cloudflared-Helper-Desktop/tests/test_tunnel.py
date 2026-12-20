@@ -120,6 +120,16 @@ class TunnelTests(unittest.TestCase):
                 self.assertIs(TunnelConfig.from_dict({'autostart': raw}).autostart, want)
         self.assertFalse(TunnelConfig().autostart)
 
+    def test_bulk_load_retries_collisions_and_keeps_order(self):
+        data = {'tunnels': [{'id': 'first'}, {'id': 'first'}, {'id': 'second'}]}
+        with patch('cftm.tunnel.uuid.uuid4', side_effect=[
+            Mock(hex='first'), Mock(hex='second'), Mock(hex='third'),
+        ]):
+            manager = TunnelManager(data)
+        self.assertEqual([p.config.id for p in manager.procs], ['first', 'second', 'third'])
+        for proc in manager.procs:
+            self.assertIs(manager.get(proc.config.id), proc)
+
     def test_duplicate_running_tunnel_gets_a_free_port(self):
         proc = self.proc()
         proc.state = STATE_RUNNING
@@ -203,6 +213,16 @@ class TunnelTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: proc.state == STATE_ERROR))
         self.assertTrue(any('bad\ufffd' in line for line in proc.log_lines()))
         self.assertTrue(any('last error' in line for line in proc.log_lines()))
+
+    def test_nul_does_not_truncate_live_or_saved_logs(self):
+        proc = self.proc()
+        live = []
+        proc.connect('log-line', lambda _proc, line: live.append(line))
+        proc._line_buffer.extend(b'ERR before\x00after')
+        proc._flush_log_line()
+        self.assertEqual(live, proc.log_lines())
+        self.assertTrue(live[0].endswith('ERR before\ufffdafter'))
+        self.assertEqual(proc.last_error, 'ERR before\ufffdafter')
 
     def test_stale_promotion_does_not_change_new_process(self):
         proc = self.proc()
@@ -305,7 +325,10 @@ class TunnelTests(unittest.TestCase):
         child = Mock()
         proc._proc, proc.state = child, STATE_RUNNING
         try:
-            with patch('cftm.tunnel.GLib.timeout_add_seconds') as timer:
+            with (
+                patch('cftm.tunnel.GLib.timeout_add_seconds', return_value=42) as timer,
+                patch('cftm.tunnel.GLib.source_remove') as remove,
+            ):
                 proc.stop()
                 proc.stop()
                 proc.stop(force=True)
@@ -313,6 +336,7 @@ class TunnelTests(unittest.TestCase):
             child.send_signal.assert_called_once()
             child.force_exit.assert_called_once()
             timer.assert_called_once()
+            remove.assert_called_once_with(42)
         finally:
             proc._proc, proc.state, proc._stopping = None, STATE_STOPPED, False
 

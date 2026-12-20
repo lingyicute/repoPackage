@@ -103,3 +103,30 @@ test('首页仍缓存 HTML，图标后台刷新不以 HTML 覆盖已有图片', 
   await request('assets/i/icon.webp');
   assert.equal(await saved.text(), 'icon');
 });
+
+test('哈希资源跳过明确为空的 200 响应，保留没有长度头的正常响应', async () => {
+  const empty = () => new Response(null, { headers: { 'Content-Length': '0' } });
+  let saved;
+  const cache = { match: async () => saved?.clone(), put: async (_, res) => { saved = res; } };
+  const path = 'assets/a/poses.12345678.bin';
+  await worker(async () => empty(), async () => cache)(path);
+  assert.equal(saved, undefined);
+  saved = empty();
+  const request = worker(async () => new Response('poses'), async () => cache);
+  assert.equal(await (await request(path)).text(), 'poses');
+  assert.equal(await saved.text(), 'poses');
+});
+
+test('物品表收到首页或空响应时回落到有效缓存，没有缓存时保留原响应', async () => {
+  for (const response of [
+    new Response('<html>', { headers: { 'Content-Type': 'text/html' } }),
+    new Response(null, { status: 204 }),
+    new Response('', { headers: { 'Content-Length': '0' } }),
+  ]) {
+    let saved = new Response('{"slots":[]}');
+    const request = worker(async () => response, async () => ({ match: async () => saved }));
+    assert.equal(await request('assets/catalog.json'), saved);
+    saved = undefined;
+    assert.equal(await request('assets/catalog.json'), response);
+  }
+});

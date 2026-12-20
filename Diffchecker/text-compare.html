@@ -310,7 +310,23 @@ const tokChars=(s,ws)=>ws?(s.match(/\s+|[^\s]/gu)||[]):Array.from(s);
 const INLINE_MAX_TOKENS=20000;
 function inlineDiff(l,r,level,norm){
   if(norm.project)return inlineProjected(l,r,level,norm.project);
-  const hideWs=norm(' ')==='',tk=level==='char'&&l.length+r.length<=20000?s=>tokChars(s,hideWs):tokWords;const A=tk(l),B=tk(r);
+  if(level==='char'&&l.length+r.length>INLINE_MAX_TOKENS){
+    // 变长规则已在 project 中处理。直接扫描等长比较键，不分词，也不为每个字符分配 token。
+    const a=norm(l),b=norm(r),n=Math.min(a.length,b.length);
+    const splits=(s,i)=>i>0&&s.codePointAt(i-1)>0xffff;
+    let p=0,q=0;
+    while(p<n&&a[p]===b[p])p++;
+    if(splits(a,p)||splits(b,p))p--;
+    while(q<n-p&&a[a.length-1-q]===b[b.length-1-q])q++;
+    if(splits(a,a.length-q)||splits(b,b.length-q))q--;
+    const out=[],x=l.length-q,y=r.length-q;
+    if(p)out.push({t:EQ,a:l.slice(0,p),b:r.slice(0,p)});
+    if(x>p)out.push({t:DEL,a:l.slice(p,x),b:''});
+    if(y>p)out.push({t:INS,a:'',b:r.slice(p,y)});
+    if(q)out.push({t:EQ,a:l.slice(x),b:r.slice(y)});
+    return out;
+  }
+  const hideWs=norm(' ')==='',tk=level==='char'?s=>tokChars(s,hideWs):tokWords;const A=tk(l),B=tk(r);
   if(A.length+B.length>INLINE_MAX_TOKENS){// 超长行（如压缩后的 JSON）：只裁掉公共前后缀，中间整体标记为改动，避免 Myers 的 O(ND) 卡死页面
     const na=A.map(norm),nb=B.map(norm);let p=0;while(p<A.length&&p<B.length&&na[p]===nb[p])p++;
     let q=0;while(q<A.length-p&&q<B.length-p&&na[A.length-1-q]===nb[B.length-1-q])q++;
@@ -371,12 +387,29 @@ function inlineProjected(l,r,level,project){
   const A=project(l),B=project(r),segs=inlineDiff(A.key,B.key,level,s=>s),out=[];
   let ai=0,bi=0,ap=0,bp=0;
   const add=(t,a,b)=>{if(!a&&!b)return;const p=out[out.length-1];if(p?.t===t){p.a+=a;p.b+=b}else out.push({t,a,b})};
-  for(const s of segs){
-    for(let i=0;i<Math.max(s.a.length,s.b.length);i++){
-      const hasA=i<s.a.length,hasB=i<s.b.length,a=hasA?A.at(ai++):ap,b=hasB?B.at(bi++):bp;
-      add(EQ,l.slice(ap,a),r.slice(bp,b));
-      ap=a+Number(hasA);bp=b+Number(hasB);add(s.t,l.slice(a,ap),r.slice(b,bp));
+  // 映射下标严格递增。相同段可连同忽略内容一次还原，改动段只有跨度变大时才需寻找空隙。
+  const changed=(t,raw,map,start,end,pos)=>{
+    const emit=(type,x,y)=>t===DEL?add(type,raw.slice(x,y),''):add(type,'',raw.slice(x,y));
+    let first=map.at(start);const last=map.at(end-1)+1;
+    emit(EQ,pos,first);
+    if(last-first!==end-start){
+      let prev=first;
+      for(let i=start+1;i<end;i++){
+        const at=map.at(i);
+        if(at>prev+1){emit(t,first,prev+1);emit(EQ,prev+1,at);first=at}
+        prev=at;
+      }
     }
+    emit(t,first,last);return last;
+  };
+  for(const s of segs){
+    const an=ai+s.a.length,bn=bi+s.b.length;
+    if(s.t===EQ){
+      const a=A.at(an-1)+1,b=B.at(bn-1)+1;
+      add(EQ,l.slice(ap,a),r.slice(bp,b));ap=a;bp=b;
+    }else if(s.t===DEL)ap=changed(DEL,l,A,ai,an,ap);
+    else bp=changed(INS,r,B,bi,bn,bp);
+    ai=an;bi=bn;
   }
   add(EQ,l.slice(ap),r.slice(bp));return out;
 }
@@ -727,8 +760,9 @@ function zipStore(files){// files: [{name, data:Uint8Array}]
   const cdLen=cd.reduce((s,c)=>s+c.length,0);const end=new Uint8Array([...u32(0x06054b50),...u16(0),...u16(0),...u16(files.length),...u16(files.length),...u32(cdLen),...u32(off),...u16(0)]);
   return new Blob([...parts,...cd,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});}
 /* ST_Xstring：保留字面的转义串、XML 不能直接保存的码元与会被 XML 归一化的 CR。 */
-const xe=s=>String(s).replace(/_(?=x[0-9A-Fa-f]{4}_)/g,'_x005F_')
-  .replace(/([\ud800-\udbff][\udc00-\udfff])|[\u0000-\u0008\u000b-\u001f\ufffe\uffff\ud800-\udfff]/g,(m,p)=>p||'_x'+m.charCodeAt(0).toString(16).toUpperCase().padStart(4,'0')+'_')
+// _xHHHH 后的字符如果也要转义，其编码会以 _ 开头。一次处理两种情况，避免拼出新的转义序列。
+const xe=s=>String(s).replace(/_(?=x[0-9A-Fa-f]{4}[_\u0000-\u0008\u000b-\u001f\ufffe\uffff\ud800-\udfff])|[\u0000-\u0008\u000b-\u001f\ufffe\uffff\ud800-\udfff]/gu,
+  m=>'_x'+m.charCodeAt(0).toString(16).toUpperCase().padStart(4,'0')+'_')
   .replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function colName(i){let s='';i++;while(i>0){const m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=(i-m-1)/26}return s}
 /* sheets: [{name, cols:[widths], rows:[[{v, s}]]}] ; style ids: 0 normal,1 bold,2 red fill,3 green fill,4 yellow fill */

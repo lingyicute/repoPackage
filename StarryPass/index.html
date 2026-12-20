@@ -1079,9 +1079,10 @@
                 var poolSize = mode === 'pin' ? 10 : (mode === 'alnum' ? 62 : 77);
                 var len = Number(length);
                 var outBits = (Number.isFinite(len) && len > 0 ? len : 0) * Math.log2(poolSize);
-                var mLower = m.toLowerCase(), cLower = c.toLowerCase();
-                // Count code points before case folding: one astral character or İ (which lowercases to two code points) is still a one-character code.
-                if (Array.from(c).length >= 2 && mLower.indexOf(cLower) !== -1)
+                var mLower = m.toLowerCase();
+                // Check for a second code point before case folding (İ expands to two).
+                var firstWidth = c.codePointAt(0) > 0xffff ? 2 : 1;
+                if (c.length > firstWidth && mLower.indexOf(c.toLowerCase()) !== -1)
                     return { level: 1, label: '弱 · 主密码勿含代号', bits: Math.round(Math.min(16, outBits)) };
                 var dateRe = /^(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/;
                 // Only a date prefix can form a repeated date; avoid an extra KMP table for ordinary inputs.
@@ -1192,8 +1193,9 @@
                 sun: 'M480-360q50 0 85-35t35-85q0-50-35-85t-85-35q-50 0-85 35t-35 85q0 50 35 85t85 35Zm0 80q-83 0-141.5-58.5T280-480q0-83 58.5-141.5T480-680q83 0 141.5 58.5T680-480q0 83-58.5 141.5T480-280ZM200-440H40v-80h160v80Zm720 0H760v-80h160v80ZM440-760v-160h80v160h-80Zm0 720v-160h80v160h-80ZM256-650l-101-97 57-59 96 100-52 56Zm492 496-97-101 53-55 101 97-57 59Zm-98-550 97-101 59 57-100 96-56-52ZM154-212l101-97 55 53-97 101-59-57Zm326-268Z'
             };
 
-            var snackbarTimer = null;
-            function showSnackbar(text, icon) {
+            var snackbarTimer = null, copySnackbar = false;
+            function showSnackbar(text, icon, forCopy) {
+                copySnackbar = !!forCopy;
                 snackbarText.textContent = text;
                 // The check mark means success; failures and notices get the neutral info mark.
                 snackbar.querySelector('svg path').setAttribute('d', icon || ICONS.info);
@@ -1333,6 +1335,7 @@
                 strengthLabel.textContent = est.label;
             }
             function setBusy(on) {
+                if (deriveBar.hidden === !on) return;
                 deriveBar.hidden = !on;
                 deriveBar.classList.toggle('is-busy', on);
             }
@@ -1351,18 +1354,17 @@
                 pwdLength.textContent = effectiveLength() + ' 位';
             }
 
-            function showEmpty(placeholder) {
-                renderedPayload = null;
-                output.textContent = placeholder;
-                output.removeAttribute('translate');
-                output.classList.add('password--empty');
-                copyBtn.disabled = true;
-                clearTimeout(copyResetTimer);
-                copyBtn.classList.remove('is-copied');
-                copyLabel.textContent = '复制密码';
-                copyBtn.querySelector('svg path').setAttribute('d', ICONS.copy);
-                setStrength({ level: 0, label: '—' });
-                setBusy(false);
+            function showEmpty(placeholder, generating) {
+                if (!copyBtn.disabled || renderedPayload) {
+                    renderedPayload = null;
+                    output.removeAttribute('translate');
+                    output.classList.add('password--empty');
+                    copyBtn.disabled = true;
+                    clearCopyFeedback();
+                    setStrength({ level: 0, label: '—' });
+                }
+                if (output.textContent !== placeholder) output.textContent = placeholder;
+                setBusy(!!generating);
             }
 
             function errorText(err) {
@@ -1588,9 +1590,8 @@
                     clearCodeBtn.querySelectorAll('.ripple-wave').forEach(function (w) { w.remove(); });
                 }
                 resetBtn.disabled = !master && !code;
-                pwdLength.textContent = effectiveLength() + ' 位';
-                showEmpty(hasInput ? (composing ? '输入中…' : '生成中…') : (master || code ? '请填写完整的主密码和代号' : '请输入主密码和代号'));
-                setBusy(hasInput && !composing);
+                showEmpty(hasInput ? (composing ? '输入中…' : '生成中…') : (master || code ? '请填写完整的主密码和代号' : '请输入主密码和代号'),
+                    hasInput && !composing);
                 return hasInput;
             }
 
@@ -1656,32 +1657,46 @@
                 }
                 return !!ok;
             }
-            var copyResetTimer = null;
+            var copyResetTimer = null, copyAttempt = 0;
+            function resetCopyButton() {
+                copyResetTimer = null;
+                copyBtn.classList.remove('is-copied');
+                copyLabel.textContent = '复制密码';
+                copyBtn.querySelector('svg path').setAttribute('d', ICONS.copy);
+            }
+            function clearCopyFeedback() {
+                if (copyResetTimer !== null) {
+                    clearTimeout(copyResetTimer);
+                    resetCopyButton();
+                }
+                if (copySnackbar) {
+                    clearTimeout(snackbarTimer);
+                    snackbar.classList.remove('is-visible');
+                    copySnackbar = false;
+                }
+            }
             copyBtn.addEventListener('click', function () {
                 if (copyBtn.disabled) return;
                 clampCounter();
                 // Autofill and programmatic value changes may not fire input.
                 if (!isCurrent(renderedPayload)) { scheduleRefresh(); return; }
-                var text = output.textContent, copiedId = renderedPayload.id;
+                clearCopyFeedback();
+                var text = output.textContent, copiedId = renderedPayload.id, attempt = ++copyAttempt;
                 function isStillValid() {
-                    return copiedId === deriveId && isCurrent(renderedPayload) && !copyBtn.disabled && output.textContent === text;
+                    return attempt === copyAttempt && copiedId === deriveId
+                        && isCurrent(renderedPayload) && !copyBtn.disabled && output.textContent === text;
                 }
                 copyText(text, isStillValid).then(function (ok) {
                     if (!isStillValid()) {
-                        if (copiedId === deriveId && !isCurrent(renderedPayload)) scheduleRefresh();
+                        if (attempt === copyAttempt && copiedId === deriveId && !isCurrent(renderedPayload)) scheduleRefresh();
                         return;
                     }
-                    if (!ok) { showSnackbar('复制失败，请手动选择密码'); return; }
-                    showSnackbar('密码已复制到剪贴板', ICONS.check);
+                    if (!ok) { showSnackbar('复制失败，请手动选择密码', ICONS.info, true); return; }
+                    showSnackbar('密码已复制到剪贴板', ICONS.check, true);
                     copyBtn.classList.add('is-copied');
                     copyLabel.textContent = '已复制';
                     copyBtn.querySelector('svg path').setAttribute('d', ICONS.check);
-                    clearTimeout(copyResetTimer);
-                    copyResetTimer = setTimeout(function () {
-                        copyBtn.classList.remove('is-copied');
-                        copyLabel.textContent = '复制密码';
-                        copyBtn.querySelector('svg path').setAttribute('d', ICONS.copy);
-                    }, 1800);
+                    copyResetTimer = setTimeout(resetCopyButton, 1800);
                 });
             });
 

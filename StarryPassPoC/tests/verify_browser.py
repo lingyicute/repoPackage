@@ -90,7 +90,16 @@ async def test_queue(browser, url):
     context, page = await mock_page(browser, url)
     try:
         await fill(page)
+        await page.evaluate("""() => {
+            window.__resultChanges = new MutationObserver(records => { __mutations += records.length; });
+            for (const id of ['password-output', 'copy-btn', 'strength', 'derive-bar', 'pwd-length']) {
+                __resultChanges.observe(document.getElementById(id), {attributes:true, childList:true, subtree:true});
+            }
+            window.__mutations = 0;
+        }""")
         await page.clock.run_for(300)
+        check(await page.evaluate('() => { __resultChanges.disconnect(); return __mutations; }') == 0,
+              'debounce dispatch does not redraw the unchanged generating state')
         first = (await requests(page))[0]
         await reply(page, first)
         check(await page.is_enabled('#copy-btn'), 'mock baseline available')
@@ -451,6 +460,20 @@ async def test_copy_and_theme(browser, url):
               'silent change while waiting also blocks fallback copy and invalidates the output')
         await page.clock.run_for(300)
         await reply(page, (await requests(page))[-1])
+        await page.click('#copy-btn')
+        await page.evaluate('() => { window.__rejectFirst = __rejectCopy; }')
+        await page.click('#copy-btn')
+        await page.evaluate('__resolveCopy()')
+        await page.evaluate("__rejectFirst(new Error('late rejection'))")
+        check(await page.evaluate('__execCopies') == 0 and await page.inner_text('#copy-label') == '已复制',
+              'older rejection cannot trigger fallback after a newer copy succeeds')
+        await page.click('#copy-btn')
+        await page.evaluate('() => { window.__resolveFirst = __resolveCopy; }')
+        await page.click('#copy-btn')
+        await page.evaluate('__resolveFirst()')
+        check(not await page.locator('#snackbar.is-visible').count(),
+              'older success cannot confirm a pending retry')
+        await page.evaluate('__resolveCopy()')
         await page.evaluate("""() => {
             navigator.clipboard.writeText = () => Promise.reject(new Error('denied'));
             document.execCommand = () => true;
@@ -466,6 +489,12 @@ async def test_copy_and_theme(browser, url):
         await poll(lambda: page.evaluate("document.getElementById('snackbar-text').textContent.startsWith('复制失败')"))
         check(not (await page.evaluate(snackbar_icon)).startswith('M382-240'),
               'failed copy does not show the success check mark')
+        check(await page.inner_text('#copy-label') == '复制密码'
+              and not await page.locator('#copy-btn.is-copied').count(),
+              'failed retry clears the previous success state immediately')
+        await page.fill('#code-input', 'next-result')
+        check(not await page.locator('#snackbar.is-visible').count(),
+              'editing dismisses feedback for the previous result')
         await page.emulate_media(color_scheme='dark')
         await page.evaluate("localStorage.setItem('sp-theme', 'light')")
         await page.reload()

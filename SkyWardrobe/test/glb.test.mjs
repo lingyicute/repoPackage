@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BufferAttribute, BufferGeometry, Matrix4, Vector3 } from 'three';
+
+globalThis.document = {
+  baseURI: 'https://example.org/wardrobe/', body: { append() {} },
+  createElement: () => ({ click() {}, remove() {} }),
+};
+const { exportGLB } = await import('../src/export/glb.js');
+
+async function skin(t, weights) {
+  const bones = ['M_hip', 'M_head'].map((name) => ({ name, parent: -1, ibm: new Matrix4().elements }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ bones }));
+  let blob;
+  t.mock.method(URL, 'createObjectURL', (data) => { blob = data; return 'blob:test'; });
+  t.mock.method(globalThis, 'setTimeout', () => {});
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0), 3));
+  geo.setAttribute('boneIndices', new BufferAttribute(Uint8Array.of(1, 0, 1, 0, 0, 1, 2, 0, 0, 0, 0, 0), 4));
+  geo.setAttribute('boneWeights', new BufferAttribute(weights, 4, true));
+  geo.setIndex([0, 1, 2]);
+  const material = { uniforms: {
+    uTex: { value: null }, uTint: { value: new Vector3(1, 1, 1) }, uOpacity: { value: 1 },
+  } };
+  const mesh = { geometry: geo, material, position: new Vector3() };
+  await exportGLB({ meshes: [mesh], animInfo: { rig: 'rig.json' } });
+  const buf = await blob.arrayBuffer();
+  const len = new DataView(buf).getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, len)));
+  const attrs = json.meshes[0].primitives[0].attributes;
+  return (name) => {
+    const a = json.accessors[attrs[name]], view = json.bufferViews[a.bufferView];
+    const Type = { 5121: Uint8Array, 5123: Uint16Array, 5126: Float32Array }[a.componentType];
+    assert.equal(view.byteLength, a.count * 4 * Type.BYTES_PER_ELEMENT);
+    return { ...a, data: [...new Type(buf, 28 + len + view.byteOffset, a.count * 4)] };
+  };
+}
+
+test('GLB 以字节写入局部关节下标，合并重复关节，无权重顶点挂到腰', async (t) => {
+  const read = await skin(t, Uint8Array.of(80, 100, 75, 0, 255, 0, 0, 0, 0, 0, 0, 0));
+  const joints = read('JOINTS_0');
+  assert.equal(joints.componentType, 5121);
+  assert.ok(!joints.normalized);
+  assert.deepEqual(joints.data, [0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+});
+
+test('GLB 合并后的权重用归一化字节保存，不改写原网格', async (t) => {
+  const source = Uint8Array.of(80, 100, 75, 0, 128, 127, 0, 0, 0, 0, 0, 0);
+  const before = source.slice();
+  const read = await skin(t, source);
+  const weights = read('WEIGHTS_0');
+  assert.equal(weights.componentType, 5121);
+  assert.equal(weights.normalized, true);
+  assert.deepEqual(weights.data, [155, 100, 0, 0, 128, 127, 0, 0, 255, 0, 0, 0]);
+  assert.deepEqual(source, before);
+});
+
+test('GLB 去掉单位矩阵槽后权重和不足 255 时保留浮点精度', async (t) => {
+  const read = await skin(t, Uint8Array.of(128, 127, 0, 0, 1, 1, 253, 0, 0, 0, 0, 0));
+  const weights = read('WEIGHTS_0');
+  assert.equal(weights.componentType, 5126);
+  assert.ok(!weights.normalized);
+  assert.deepEqual(weights.data, [Math.fround(128 / 255), Math.fround(127 / 255), 0, 0, 0.5, 0.5, 0, 0, 1, 0, 0, 0]);
+});

@@ -57,6 +57,22 @@ const MULBERRY = Core.mulberry32.toString();
   await page.focus('#dActions button');
   assert.equal(await page.locator('#menuBtn:focus').count(), 1);
 
+  // 点击面板标题后焦点会落到页面，面板仍开着，不能误触棋盘快捷键
+  await page.click('#paletteBtn');
+  await page.click('#palettePop h3');
+  await page.keyboard.press('h');
+  assert.equal(await page.locator('#hintBadge').textContent(), '3');
+  await page.keyboard.press('r');
+  assert.equal(await page.locator('#grid').evaluate(el => el.inert), false);
+  await page.keyboard.press('Escape');
+
+  // Tab 离开菜单时收起浮层，不抢回焦点
+  await page.click('#menuBtn');
+  await page.focus('[data-act="clear"]');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#hintBtn:focus').count(), 1);
+  assert.equal(await page.locator('#menuBtn').getAttribute('aria-expanded'), 'false');
+
   // 打开确认框的同一次按键不能再触发清除
   await page.click('#menuBtn');
   await page.focus('[data-act="clear"]');
