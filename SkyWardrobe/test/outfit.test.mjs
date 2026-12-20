@@ -57,11 +57,12 @@ test('截断的站姿和动作库不进入缓存，后续换装可重试', async
   const { viewer } = setup();
   const fetchNow = globalThis.fetch;
   const calls = { poses: 0, acts: 0 };
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, options) => {
     const kind = /short-(poses|acts)\.bin$/.exec(url)?.[1];
     if (!kind) return fetchNow(url);
     const frames = kind === 'poses' ? 2 : 3;
-    return new Response(new Float32Array(++calls[kind] === 1 ? 16 : frames * 16));
+    calls[kind]++;
+    return new Response(new Float32Array(options?.cache === 'reload' ? frames * 16 : 16));
   };
   const c = new Character(viewer, {
     slots: 1, poses: { url: 'short-poses.bin', names: ['a', 'b'] },
@@ -89,4 +90,21 @@ test('只重置配饰时保留原身体和发型，取消这些槽位在途的�
   assert.equal(c.parts.get('body').mesh, body);
   assert.equal(c.parts.get('hair').mesh, hair);
   assert.deepEqual(c.worn, defaults);
+});
+
+test('网格解析失败后刷新旧副本，刷新断网后仍可重试', async (t) => {
+  const { loadGeometry } = await import('../src/assets.js');
+  const modes = [];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    modes.push(options?.cache ?? 'default');
+    if (modes.length === 2) throw new Error('offline');
+    return new Response(options?.cache === 'reload' ? triangle : 'invalid');
+  });
+  const url = 'm/retry.12345678.skm';
+  await assert.rejects(loadGeometry(url), /SKM/);
+  await assert.rejects(loadGeometry(url), /offline/);
+  const geo = await loadGeometry(url);
+  assert.equal(geo.getAttribute('position').count, 3);
+  assert.equal(await loadGeometry(url), geo);
+  assert.deepEqual(modes, ['default', 'reload', 'reload']);
 });

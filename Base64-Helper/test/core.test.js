@@ -52,6 +52,19 @@ test('编码 / 解码往返，覆盖全部格式选项', () => {
   }
 });
 
+test('文件仅去填充时不用跨线程传输，转换字母表或换行仍走后台', () => {
+  const needsWorker = new Function(between('const WORKER_THRESHOLD', 'const latestTasks') +
+    between('function needsBackgroundTask', 'function dispatchTask') + 'return needsBackgroundTask;')();
+  for (const tail of ['QQ==', 'QUI=', 'QUJD']) {
+    const input = 'A'.repeat(256 * 1024) + tail;
+    const request = { type: 'format', input, opts: { nopad: true } };
+    assert.equal(needsWorker(request), false);
+    assert.equal(core.computeTask(request).out, input.replace(/=+$/, ''));
+    assert.equal(needsWorker({ ...request, opts: { nopad: true, wrap: true } }), true);
+    assert.equal(needsWorker({ ...request, opts: { nopad: true, urlsafe: true } }), true);
+  }
+});
+
 test('76 列换行不会在末尾留下空行', () => {
   assert.deepEqual(core.formatB64('A'.repeat(152), { wrap: true }).split('\n').map((l) => l.length), [76, 76]);
   assert.deepEqual(core.formatB64('A'.repeat(153), { wrap: true }).split('\n').map((l) => l.length), [76, 76, 1]);
@@ -62,6 +75,16 @@ test('76 列换行跨批次时不重行、不漏行', () => {
     const raw = 'AB+/C'.repeat(Math.ceil(n / 5)).slice(0, n);
     const expected = raw.replaceAll('+', '-').replaceAll('/', '_').match(/.{1,76}/g).join('\n');
     assert.equal(core.formatB64(raw, { wrap: true, urlsafe: true }), expected);
+  }
+});
+
+test('标准和宽松解码路径对填充与混合字母表的处理一致', () => {
+  for (const s of ['QQ', 'QQ=', 'QQ==', 'Q Q=', 'QQ%3D%3D']) {
+    assert.deepEqual(core.b64PayloadToBytes(s), enc('A'));
+  }
+  assert.deepEqual(core.b64PayloadToBytes('+/+/'), core.b64PayloadToBytes('-/+_'));
+  for (const s of ['A===', 'AA=A', 'AAAAAA=*', 'AA*=']) {
+    assert.throws(() => core.b64PayloadToBytes(s), /填充符|不是合法/);
   }
 });
 
@@ -95,6 +118,11 @@ test('百分号解码保留原始 UTF-8、加号和不完整的转义，只解�
   assert.deepEqual(core.percentToBytes('%%41%'), enc('%A%'));
 });
 
+test('Data URI：省略媒体类型和分号时，base64 后仍可带参数', () => {
+  assert.deepEqual(core.decodeB64('data:BASE64;charset=utf-8,QUJD'), { bytes: enc('ABC'), mime: null });
+  assert.deepEqual(core.decodeB64('data:;name=base64,QUJD').bytes, enc('QUJD'));
+});
+
 test('Data URI：畸形媒体类型被忽略', () => {
   const r = core.decodeB64('data:base64,QUJD');
   assert.equal(r.mime, null);
@@ -119,6 +147,35 @@ test('extOf：已知映射、结构化后缀与未知类型', () => {
   assert.equal(core.extOf('application/vnd.something-else'), 'bin');
   assert.equal(core.extOf('application/x-www-form-urlencoded'), 'bin');
   assert.equal(core.extOf('text/x-unknown-thing'), 'txt');
+});
+
+test('普通文本中的文件签名不会阻止文本解码', () => {
+  for (const text of ['OggS is a marker', 'fLaC song', 'Rar! hello', 'SQLite format 3 text',
+    'wOFF font', 'wOF2 font', 'x'.repeat(257) + 'ustar test']) {
+    const { info } = core.computeTask({ type: 'decode', input: core.bytesToB64(enc(text)) });
+    assert.equal(info.text, text);
+    assert.equal(info.mime, 'text/plain');
+  }
+});
+
+test('识别容器、数据库和字体的二进制头部', () => {
+  for (const [head, ext] of [
+    ['OggS\0', 'ogg'], ['fLaC\0\0\0\x22', 'flac'], ['fLaC\x80\0\0\x22', 'flac'],
+    ['Rar!\x1a\x07\0', 'rar'], ['Rar!\x1a\x07\x01\0', 'rar'], ['SQLite format 3\0', 'sqlite'],
+    ['wOFF\0\x01\0\0\0\0\0\x40\0\x01\0\0', 'woff'], ['wOF2OTTO\0\0\0\x40\0\x01\0\0', 'woff2'],
+    ['\0'.repeat(257) + 'ustar\x0000', 'tar'], ['\0'.repeat(257) + 'ustar  \0', 'tar'],
+  ]) {
+    assert.equal(core.sniff(Buffer.from(head, 'latin1')).ext, ext);
+  }
+});
+
+test('自闭合的 SVG 根元素也能识别，且保留文本', () => {
+  for (const text of ['<svg/>', '<?xml version="1.0"?>\n<svg/>']) {
+    const info = core.analyze(enc(text), null);
+    assert.equal(info.ext, 'svg');
+    assert.equal(info.text, text);
+  }
+  assert.equal(core.analyze(enc('<svg-icon/>'), null).mime, 'text/plain');
 });
 
 test('sniff 按文件头识别类型', () => {
@@ -152,6 +209,11 @@ test('截断预览不会切开代理对', () => {
   assert.equal(core.sliceSafe('😀😀', 2), '😀');
   const clipped = core.clipPreview('😀'.repeat(100001));
   assert.ok(!/[\ud800-\udbff]\n/.test(clipped));
+});
+
+test('长文本末尾的相邻代理对与孤立代理项按码点计数', () => {
+  const input = 'a'.repeat(100000) + '\ud800😀🚀\udc00\ud800';
+  assert.equal(core.computeTask({ type: 'encode', input, opts: {} }).inputChars, 100005);
 });
 
 test('字符计数按码点处理中文、代理对和孤立代理项', () => {

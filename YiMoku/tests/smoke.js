@@ -360,6 +360,23 @@ const click = el => el.dispatchEvent(new window.MouseEvent('click', { bubbles: t
     observer.disconnect();
   }
 
+  /* 首播无需读取布局；重播才需让浏览器先应用移除动画类的样式。 */
+  {
+    const cell = document.querySelector('.cell[data-x="7"][data-y="7"]');
+    let reads = 0;
+    Object.defineProperty(cell, 'offsetWidth', { configurable: true, get() { reads++; return 0; } });
+    click(cell);
+    for (const [target, name] of [[cell, 'wig'], [$('mList').firstElementChild, 'flash']]) {
+      reads = 0;
+      click(target);
+      assert(cell.classList.contains(name) && reads === 0, name + ' 首播不读布局');
+      click(target);
+      assert(cell.classList.contains(name) && reads === 1, name + ' 重播只读一次布局');
+    }
+    delete cell.offsetWidth;
+    click($('restartBtn'));
+  }
+
   /* ---- 悔棋与重开清掉棋谱高亮与无效落子抖动类，空盘上不得残留状态类 ---- */
   window.eval('setMode("pvp")');
   click(document.querySelector('.cell[data-x="7"][data-y="7"]'));
@@ -922,8 +939,23 @@ const click = el => el.dispatchEvent(new window.MouseEvent('click', { bubbles: t
     mq.matches = true; mq.change();
     assert(root.dataset.theme === 'light' && toggle.getAttribute('aria-pressed') === 'false',
       '写入失败后仍保留本页手选的浅色主题');
+    w.document.querySelector('.swatch[data-accent="blue"]').click();
+    const sound = w.document.getElementById('mSound');
+    sound.click();
+    const get = w.Storage.prototype.getItem;
+    w.Storage.prototype.getItem = () => { throw new Error('denied'); };
+    for (const key of ['theme', 'accent', 'sound']) {
+      w.dispatchEvent(new w.StorageEvent('storage', { key: 'yimoku:' + key }));
+    }
+    assert(sound.getAttribute('aria-checked') === 'false', '同步时读取失败不得取消静音');
+    assert(root.dataset.accent === 'blue', '同步时读取失败保留手选配色');
+    mq.change();
+    assert(root.dataset.theme === 'light', '同步时读取失败仍以手选主题为准');
+    w.Storage.prototype.getItem = get;
     w.dispatchEvent(new w.StorageEvent('storage', { key: null }));
     assert(root.dataset.theme === 'dark', '其他标签页清空偏好后重新跟随系统');
+    assert(root.dataset.accent === 'purple' && sound.getAttribute('aria-checked') === 'true',
+      '确认偏好已删除后恢复默认配色和音效');
     w.close();
   }
 

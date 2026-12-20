@@ -433,20 +433,24 @@ function parseSheetRows(body,sst,dateStyles,d1904,compat,richText,limit=MAX_IMPO
 }
 // 检测和实际解析共用同一个引号状态机；是否处于字段开头取决于当前候选分隔符。
 function scanCsv(text,delim,collect,maxRows=Infinity,limit=MAX_IMPORTED_CELLS){
-  const rows=[],freq=new Map();let row=[],cell='',fields=1,n=0,hit=0,top=0,errors=0,rowErr=false,state=0,stored=0,quoted=false,quoteEvidence=false;
-  const pushCell=()=>{if(state===3)quoted=true;if(collect){if(++stored>limit||row.length>=16384)throw new Error(t('importTooLarge'));row.push(cell);cell=''}state=0};
-  const endRow=()=>{pushCell();if(collect){rows.push(row);row=[]}if(fields>1){if(!rowErr)quoteEvidence||=quoted;hit++;const count=(freq.get(fields)||0)+1;freq.set(fields,count);top=Math.max(top,count)}fields=1;quoted=false;rowErr=false;n++};
+  const rows=[],freq=new Map();let row=[],start=0,escaped=false,fields=1,n=0,hit=0,top=0,errors=0,rowErr=false,state=0,stored=0,quoted=false,quoteEvidence=false;
+  const pushCell=end=>{if(state===3)quoted=true;if(collect){if(++stored>limit||row.length>=16384)throw new Error(t('importTooLarge'));
+      // 字段结束后整段截取，只有带转义引号的字段需要再扫描。
+      const value=state===3?text.slice(start+1,end-1):text.slice(start,end);
+      row.push(escaped?value.replace(/""/g,'"'):value);
+    }start=end+1;escaped=false;state=0};
+  const endRow=end=>{pushCell(end);if(collect){rows.push(row);row=[]}if(fields>1){if(!rowErr)quoteEvidence||=quoted;hit++;const count=(freq.get(fields)||0)+1;freq.set(fields,count);top=Math.max(top,count)}fields=1;quoted=false;rowErr=false;n++};
   for(let i=0;i<text.length&&n<maxRows;i++){
     const ch=text[i];
-    if(state===2){if(ch==='"'&&text[i+1]==='"'){if(collect)cell+='"';i++}else if(ch==='"')state=3;else if(collect)cell+=ch;continue}
-    if(ch===delim){pushCell();fields++;continue}
-    if(ch==='\r'||ch==='\n'){endRow();if(ch==='\r'&&text[i+1]==='\n')i++;continue}
+    if(state===2){if(ch==='"'&&text[i+1]==='"'){escaped=true;i++}else if(ch==='"')state=3;continue}
+    if(ch===delim){pushCell(i);fields++;continue}
+    if(ch==='\r'||ch==='\n'){endRow(i);if(ch==='\r'&&text[i+1]==='\n'){i++;start++}continue}
     if(state===0&&ch==='"'){state=2;continue}
     if(state===3){if(collect)throw new Error(t('badCsvQuotes'));errors++;rowErr=true}
-    state=1;if(collect)cell+=ch;
+    state=1;
   }
   if(state===2){if(collect)throw new Error(t('badCsvQuotes'));errors++;rowErr=true}
-  if(n<maxRows&&(fields>1||state!==0))endRow();
+  if(n<maxRows&&(fields>1||state!==0))endRow(text.length);
   return {rows,hit,top,errors,quoteEvidence};
 }
 function parseCsv(text,delim){
@@ -538,12 +542,13 @@ function mergeOpts(src){if(!src||typeof src!=='object')return;for(const k of Obj
 try{mergeOpts(JSON.parse(lsGet('excel-opts')||'{}'))}catch(e){}
 const saveOpts=()=>lsSet('excel-opts',JSON.stringify(opts));
 const DATE_RX=/^\s*(?:(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})|(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}))(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?\s*$/;
+const DATE_RX_ICASE=new RegExp(DATE_RX.source,'i');
 function cellText(c){if(!c)return '';if(opts.val==='formulas'&&c.f)return c.f;return c.v??''}
 const TIME_RX=/^\s*(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?\s*$/;
 const DAYS_IN_MONTH=[31,28,31,30,31,30,31,31,30,31,30,31];
 function normalize(s){
   if(opts.ignoreWs)s=s.replace(/\s+/g,' ').trim();
-  if(opts.normDates){const m=DATE_RX.exec(s);const p=n=>String(n).padStart(2,'0');if(!m){const tm=TIME_RX.exec(s);if(tm&&+tm[1]<=23&&+tm[2]<=59&&+(tm[3]||0)<=59)s=p(tm[1])+':'+tm[2]+':'+(tm[3]||'00')+secondFraction(tm[4])}// 纯时间统一成 HH:MM:SS，与 .xlsx 里的时间单元格一致
+  if(opts.normDates){const m=(opts.ignoreCase?DATE_RX_ICASE:DATE_RX).exec(s);const p=n=>String(n).padStart(2,'0');if(!m){const tm=TIME_RX.exec(s);if(tm&&+tm[1]<=23&&+tm[2]<=59&&+(tm[3]||0)<=59)s=p(tm[1])+':'+tm[2]+':'+(tm[3]||'00')+secondFraction(tm[4])}// 纯时间统一成 HH:MM:SS，与 .xlsx 里的时间单元格一致
     if(m){const yr=m[1]||m[6],[mo,dy]=m[1]?[+m[2],+m[3]]:(+m[4]<=12&&+m[5]>12?[+m[4],+m[5]]:[+m[5],+m[4]]);/* 第二位 >12 时只可能是 月/日/年；否则按 日/月/年 */
       const y=+yr,leap=mo===2&&y%4===0&&(y%100!==0||y%400===0);/* 非法月末（含非闰年的 2 月 29 日）不能规范化，否则不同的无效日期文本会误判相同 */
       if(y>=1&&mo>=1&&mo<=12&&dy>=1&&dy<=DAYS_IN_MONTH[mo-1]+(leap?1:0)&&(!m[7]||(+m[7]<=23&&+m[8]<=59&&+(m[9]||0)<=59))){s=`${yr}-${p(mo)}-${p(dy)}`+(m[7]?` ${p(m[7])}:${m[8]}:${m[9]||'00'}${secondFraction(m[10])}`:'');if(s.endsWith(' 00:00:00'))s=s.slice(0,-9)/* 午夜时刻等同于纯日期：.xlsx 的日期单元格午夜时只显示日期 */}}}
@@ -624,7 +629,7 @@ function compare(gA,gB,hA,hB){
   columns.forEach((c,k)=>{if(c.hdrChg){colChanged.add(k);stats.cells++}});
   const result=outRows.map(e=>{const r={type:e.type,ai:e.ai,bi:e.bi,na:e.ai!=null?e.ai+startA:null,nb:e.bi!=null?e.bi+startB:null,cells:[]};let rowChg=false;
     let hasColData=false;for(let k=0;k<columns.length;k++){const c=columns[k];const a=e.ai!=null?cellsA[e.ai][k]:'',b=e.bi!=null?cellsB[e.bi][k]:'',na=e.ai!=null?normA[e.ai][k]:'',nb=e.bi!=null?normB[e.bi][k]:'';let st='eq',segs=null;
-      if(e.type==='del'||e.type==='ins'){st=e.type==='del'?'rdel':'rins';if(na||nb)colChanged.add(k)}/* 整行新增 / 删除的内容也属于改动：所在列不能被“隐藏未修改的列”藏起来 */else if(c.ia<0||c.ib<0){if(na||nb){st=c.ia<0?'cins':'cdel';hasColData=true;colChanged.add(k)}}/* 新增 / 删除列的内容单独记下，不增加共有列的行 / 单元格修改数，但不能在“隐藏未修改的行”中折叠 */else{if(na!==nb){st=!a?'cins':!b?'cdel':'chg';segs=st==='chg'?inlineDiff(a,b):null;stats.cells++;rowChg=true;colChanged.add(k)}}
+      if(e.type==='del'||e.type==='ins'){st=e.type==='del'?'rdel':'rins';if(na||nb)colChanged.add(k)}/* 整行新增 / 删除的内容也属于改动：所在列不能被“隐藏未修改的列”藏起来 */else if(c.ia<0||c.ib<0){if(na||nb){st=c.ia<0?'cins':'cdel';hasColData=true;colChanged.add(k)}}/* 新增 / 删除列的内容单独记下，不增加共有列的行 / 单元格修改数，但不能在“隐藏未修改的行”中折叠 */else{if(na!==nb){st=!na?'cins':!nb?'cdel':'chg';segs=st==='chg'?inlineDiff(a,b):null;stats.cells++;rowChg=true;colChanged.add(k)}}
       r.cells.push({a,b,st,segs})}
     r.hasColData=hasColData;if(e.type==='del')stats.rowsDel++;else if(e.type==='ins')stats.rowsIns++;else if(e.type==='chg'){if(!rowChg)r.type='eq';else stats.rowsChg++}return r});
   for(const r of result)if(r.type==='chg')r.cells.forEach((c,k)=>{if(c.st!=='eq')colChanged.add(k)});
@@ -793,7 +798,11 @@ function setPanel(open){const panel=$('panel'),button=$('toolsBtn');
   button.setAttribute('aria-expanded',String(open));
 }
 $('toolsBtn').onclick=()=>setPanel(true);$('panelClose').onclick=()=>setPanel(false);
-document.querySelectorAll('.switch[data-opt]').forEach(sw=>sw.onclick=()=>{const k=sw.dataset.opt;opts[k]=!opts[k];saveOpts();syncUI();if(!RES)return;if(k==='hideRows'){expanded=new Set();render()}else if(k==='hideCols'||k==='showOld')render();else run()});
+document.querySelectorAll('.switch[data-opt]').forEach(sw=>sw.onclick=()=>{
+  const k=sw.dataset.opt;opts[k]=!opts[k];saveOpts();syncUI();
+  if(k==='ignoreWs')for(const s of ['A','B'])if(WB[s])renderDetails(s);
+  if(!RES)return;
+  if(k==='hideRows'){expanded=new Set();render()}else if(k==='hideCols'||k==='showOld')render();else run()});
 function syncUI(){document.querySelectorAll('.switch[data-opt]').forEach(sw=>sw.setAttribute('aria-checked',String(!!opts[sw.dataset.opt])));$('modeSeg').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===opts.mode)));$('valSeg').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.val===opts.val)))}
 
 /* ===================== export ===================== */

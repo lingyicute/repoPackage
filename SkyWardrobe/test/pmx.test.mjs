@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BufferAttribute, BufferGeometry, Matrix4, Vector3 } from 'three';
+
+globalThis.document = {
+  baseURI: 'https://example.org/wardrobe/', body: { append() {} },
+  createElement: () => ({ click() {}, remove() {} }),
+};
+const { exportPMX } = await import('../src/export/pmx.js');
+
+async function model(t, counts) {
+  // 24 个基础骨骼（含 IK）加 104 个附加骨骼，最大下标为 127。
+  const bones = Array.from({ length: 104 }, (_, i) => ({ name: `extra${i}`, parent: -1, ibm: new Matrix4().elements }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ bones }));
+  let blob;
+  t.mock.method(URL, 'createObjectURL', (data) => { blob = data; return 'blob:test'; });
+  t.mock.method(globalThis, 'setTimeout', () => {});
+  const meshes = counts.map((count) => {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
+    geometry.setIndex([0, 1, count - 1]);
+    if (count === 3) {
+      geometry.setAttribute('boneIndices', new BufferAttribute(new Uint8Array(12).fill(103), 4));
+      geometry.setAttribute('boneWeights', new BufferAttribute(new Uint8Array(12).fill(255), 4, true));
+    }
+    const material = { uniforms: {
+      uTex: { value: null }, uTint: { value: new Vector3(1, 1, 1) }, uOpacity: { value: 1 },
+    } };
+    return { geometry, material, position: new Vector3() };
+  });
+  await exportPMX({ meshes, animInfo: { rig: 'rig.json' } });
+  // ZIP 首项是未压缩的 model.pmx。
+  const zip = Buffer.from(await blob.arrayBuffer());
+  const start = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28);
+  const data = zip.subarray(start, start + zip.readUInt32LE(18));
+  assert.equal(data.toString('ascii', 0, 4), 'PMX ');
+  let p = 17;
+  for (let i = 0; i < 4; i++) p += 4 + data.readUInt32LE(p);
+  const vertices = data.readUInt32LE(p);
+  return { data, vertices, first: p + 4 };
+}
+
+for (const [total, width] of [[65536, 2], [65537, 4]]) {
+  test(`PMX 按整套 ${total} 个顶点选择面索引宽度，保留第二件的偏移`, async (t) => {
+    const { data, vertices, first } = await model(t, [total - 3, 3]);
+    assert.equal(vertices, total);
+    assert.equal(data[11], width);
+    const faces = first + vertices * (53 + 4 * data[14]); // BDEF4
+    assert.equal(data.readUInt32LE(faces), 6);
+    const indices = Array.from({ length: 6 }, (_, i) => data.readUIntLE(faces + 4 + i * width, width));
+    assert.deepEqual(indices, [0, 1, total - 4, total - 3, total - 2, total - 1]);
+  });
+}
+
+test('PMX 单字节骨骼索引保留最大下标、空父骨、IK 和显示帧', async (t) => {
+  const { data, first } = await model(t, [3]);
+  assert.equal(data[14], 1);
+  assert.equal(data.readInt8(first + 33), 127);
+  let p = first + 3 * 57 + 4 + 3 * data[11];
+  const int = () => { p += 4; return data.readInt32LE(p - 4); };
+  const text = () => { const size = int(); p += size; return data.toString('utf16le', p - size, p); };
+  assert.equal(int(), 0); // 贴图
+  assert.equal(int(), 1); // 材质
+  text(); text(); p += 76; text();
+  assert.equal(int(), 3);
+  assert.equal(int(), 128);
+  let ik = 0;
+  for (let i = 0; i < 128; i++) {
+    text(); text(); p += 12;
+    const parent = data.readInt8(p++);
+    if (!i || i >= 24) assert.equal(parent, -1);
+    p += 4;
+    const flags = data.readUInt16LE(p);
+    p += 2 + 12;
+    if (flags & 0x20) {
+      ik++;
+      assert.equal(data[p++], i === 22 ? 16 : 20);
+      p += 8;
+      assert.equal(int(), 2);
+      for (let j = 0; j < 2; j++) {
+        assert.equal(data[p++], (i === 22 ? 15 : 19) - j);
+        if (data[p++]) p += 24;
+      }
+    }
+  }
+  assert.equal(ik, 2);
+  assert.equal(int(), 0); // 变形
+  assert.equal(int(), 1); // 显示帧
+  text(); text(); p++;
+  assert.equal(int(), 128);
+  for (let i = 0; i < 128; i++) {
+    assert.equal(data[p++], 0);
+    assert.equal(data[p++], i);
+  }
+  assert.equal(p + 8, data.length);
+});

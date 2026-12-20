@@ -1522,8 +1522,8 @@ def check_usb() -> HabitCheck:
                       "很好！有线或支持蓝牙 LE Secure Connections 的输入设备能有效防止按键被嗅探，请继续保持。")
 
 
-def _ntfs_from_lsblk_json(j):
-    if not hostdata._lsblk_data_ok(j):
+def _ntfs_from_lsblk_json(j, *, validated=False):
+    if not validated and not hostdata._lsblk_data_ok(j):
         return []
     found = []
 
@@ -1573,22 +1573,25 @@ def _ntfs_partitions():
     Windows 磁盘被判成「未发现」，已经拆掉或格式化掉的分区却仍然被报出来——
     与 checks.get_sysctl_report 里「原生环境以实时 /proc 为准」的取舍同理。
     """
-    supplied = hostdata.CURRENT.lsblk
-    if supplied and IN_FLATPAK:
-        return _ntfs_from_lsblk_json(supplied), "lsblk（用户提供）"
+    # HostData.lsblk 每次访问都会校验整棵设备树。原生环境仅在实时读取失败时访问。
+    supplied = hostdata.CURRENT.lsblk if IN_FLATPAK else None
+    if supplied:
+        return _ntfs_from_lsblk_json(supplied, validated=True), "lsblk（用户提供）"
     found, source = [], ""
     rc, out = run(["lsblk", "-J", "-o", "NAME,FSTYPE,LABEL,SIZE,MOUNTPOINT"])
     if rc == 0 and out.strip():
         try:
             payload = json.loads(out)
             if hostdata._lsblk_data_ok(payload):
-                found = _ntfs_from_lsblk_json(payload)
+                found = _ntfs_from_lsblk_json(payload, validated=True)
                 source = "lsblk"
         except (ValueError, RecursionError):
             pass
-    if not source and supplied:
+    if not source and not IN_FLATPAK:
+        supplied = hostdata.CURRENT.lsblk
+    if supplied:
         # 原生环境里 lsblk 也不可用（极简容器、util-linux 被裁掉）时才退回快照。
-        found = _ntfs_from_lsblk_json(supplied)
+        found = _ntfs_from_lsblk_json(supplied, validated=True)
         source = "lsblk（用户提供）"
     if not source:
         has_udev_fs = False
@@ -1639,7 +1642,8 @@ def _ntfs_partitions():
             source = "udev"
         # udev 数据库可能缺少后挂载设备的记录；即使已有 udev 数据，也必须用挂载表补全。
         # 但 fuseblk 也用于 exfat-fuse / fuse-ext2 等非 NTFS 文件系统，不能覆盖 udev 已确认为非 Windows 的设备。
-        for line in read("/proc/mounts").splitlines():
+        # 挂载路径可以含 U+2028 等字符，splitlines() 会把它们误当作记录边界。
+        for line in read("/proc/mounts").split("\n"):
             parts = [p for p in re.split(r"[ \t]+", line.strip(" \t\r\n")) if p]
             if len(parts) <= 2:
                 continue
@@ -1683,9 +1687,8 @@ def check_ntfs() -> HabitCheck:
     win = _windows_installed()
     # udev may contain only some disks; mounted filesystems are not a full
     # inventory either. Positive evidence is useful, absence is not proof.
-    complete = source in ("lsblk", "lsblk（用户提供）")
-    if not parts and not win and (not complete or (
-            IN_FLATPAK and hostdata.CURRENT.lsblk is None)):
+    complete = source == "lsblk（用户提供）" or (source == "lsblk" and not IN_FLATPAK)
+    if not parts and not win and not complete:
         detail = ("Flatpak 沙箱内看不到宿主机的块设备信息。" if IN_FLATPAK else
                   "未能取得完整的块设备信息；udev 记录与挂载表无法排除未枚举的 Windows 分区。")
         return HabitCheck("ntfs", "NTFS / Windows 检测", "unknown", "未能完整枚举磁盘分区",

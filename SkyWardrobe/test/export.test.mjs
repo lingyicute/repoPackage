@@ -29,3 +29,19 @@ test('导出时并行读取不同贴图，按部件顺序返回，重试时只�
   assert.equal(parts[0].png, parts[3].png);
   parts.forEach(({ mesh }, i) => assert.equal(mesh, meshes[i]));
 });
+
+test('导出不缓存缺失或不完整的骨架，重试成功后复用结果', async (t) => {
+  globalThis.document = { baseURI: 'https://example.org/wardrobe/' };
+  const { loadRig } = await import('../src/export/common.js');
+  const info = { rig: 'a/rig.json', slots: 2 };
+  const bone = { name: 'M_hip', parent: -1, ibm: Array(16).fill(0) };
+  const replies = [{}, { bones: [] }, { bones: [bone, bone] }, { bones: [{ ...bone, ibm: [] }] }, { bones: [bone] }];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    assert.equal(options.cache, replies.length === 5 ? 'default' : 'reload');
+    return Response.json(replies.shift());
+  });
+  for (let i = 0; i < 4; i++) await assert.rejects(loadRig(info));
+  const bones = await loadRig(info);
+  assert.deepEqual(bones, [bone]);
+  assert.equal(await loadRig(info), bones);
+});

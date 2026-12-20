@@ -621,6 +621,10 @@ async function main() {
   const normalized = parseExpected(`${sha256}  café.iso\n${'f'.repeat(64)}  cafe\u0301.iso`);
   assert.strictEqual(entriesForFile(normalized.entries, 'café.iso').entries[0].hex, sha256);
   assert.strictEqual(entriesForFile(normalized.entries, 'cafe\u0301.iso').entries[0].hex, 'f'.repeat(64));
+  const nfcFirst = parseExpected(`${sha256}  a/café.iso \n${sha256}  b/café.iso\n${sha256}  c/café.iso `);
+  assert.deepStrictEqual(entriesForFile(nfcFirst.entries, 'cafe\u0301.iso', nfcFirst.files).entries.map(entry => entry.path), ['b/café.iso']);
+  assert.strictEqual(entriesForFile(nfcFirst.entries, 'cafe\u0301.iso ', nfcFirst.files).issue, 'ambiguous');
+  assert.strictEqual(entriesForFile(nfcFirst.entries, ' café.iso', nfcFirst.files).issue, 'ambiguous');
   // 粘贴的校验行常带行尾空格或多余的前导空格；只有精确和 NFC 都对不上时才忽略首尾空白，精确匹配仍然优先。
   for (const line of [`${sha256}  ubuntu.iso `, `${sha256}  ubuntu.iso\t`, `${sha256}   ubuntu.iso`, `${sha256} LICENSE `]) {
     const padded = parseExpected(line);
@@ -684,6 +688,17 @@ async function main() {
     const grouped = sha256.match(/../g).join(`\u200b${space}`);
     const parsed = parseExpected(`SHA256: ${grouped}  ${file}`);
     assert.deepStrictEqual(parsed.entries, [{algorithm: 'SHA-256', hex: sha256, file, path: file}]);
+  }
+  // 无标签时，不能在首个可用长度停下，把余下的十六进制组当成路径的一部分。
+  for (const [hex, width, separator, path] of [
+    [sha256, 8, ' ', 'release.iso'],
+    [sha256, 2, '\t', 'dir/release.iso'],
+    [sha256.repeat(2), 16, ' ', 'dir/new release.iso'],
+    [sha256, 8, ' ', 'cafe release.iso']
+  ]) {
+    const line = hex.match(new RegExp(`.{${width}}`, 'g')).join(' ') + separator + path;
+    const file = path.slice(path.lastIndexOf('/') + 1);
+    assert.deepStrictEqual(parseExpected(line).entries, [{algorithm: null, hex, file, path}], line);
   }
   assert.strictEqual(parseExpected(`${spaced}  trailing garbage`).invalid, true);
   assert.strictEqual(parseExpected(`sha256sum ${spaced.slice(0, -1)}  release.iso`).malformed.strayLength, 63);

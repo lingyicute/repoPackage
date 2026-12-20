@@ -1,7 +1,7 @@
 // 网络读取 + 解码。既能在 Worker 里跑，也能在主线程里跑（不支持 Worker 时回退）。
 
-export async function fetchBuffer(url) {
-  const res = await fetch(url);
+export async function fetchBuffer(url, cache) {
+  const res = await fetch(url, { cache });
   if (!res.ok) throw new Error(`${res.status} ${url}`);
   return res.arrayBuffer();
 }

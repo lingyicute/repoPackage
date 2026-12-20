@@ -3044,16 +3044,25 @@
             list.push({ tag, type, count, data: Uint8Array.from(bytes) });
           };
           const gcd = (x, y) => (y ? gcd(y, x % y) : x);
-          const addRational = (list, tag, floatVal, scale = 10000, allowUnitFraction = false) => {
+          const addRational = (list, tag, floatVal, scale = 10000, isExposure = false) => {
             if (!(floatVal > 0) || !Number.isFinite(floatVal)) return;
             let num;
             let den;
-            const unitDen = allowUnitFraction ? this._unitFractionDenominator(floatVal) : 0;
+            const unitDen = isExposure ? this._unitFractionDenominator(floatVal) : 0;
             if (unitDen) {
               num = 1;
               den = unitDen;
             } else {
               den = Math.max(1, Math.min(scale, Math.floor(0xffffffff / floatVal)));
+              // Prefer an exact decimal shutter speed (e.g. 3/10) over a rounded multiple of 1/UINT32_MAX.
+              if (isExposure) {
+                for (let d = 1; d < den; d *= 10) {
+                  if (Math.round(floatVal * d) / d === floatVal) {
+                    den = d;
+                    break;
+                  }
+                }
+              }
               num = Math.round(floatVal * den);
               const g = gcd(num, den);
               if (g > 1) { num /= g; den /= g; }
@@ -3407,7 +3416,7 @@
         },
 
         // Add EXIF (upgrading simple VP8/VP8L to VP8X) or strip all EXIF/XMP chunks.
-        injectWebpExif(webpBytes, stripExif, meta, canvasW, canvasH) {
+        injectWebpExif(webpBytes, stripExif, meta, canvasW, canvasH, blob) {
           const view = new DataView(webpBytes.buffer, webpBytes.byteOffset, webpBytes.byteLength);
           const { chunks, end } = this._webpChunks(view);
           const vp8x = chunks[0]?.fourcc === "VP8X" ? chunks[0].payload : null;
@@ -3418,7 +3427,8 @@
           let ordered = body;
           if (stripExif) {
             if (chunks.length === body.length + (vp8x ? 1 : 0) && !(vp8x?.[0] & 0x0c)) {
-              return end === webpBytes.length ? webpBytes : webpBytes.subarray(0, end);
+              if (end === webpBytes.length) return blob || webpBytes;
+              return blob ? blob.slice(0, end, blob.type) : webpBytes.subarray(0, end);
             }
             if (vp8x) {
               const header = new Uint8Array(vp8x);
@@ -3452,19 +3462,23 @@
 
           let total = 12;
           for (const c of ordered) total += 8 + c.payload.length + (c.payload.length & 1);
-          const out = new Uint8Array(total);
-          const dv = new DataView(out.buffer);
-          out.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
-          dv.setUint32(4, total - 8, true);
-          out.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
-          let cursor = 12;
-          for (const c of ordered) {
-            for (let i = 0; i < 4; i++) out[cursor + i] = c.fourcc.charCodeAt(i);
-            dv.setUint32(cursor + 4, c.payload.length, true);
-            out.set(c.payload, cursor + 8);
-            cursor += 8 + c.payload.length + (c.payload.length & 1);
+          const riff = new Uint8Array(webpBytes.subarray(0, 12));
+          new DataView(riff.buffer).setUint32(4, total - 8, true);
+          const parts = [riff];
+          for (const { fourcc, start, payload } of ordered) {
+            const padded = payload.length + (payload.length & 1);
+            if (start !== undefined) {
+              // Keep the original chunk header and validated padding with the payload.
+              parts.push(webpBytes.subarray(start - 8, start + padded));
+            } else {
+              const chunk = new Uint8Array(8 + padded);
+              for (let i = 0; i < 4; i++) chunk[i] = fourcc.charCodeAt(i);
+              new DataView(chunk.buffer).setUint32(4, payload.length, true);
+              chunk.set(payload, 8);
+              parts.push(chunk);
+            }
           }
-          return out;
+          return this._assembleImage(parts, webpBytes, blob);
         },
 
         _crc32(bytes) {
@@ -4499,6 +4513,11 @@
         }
         w = Math.max(1, Math.min(state.rotW, Math.round(w)));
         h = Math.max(1, Math.min(state.rotH, Math.round(h)));
+        if (e.shiftKey && lockedRatio) {
+          // Recomputing a rounded ratio at a limit can turn an expand key into a shrink (31×17 → 30×17).
+          const grow = e.key === "ArrowRight" || e.key === "ArrowDown";
+          if (grow ? w < state.cropW || h < state.cropH : w > state.cropW || h > state.cropH) return;
+        }
         x = Math.max(0, Math.min(state.rotW - w, Math.round(x)));
         y = Math.max(0, Math.min(state.rotH - h, Math.round(y)));
         if (x === state.cropX && y === state.cropY && w === state.cropW && h === state.cropH) return;
@@ -4599,9 +4618,9 @@
             nh = maxBottom - ny;
           }
 
-          // At the starting edge, keep both original integers: reversing a rounded ratio
-          // can lose a pixel (31×17 at 16:9 would become 30×17).
-          if (lockedRatio && (nw !== initCropW || nh !== initCropH)) {
+          // While the handle still rounds to its starting pixel, keep both original integers:
+          // reversing a rounded ratio can lose a pixel (31×17 at 16:9 would become 30×17).
+          if (lockedRatio && (Math.round(nw) !== initCropW || Math.round(nh) !== initCropH)) {
             const anchorRight = dir.includes("w");  // dragging a west handle keeps the right edge fixed
             const anchorBottom = dir.includes("n"); // dragging a north handle keeps the bottom edge fixed
             const right = initCropX + initCropW;
@@ -5023,7 +5042,6 @@
           return;
         }
         let finalBlob = rawBlob;
-        let webpLossless = false;
         readExifFromInputs();
 
         try {
@@ -5040,12 +5058,7 @@
             const buf = await rawBlob.arrayBuffer();
             if (seq !== encodeSeq) return;
             const bytes = new Uint8Array(buf);
-            const processed = ExifEngine.injectWebpExif(bytes, state.stripExif, state.exif, outW, outH);
-            if (processed !== bytes) finalBlob = new Blob([processed], { type: "image/webp" });
-            if (state.compressionMode === "lossless") {
-              const view = new DataView(processed.buffer, processed.byteOffset, processed.byteLength);
-              webpLossless = ExifEngine._webpChunks(view).chunks.some(({ fourcc }) => fourcc === "VP8L");
-            }
+            finalBlob = ExifEngine.injectWebpExif(bytes, state.stripExif, state.exif, outW, outH, rawBlob);
           }
         } catch (err) {
           if (seq !== encodeSeq) return;
@@ -5055,10 +5068,10 @@
         }
 
         if (seq !== encodeSeq) return;
-        finalizeOutputBlob(finalBlob, outW, outH, webpLossless);
+        finalizeOutputBlob(finalBlob, outW, outH);
       }
 
-      function finalizeOutputBlob(blob, outW, outH, webpLossless = false) {
+      function finalizeOutputBlob(blob, outW, outH) {
         const url = URL.createObjectURL(blob);
         if (state.outputUrl) URL.revokeObjectURL(state.outputUrl);
         state.outputBlob = blob;

@@ -1500,9 +1500,11 @@ const byId=id=>tabs.find(t=>t.id===id);
 function newTab(url,opt={}){
   const t={id:uid(),group:null,url:'',title:'新标签页',hist:[],idx:-1,loading:false,pinned:!!opt.pinned,zoom:defZoom(),view:document.createElement('div'),frame:null,kind:'blank',favKey:null,_new:true};
   t.view.className='tabview';t.view.style.display='none';content.insertBefore(t.view,$('#findbar'));
-  const pc=tabs.filter(x=>x.pinned).length;
   let at=opt.index!=null?opt.index:(opt.afterActive&&activeTab?tabs.indexOf(activeTab)+1:tabs.length);
-  at=opt.pinned?Math.min(at,pc):Math.max(at,pc);
+  if(opt.pinned||at<tabs.length){
+    const pc=tabs.filter(x=>x.pinned).length;
+    at=opt.pinned?Math.min(at,pc):Math.max(at,pc);
+  }
   unlockTabs();tabs.splice(at,0,t);if(!opt.deferRender)renderTabs();
   go(t,url||'chrome://newtab/');
   if(!opt.bg)activate(t);
@@ -1563,7 +1565,12 @@ function restoreClosed(c){
   const pc=tabs.filter(x=>x.pinned).length,at=Number.isInteger(c.index)?c.index:tabs.length;
   const idx=c.pinned?Math.min(at,pc):Math.max(pc,Math.min(at,tabs.length));
   const t=newTab(c.url,{index:idx,pinned:c.pinned,bg:true});applyTabSnapshot(t,c);
-  if(c.group&&!t.pinned){const g=c.group;if(!groups[g.id])groups[g.id]={id:g.id,name:g.name,color:g.color,collapsed:false};t.group=g.id;moveAfterGroup(t,g.id)}
+  if(c.group&&!t.pinned){
+    const g=c.group;
+    if(!groups[g.id])groups[g.id]={id:g.id,name:g.name,color:g.color,collapsed:false};
+    t.group=g.id;
+    if(tabs[idx-1]?.group!==g.id&&tabs[idx+1]?.group!==g.id)moveAfterGroup(t,g.id);
+  }
   renderTabs();activate(t);saveSession();
 }
 function reopenClosed(){if(INC)return;if(EMB&&window.IWM){IWM.post('reopen');return}restoreClosed(closedStack[closedStack.length-1])}
@@ -1655,11 +1662,17 @@ const GCOL={grey:'#5f6368',blue:'#1a73e8',red:'#d93025',yellow:'#f9ab00',green:'
 const GCN={grey:'灰色',blue:'蓝色',red:'红色',yellow:'黄色',green:'绿色',pink:'粉红色',purple:'紫色',cyan:'青色',orange:'橙色'};
 let groups={};
 function renderGroups(){
-  const used=new Set();
-  tabs.forEach(t=>{if(t.group&&groups[t.group])used.add(t.group);else t.group=null});
-  Object.keys(groups).forEach(id=>{if(!used.has(id)){groups[id].el&&groups[id].el.remove();delete groups[id]}});
-  Object.values(groups).forEach(g=>{
-    const ms=tabs.filter(t=>t.group===g.id&&t.el&&t.el.isConnected);if(!ms.length)return;
+  const members=new Map();
+  tabs.forEach(t=>{
+    const id=t.group;
+    if(!id||!groups[id]){t.group=null;if(t.el)t.el.classList.remove('ing','gcol');return}
+    if(!members.has(id))members.set(id,[]);
+    if(t.el&&t.el.isConnected)members.get(id).push(t);
+  });
+  Object.keys(groups).forEach(id=>{
+    const g=groups[id],ms=members.get(id);
+    if(!ms){g.el&&g.el.remove();delete groups[id];return}
+    if(!ms.length)return;
     if(!g.el)g.el=el(`<div class="gchip" data-g="${g.id}"><span class="gl"></span></div>`);
     g.el.dataset.c=g.color;
     g.el.classList.toggle('empty',!g.name);g.el.classList.toggle('col',!!g.collapsed);
@@ -1667,7 +1680,6 @@ function renderGroups(){
     if(g.el.nextSibling!==ms[0].el||g.el.parentNode!==tabsEl)tabsEl.insertBefore(g.el,ms[0].el);
     ms.forEach(t=>{t.el.dataset.c=g.color;t.el.classList.add('ing');t.el.classList.toggle('gcol',!!g.collapsed&&t!==activeTab)});
   });
-  tabs.forEach(t=>{if(t.el&&!t.group)t.el.classList.remove('ing','gcol')});
 }
 function groupMembers(gid){return tabs.filter(t=>t.group===gid)}
 function moveAfterGroup(t,gid){
@@ -3744,18 +3756,22 @@ render();
 
   /* ---- 标签页导出 / 导入 (跨窗口移动标签页) ---- */
   function exportTab(t){return tabSnapshot(t)}
-  function adoptTab(p,index){
-    const t=newTab(p.url||'chrome://newtab/',{index:index==null?null:index,bg:true,pinned:p.pinned});
+  function adoptTab(p,index,deferRender=false){
+    const t=newTab(p.url||'chrome://newtab/',{index:index==null?null:index,bg:true,pinned:p.pinned,deferRender});
     applyTabSnapshot(t,p);
-    if(p.group){if(!groups[p.group.id])groups[p.group.id]={id:p.group.id,name:p.group.name,color:p.group.color,collapsed:false};t.group=p.group.id}
+    if(p.group){if(!groups[p.group.id])groups[p.group.id]={id:p.group.id,name:p.group.name,color:p.group.color,collapsed:!!p.group.collapsed};t.group=p.group.id}
     return t;
   }
   function adoptAll(list,x){
     if(!list||!list.length)return;
     let at=x==null?null:dropIndex(x),act=null,last=null;
-    list.forEach((p,i)=>{const t=adoptTab(p,at==null?null:at+i);if(p.active)act=t;last=t});
+    const wasRestoring=restoringSession;
+    restoringSession=true;
+    try{
+      list.forEach((p,i)=>{const t=adoptTab(p,at==null?null:at+i,true);if(p.active)act=t;last=t});
+    }finally{restoringSession=wasRestoring}
     tabs.sort((a,b)=>(b.pinned?1:0)-(a.pinned?1:0));
-    renderTabs();activate(act||last);saveSession();
+    renderTabs();activate(act||last);
   }
   function detachTab(t){
     const i=tabs.indexOf(t);if(i<0)return;

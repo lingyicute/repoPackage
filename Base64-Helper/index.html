@@ -728,8 +728,13 @@ const numberFormatter=new Intl.NumberFormat('zh-CN');
 const fmtNum=n=>numberFormatter.format(n);
 function countChars(s){
   // 不含高代理项时，UTF-16 长度就是码点数（包括所有 Base64 输出）
-  if(!/[\uD800-\uDBFF]/.test(s))return s.length;
-  let n=0;for(const _ of s)n++;return n;
+  const first=s.search(/[\uD800-\uDBFF]/);
+  if(first<0)return s.length;
+  let n=s.length;
+  for(let i=first;i<s.length;i++){
+    if(s.codePointAt(i)>0xFFFF){n--;i++}
+  }
+  return n;
 }
 let snT;
 function toast(msg){const s=$('#snackbar');s.textContent=msg;s.classList.add('show');clearTimeout(snT);snT=setTimeout(()=>s.classList.remove('show'),2600)}
@@ -809,7 +814,7 @@ function bytesToB64(bytes){
 }
 function formatB64(s,o){
   if(o.urlsafe)s=s.replace(/\+/g,'-').replace(/\//g,'_');
-  if(o.nopad)s=s.replace(/=+$/,'');
+  if(o.nopad&&s.endsWith('='))s=s.slice(0,s.endsWith('==')?-2:-1);
   if(o.wrap&&s.length>76){
     // 每批合并 1024 行，避免大文件同时保留数百万个分行切片
     const blocks=[],lines=[];
@@ -845,15 +850,20 @@ function percentToBytes(s){
   return out===bytes.length?bytes:bytes.slice(0,out);
 }
 function b64PayloadToBytes(s){
-  if(/%[0-9a-f]{2}/i.test(s)){try{s=decodeURIComponent(s)}catch(e){}}
-  s=s.replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/');
-  const bad=s.search(/[^A-Za-z0-9+/=]/);
-  if(bad>=0)throw new Error('第 '+(bad+1)+' 个字符「'+s[bad]+'」不是合法的 Base64 字符（已忽略空白）');
-  if(/=[^=]/.test(s)||/={3,}/.test(s))throw new Error('填充符「=」只能出现在末尾，且最多两个');
-  let core=s.replace(/=+$/,'');
-  if(!core&&s)throw new Error('只有填充符「=」，没有可解码的数据');
-  if(core.length%4===1)throw new Error('Base64 长度无效，数据可能不完整或被截断');
-  while(core.length%4)core+='=';
+  // 标准 Base64 只扫描一次字符集，直接解码；其他输入仍按原规则清理并检查填充
+  const padding=s.endsWith('==')?2:s.endsWith('=')?1:0;
+  let core=s;
+  if(s.length%4!==0||/[^A-Za-z0-9+/]/.test(s.slice(0,s.length-padding))){
+    if(/%[0-9a-f]{2}/i.test(s)){try{s=decodeURIComponent(s)}catch(e){}}
+    s=s.replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/');
+    const bad=s.search(/[^A-Za-z0-9+/=]/);
+    if(bad>=0)throw new Error('第 '+(bad+1)+' 个字符「'+s[bad]+'」不是合法的 Base64 字符（已忽略空白）');
+    if(/=[^=]/.test(s)||/={3,}/.test(s))throw new Error('填充符「=」只能出现在末尾，且最多两个');
+    core=s.replace(/=+$/,'');
+    if(!core&&s)throw new Error('只有填充符「=」，没有可解码的数据');
+    if(core.length%4===1)throw new Error('Base64 长度无效，数据可能不完整或被截断');
+    while(core.length%4)core+='=';
+  }
   if(typeof Uint8Array.fromBase64==='function'){
     try{return Uint8Array.fromBase64(core,{lastChunkHandling:'loose'})}
     catch(e){throw new Error('无法解码：数据格式不正确')}
@@ -904,7 +914,7 @@ function decodeB64(input){
     // 严格来说 base64 必须是最后一个参数，但 "data:text/plain;base64;charset=utf-8,…" 这类顺序同样应被识别
     let marked=m[2].split(';').some(p=>p.trim().toLowerCase()==='base64');
     // "data:base64,xxx"（漏写媒体类型）：base64 被误当成了 MIME 类型
-    if(mime==='base64'&&!m[2]){mime=null;marked=true}
+    if(mime==='base64'){mime=null;marked=true}
     // 媒体类型必须形如 type/subtype，否则忽略，避免把无意义的值当成文件类型显示
     else if(mime&&!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mime))mime=null;
     // 没有 ;base64 标记的 Data URI，载荷是百分号编码的原始数据（RFC 2397）
@@ -971,8 +981,9 @@ function sniff(b){
   }
   // EBML 头里的 DocType 区分 WebM 与 Matroska
   if(eq([0x1A,0x45,0xDF,0xA3]))return String.fromCharCode(...b.subarray(4,64)).indexOf('matroska')>=0?T('video/x-matroska','mkv','video'):T('video/webm','webm','video');
-  if(asc('OggS'))return T('audio/ogg','ogg','audio');
-  if(asc('fLaC'))return T('audio/flac','flac','audio');
+  // Ogg 版本为 0；FLAC 首块是 34 字节的 STREAMINFO，最高位表示是否为最后一块
+  if(asc('OggS')&&b[4]===0)return T('audio/ogg','ogg','audio');
+  if(asc('fLaC')&&(b[4]===0||b[4]===0x80)&&eq([0,0,34],5))return T('audio/flac','flac','audio');
   if(asc('ID3')&&b[3]>=2&&b[3]<=4&&b[4]===0)return T('audio/mpeg','mp3','audio');
   // ADTS AAC：同步字 FFF + layer 00
   if(n>=7&&b[0]===0xFF&&(b[1]&0xF6)===0xF0&&((b[2]>>2)&0x0F)<13)return T('audio/aac','aac','audio');
@@ -981,16 +992,19 @@ function sniff(b){
   if(eq([0x50,0x4B,0x03,0x04]))return T('application/zip','zip','other');
   if(eq([0x1F,0x8B]))return T('application/gzip','gz','other');
   if(eq([0x37,0x7A,0xBC,0xAF,0x27,0x1C]))return T('application/x-7z-compressed','7z','other');
-  if(asc('Rar!'))return T('application/vnd.rar','rar','other');
-  if(asc('wOF2'))return T('font/woff2','woff2','other');
-  if(asc('wOFF'))return T('font/woff','woff','other');
-  if(asc('SQLite format 3'))return T('application/vnd.sqlite3','sqlite','other');
+  if(asc('Rar!')&&(eq([0x1A,7,0],4)||eq([0x1A,7,1,0],4)))return T('application/vnd.rar','rar','other');
+  // WOFF / WOFF2 的 reserved 字段必须为零
+  if(b[14]===0&&b[15]===0){
+    if(asc('wOF2'))return T('font/woff2','woff2','other');
+    if(asc('wOFF'))return T('font/woff','woff','other');
+  }
+  if(asc('SQLite format 3')&&b[15]===0)return T('application/vnd.sqlite3','sqlite','other');
   if(eq([0x50,0x4B,0x05,0x06]))return T('application/zip','zip','other');
   if(asc('BZh')&&b[3]>=0x31&&b[3]<=0x39&&eq([0x31,0x41,0x59,0x26,0x53,0x59],4))return T('application/x-bzip2','bz2','other');
   if(eq([0xFD,0x37,0x7A,0x58,0x5A,0x00]))return T('application/x-xz','xz','other');
   if(eq([0x28,0xB5,0x2F,0xFD]))return T('application/zstd','zst','other');
   if(eq([0x00,0x61,0x73,0x6D,0x01,0x00,0x00,0x00]))return T('application/wasm','wasm','other');
-  if(asc('ustar',257))return T('application/x-tar','tar','other');
+  if(asc('ustar',257)&&(b[262]===0||eq([32,32,0],262)))return T('application/x-tar','tar','other');
   if(asc('MThd')&&n>=14&&b[4]===0&&b[5]===0&&b[6]===0&&b[7]===6)return T('audio/midi','mid','other');
   if(asc('FLV')&&n>=9&&b[3]===1)return T('video/x-flv','flv','other');
   if(eq([0x7F,0x45,0x4C,0x46]))return T('application/x-elf','elf','other');
@@ -1000,7 +1014,7 @@ function sniff(b){
   if((eq([0x00,0x01,0x00,0x00])||asc('OTTO'))&&n>=12){const tables=(b[4]<<8)|b[5];if(tables>=1&&tables<=64)return b[0]===0x4F?T('font/otf','otf','other'):T('font/ttf','ttf','other')}
   if(asc('8BPS')&&n>=6&&b[4]===0&&b[5]===1)return T('image/vnd.adobe.photoshop','psd','other');
   const head=new TextDecoder('utf-8').decode(b.subarray(0,512));
-  if(/^\uFEFF?\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)?(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head))return T('image/svg+xml','svg','image');
+  if(/^\uFEFF?\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)?(<!DOCTYPE svg[^>]*>\s*)?<svg(?:[\s>]|\/>)/i.test(head))return T('image/svg+xml','svg','image');
   return null;
 }
 function tryUtf8(bytes){
@@ -1164,8 +1178,8 @@ function needsBackgroundTask(request){
   if(request.input.length<WORKER_THRESHOLD)return false;
   if(request.type==='format'){
     const o=request.opts;
-    // A prefix or an unchanged string needs no cross-thread copy, even for big files.
-    if(o.datauri||(!o.urlsafe&&!o.nopad&&!o.wrap))return false;
+    // 添加前缀或去掉末尾填充无需跨线程复制整个文件。
+    if(o.datauri||(!o.urlsafe&&!o.wrap))return false;
   }
   return true;
 }

@@ -1021,12 +1021,8 @@ function nextThreatStamp() {
   if (thrStamp >= 0x7fffffff) { thrMark.fill(0); thrStamp = 0; }
   return ++thrStamp;
 }
-/* ⑥ 滑动窗口版：逐窗维护（己方子数, 空点数, 对方子数）三个计数，窗口滑动
-   每步只读 2 格（旧版每窗重读 5 格）。命中「4 子 + 1 空」时才回扫 5 格定位
-   那个空格——命中本身是稀有事件，均摊成本可忽略。cs+ce+co 恒等于 5，
-   故 cs===4 && ce===1 已蕴含 co===0，与旧版 (ok && c===4) 完全等价。
-   新增 need 参数：调用方只关心「>0」或「>=2」时提前收工（默认仍返回精确总数，
-   兼容 selfTest 的精确断言）。 */
+/* 窗口只维护己方子数。恰好四子时回扫定位唯一空点；若余下一格是对手棋子，
+   就没有空点可计。need 允许在找到足够多的不同成五点时提前返回。 */
 function fiveThreatCount(b, side, need, capture) {
   const NEED = need === undefined ? Infinity : need;
   if (capture) capture[0] = -1;
@@ -1035,13 +1031,10 @@ function fiveThreatCount(b, side, need, capture) {
   if (AI_FAST_LEAF) {
     for (let li = 0; li < LINES.length; li++) {
       const line = LINES[li], len = line.length;
-      let cs = 0, ce = 0, co = 0;
-      for (let k = 0; k < 5; k++) {
-        const v = b[line[k]];
-        if (v === side) cs++; else if (v === EMPTY) ce++; else co++;
-      }
+      let cs = 0;
+      for (let k = 0; k < 5; k++) cs += +(b[line[k]] === side);
       for (let st = 0; ; st++) {
-        if (cs === 4 && ce === 1) {
+        if (cs === 4) {
           for (let k = 0; k < 5; k++) {
             const c = line[st + k];
             if (b[c] === EMPTY) {
@@ -1055,9 +1048,7 @@ function fiveThreatCount(b, side, need, capture) {
           }
         }
         if (st + 5 >= len) break;
-        const vo = b[line[st]], vn = b[line[st + 5]];
-        if (vo === side) cs--; else if (vo === EMPTY) ce--; else co--;
-        if (vn === side) cs++; else if (vn === EMPTY) ce++; else co++;
+        cs += (b[line[st + 5]] === side) - (b[line[st]] === side);
       }
     }
     return n;
@@ -3090,8 +3081,9 @@ function updateSoundUI() {
 const THEME_COLOR = { light: '#F5F3F8', dark: '#100D16' };   // 与 --bg / 深色顶栏 --bg2 一致
 /* 即使存储不可写，本页手选的主题也优先于系统偏好。 */
 let themeChoice = null;
-function loadTheme() {
-  const t = store.get('theme', null);
+function loadTheme(sync = false) {
+  const t = store.get('theme', null, sync ? false : null);
+  if (t === false) return;
   themeChoice = t === 'light' || t === 'dark' ? t : null;
   applyTheme(themeChoice || systemTheme());
 }
@@ -3182,8 +3174,12 @@ function restoreSession(raw) {
       moves.push({ i, p, x, y });
     }
     /* 校验通过后再改动运行时状态，避免半途失败留下脏局面。 */
-    S.mode = s.mode; S.diff = s.diff; S.side = s.side;
-    saveSettings(); syncPills();
+    if (S.mode !== s.mode || S.diff !== s.diff || S.side !== s.side) {
+      S.mode = s.mode; S.diff = s.diff; S.side = s.side;
+      /* 别页已换局时只恢复本页界面，不把旧设置写回去。 */
+      if (store.get('session', null) === raw) saveSettings();
+      syncPills();
+    }
     resetBoard(board);
     S.moves = moves;
     for (const m of moves) paintCell(m.i);
@@ -3347,14 +3343,19 @@ function updateStatus() {
 
 /* ---------- 棋谱 ---------- */
 const flashTimers = new Map();
+function playCellAnimation(el, name) {
+  if (el.classList.contains(name)) {
+    el.classList.remove(name);
+    void el.offsetWidth; // 仅重播时需要先让移除动画的样式生效
+  }
+  el.classList.add(name);
+}
 function highlightMoveCell(cellIndex) {
   const el = cellsEl[cellIndex];
   if (!el) return;
   /* 700ms 内再次点击同一手：上一次的定时器会在新动画播到一半时把类摘掉，先取消它 */
   if (flashTimers.has(el)) clearTimeout(flashTimers.get(el));
-  el.classList.remove('flash');
-  void el.offsetWidth;
-  el.classList.add('flash');
+  playCellAnimation(el, 'flash');
   flashTimers.set(el, setTimeout(() => { flashTimers.delete(el); el.classList.remove('flash'); }, 700));
 }
 /* 重开/悔棋后那一手已不在盘上：仍在播的闪框动画会在已清空的格子（或紧接着落在同格的新子）上播完，先全部取消。 */
@@ -3661,7 +3662,7 @@ function tryPlace(x, y) {
   const i = idx(x, y);
   if (S.board[i]) {
     const el = cellsEl[i];
-    if (el) { el.classList.remove('wig'); void el.offsetWidth; el.classList.add('wig'); }
+    if (el) playCellAnimation(el, 'wig');
     return false;
   }
   return doMove(x, y);
@@ -4020,15 +4021,20 @@ function init() {
 
   /* 另一标签页改动偏好、结束对局或清除记录时同步本页状态（key 为 null 表示 clear()）。 */
   window.addEventListener('storage', e => {
-    if (e.key === null || e.key === 'yimoku:theme') loadTheme();
+    if (e.key === null || e.key === 'yimoku:theme') loadTheme(true);
     if (e.key === null || e.key === 'yimoku:accent') {
-      const a = store.get('accent', null);
-      document.documentElement.dataset.accent = ACCENTS.includes(a) ? a : 'purple';
-      syncSwatches();
+      const a = store.get('accent', null, false);
+      if (a !== false) {
+        document.documentElement.dataset.accent = ACCENTS.includes(a) ? a : 'purple';
+        syncSwatches();
+      }
     }
     if (e.key === null || e.key === 'yimoku:sound') {
-      S.sound = store.get('sound', '1') === '1';
-      updateSoundUI();
+      const sound = store.get('sound', '1', false);
+      if (sound !== false) {
+        S.sound = sound === '1';
+        updateSoundUI();
+      }
     }
     if (e.key === null || e.key === 'yimoku:records') {
       refreshRecords(); // 已过期的事件若对应当前值，不应作废本页仍有效的快照

@@ -26,20 +26,34 @@ try {
   worker.onerror = () => { // Worker 挂了：把挂起与后续请求全部无缝回退到主线程
     worker = null;
     for (const p of pending.values()) {
-      (p.kind === 'bitmap' ? fetchBitmap(p.url) : fetchBuffer(p.url)).then(p.resolve, p.reject);
+      (p.kind === 'bitmap' ? fetchBitmap(p.url) : fetchBuffer(p.url, p.cache)).then(p.resolve, p.reject);
     }
     pending.clear();
   };
 } catch { worker = null; }
 
-function request(kind, relUrl) {
+function request(kind, relUrl, cache) {
   const url = assetUrl(relUrl);
-  if (!worker) return kind === 'bitmap' ? fetchBitmap(url) : fetchBuffer(url);
+  if (!worker) return kind === 'bitmap' ? fetchBitmap(url) : fetchBuffer(url, cache);
   return new Promise((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, { kind, url, resolve, reject });
-    worker.postMessage({ id, kind, url });
+    pending.set(id, { kind, url, cache, resolve, reject });
+    worker.postMessage({ id, kind, url, cache });
   });
+}
+
+// 解析失败的 200 响应可能已被永久缓存。只有重新解析成功后才恢复普通读取。
+const invalidBuffers = new Set();
+async function readBuffer(rel, parse) {
+  const buf = await request('buffer', rel, invalidBuffers.has(rel) ? 'reload' : 'default');
+  try {
+    const result = parse(buf);
+    invalidBuffers.delete(rel);
+    return result;
+  } catch (err) {
+    invalidBuffers.add(rel);
+    throw err;
+  }
 }
 
 // catalog
@@ -168,8 +182,7 @@ export function loadGeometry(rel, { retain = false } = {}) {
     return e.promise;
   }
   e = { refs: retain ? 1 : 0, inflight: 1, promise: null };
-  e.promise = request('buffer', rel)
-    .then(buildGeometry)
+  e.promise = readBuffer(rel, buildGeometry)
     .then((g) => { g.userData.url = rel; return g; });
   e.promise.then(
     () => { e.inflight = 0; trim(); },
@@ -202,7 +215,7 @@ const banks = new Map();
 /** 返回 Float32Array：[帧][骨槽][16] */
 export function loadBank(rel, expectedFloats) {
   if (!banks.has(rel)) {
-    const p = request('buffer', rel).then((b) => {
+    const p = readBuffer(rel, (b) => {
       // subarray 越界只会返回短帧，不能等到播放时才发现缺数据。
       if (expectedFloats != null && b.byteLength !== expectedFloats * Float32Array.BYTES_PER_ELEMENT) {
         throw new Error(`动画库长度不符: ${rel}`);

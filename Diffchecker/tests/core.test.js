@@ -2226,3 +2226,87 @@ test('图片像素差异：不透明与半透明像素混排时，检测方向�
   assert.equal(diffPixels(a, b, null, null, rgba), 3);
   assert.deepEqual([...rgba], [255, 200, 1, 255, 127, 127, 127, 255, 7, 18, 29, 255, 0, 0, 0, 255]);
 });
+
+test('表格忽略空白时，共有列中的纯空白按空单元格判断增删', () => {
+  const grid = v => ({ rows: [[{ v: 'id' }, { v }, { v: 'end' }]] });
+  const old = { ...excel.opts };
+  try {
+    Object.assign(excel.opts, { mode: 'rows', ignoreWs: true, sortRows: false });
+    const cell = (a, b) => excel.compare(grid(a), grid(b)).rows[0].cells[1];
+    assert.equal(cell('value', ' \t').st, 'cdel');
+    assert.equal(cell(' \t', 'value').st, 'cins');
+    assert.equal(cell(' \t', '').st, 'eq');
+    excel.opts.ignoreWs = false;
+    assert.equal(cell('value', ' \t').st, 'chg');
+  } finally { Object.assign(excel.opts, old); }
+});
+
+test('表格同时忽略大小写和统一日期时，T 与 t 分隔的时间等价', () => {
+  const old = { ...excel.opts };
+  try {
+    const lower = '2024-03-05t09:30:00.120';
+    Object.assign(excel.opts, { normDates: true, ignoreCase: false });
+    assert.equal(excel.normalize(lower), lower);
+    excel.opts.ignoreCase = true;
+    assert.equal(excel.normalize(lower), '2024-03-05 09:30:00.12');
+    assert.equal(excel.normalize('2024-03-05T09:30:00.120'), excel.normalize(lower));
+    assert.equal(excel.normalize('2024-03-05t00:00'), '2024-03-05');
+    assert.equal(excel.normalize('2024-03-05t24:00'), '2024-03-05t24:00');
+    excel.opts.normDates = false;
+    assert.equal(excel.normalize(lower), lower);
+  } finally { Object.assign(excel.opts, old); }
+});
+
+test('CSV 按字段截取时保留多行、连续转义引号、字面引号和行尾空字段', () => {
+  const long = '长😀'.repeat(20000);
+  const source = `"${long}\r\n""""",a""b,\r\n"",${long},""""`;
+  const { rows } = excel.scanCsv(source, ',', true);
+  assert.deepEqual(Array.from(rows, r => Array.from(r)), [[long + '\r\n""', 'a""b', ''], ['', long, '"']]);
+});
+
+test('文本排序后仍按忽略规则配对，比较键相同的行按原文排序', () => {
+  const result = text.computeDiff('z id old\na!\na', 'z id new\na\nb extra\na!', {
+    sort: true, hideWs: true, rules: ['!', 'old'],
+  });
+  assert.deepEqual(Array.from(result.A), ['a', 'a!', 'z id old']);
+  assert.deepEqual(Array.from(result.B), ['a', 'a!', 'b extra', 'z id new']);
+  const change = result.blocks.find(b => b.type === 'chg');
+  assert.deepEqual(Array.from(change.pairs, p => [p.l, p.r]), [[null, 2], [2, 3]]);
+});
+
+test('图片区域检测：完整扫描和提前停止均保留输入掩码', () => {
+  const mask = Uint8Array.of(1, 1, 0, 0, 0, 0, 1), original = mask.slice();
+  const rect = { x0: 0, y0: 0, x1: 7, y1: 1 };
+  const opts = { minBlobArea: 1, maxBlobAreaFraction: 1 };
+  for (const radius of [0, 1]) {
+    assert.equal(img.detect(mask, 7, 1, opts, rect, radius, [], 1), false);
+    assert.deepEqual(mask, original);
+    const out = [];
+    assert.equal(img.detect(mask, 7, 1, opts, rect, radius, out), true);
+    assert.deepEqual(out.map(r => r.px), [2, 1]);
+    assert.deepEqual(mask, original);
+  }
+});
+
+test('图片区域检测：递归拆分后继续扫描其余连通块', () => {
+  const mask = new Uint8Array(40);
+  mask.fill(1, 2, 4); mask[6] = mask[11] = mask[26] = mask[31] = 1;
+  const rect = { x0: 1, y0: 0, x1: 35, y1: 1 }, out = [];
+  img.detect(mask, 40, 1, { minBlobArea: 1, maxBlobAreaFraction: 0.075 }, rect, 4, out);
+  assert.deepEqual(out.map(r => [r.x, r.px]), [[2, 2], [6, 1], [11, 1], [26, 1], [31, 1]]);
+});
+
+test('表格切换忽略空白时立即刷新已载入的预览和行列数', () => {
+  const code = between(script('excel-compare.html'), "document.querySelectorAll('.switch[data-opt]').forEach(sw=>sw.onclick", 'function syncUI()');
+  const sw = { dataset: { opt: 'ignoreWs' } }, calls = [];
+  const ctx = {
+    document: { querySelectorAll: () => [sw] }, opts: { ignoreWs: false }, WB: { A: {}, B: null }, RES: null,
+    saveOpts() {}, syncUI() {}, renderDetails(side) { calls.push(side); }, run() { calls.push('compare'); },
+  };
+  vm.runInNewContext(code, ctx);
+  sw.onclick();
+  assert.deepEqual(calls, ['A']);
+  ctx.WB.B = ctx.RES = {};
+  sw.onclick();
+  assert.deepEqual(calls, ['A', 'A', 'B', 'compare']);
+});

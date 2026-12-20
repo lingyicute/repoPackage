@@ -165,12 +165,21 @@ export function loadParts(meshes) {
 
 // 骨架
 let rigPromise = null;
+let reloadRig = false;
 export function loadRig(animInfo) {
   if (!rigPromise) {
-    rigPromise = fetch(assetUrl(animInfo.rig))
+    rigPromise = fetch(assetUrl(animInfo.rig), { cache: reloadRig ? 'reload' : 'default' })
       .then((r) => { if (!r.ok) throw new Error(`骨架加载失败 ${r.status}`); return r.json(); })
-      .then((j) => j.bones);
-    rigPromise.catch(() => { rigPromise = null; });
+      .then(({ bones }) => {
+        // 最后一个骨槽是单位矩阵，不在骨架文件中。
+        if (!Array.isArray(bones) || !bones.length ||
+            (animInfo.slots != null && bones.length + 1 !== animInfo.slots) ||
+            bones.some((b) => !b?.name || !Array.isArray(b.ibm) || b.ibm.length !== 16 || !b.ibm.every(Number.isFinite))) {
+          throw new Error('骨架数据不完整');
+        }
+        return bones;
+      });
+    rigPromise.catch(() => { rigPromise = null; reloadRig = true; });
   }
   return rigPromise;
 }

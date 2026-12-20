@@ -66,15 +66,27 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   baked.sort((a, b) => a.mat - b.mat);
   for (const p of baked) materials[p.mat].tris += p.b.idx.length / 3;
 
-  const w = writer(1 << 20);
+  const vertexCount = baked.reduce((n, p) => n + p.b.count, 0);
+  // 面索引是无符号数，按合并后的顶点总数选宽度。
+  const vertexBytes = vertexCount <= 65536 ? 2 : 4;
+  // 骨骼索引有符号，-1 表示没有父骨。计入 IK 和附加骨骼后再选宽度。
+  const boneBytes = bones.length <= 128 ? 1 : bones.length <= 32768 ? 2 : 4;
+  const indexCount = baked.reduce((n, p) => n + p.b.idx.length, 0);
+  // BDEF4 每顶点 12 个浮点数、1 个类型字节、4 个骨骼索引和 1 个边缘倍率。
+  // 给骨架和材质等预留 16 KiB，不够时 writer 仍会扩容。
+  const vertexStride = 53 + 4 * boneBytes;
+  const w = writer(vertexCount * vertexStride + indexCount * vertexBytes + 16384);
+  const boneIndex = boneBytes === 1 ? w.u8 : boneBytes === 2 ? w.u16 : w.u32;
+  const vertexIndex = vertexBytes === 2 ? w.u16 : w.u32;
   w.raw(new TextEncoder().encode('PMX '));
   w.f32(2.0);
   w.u8(8); w.u8(0); w.u8(0);               // 8 个配置字节：UTF-16LE，无附加 UV
-  for (let i = 0; i < 6; i++) w.u8(4);     // 各类索引宽度 4 字节
+  w.u8(vertexBytes); w.u8(4); w.u8(4);    // 顶点、贴图、材质
+  w.u8(boneBytes); w.u8(4); w.u8(4);      // 骨骼、变形、刚体
   for (const s of ['Sky 衣橱', 'SKY Wardrobe', 'Sky outfit export', 'Exported from SKY Wardrobe']) w.str(s);
 
   // 顶点
-  w.u32(baked.reduce((n, p) => n + p.b.count, 0));
+  w.u32(vertexCount);
   const base = [];
   let offset = 0;
   for (const { mesh, b } of baked) {
@@ -105,17 +117,17 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
         }
       }
       w.u8(2);                              // BDEF4
-      w.u32(ids[0]); w.u32(ids[1]); w.u32(ids[2]); w.u32(ids[3]);
+      boneIndex(ids[0]); boneIndex(ids[1]); boneIndex(ids[2]); boneIndex(ids[3]);
       w.f32(ws[0]); w.f32(ws[1]); w.f32(ws[2]); w.f32(ws[3]);
       w.f32(0);                             // 边缘倍率
     }
   }
 
   // 面
-  w.u32(baked.reduce((n, p) => n + p.b.idx.length, 0));
+  w.u32(indexCount);
   baked.forEach(({ b }, k) => {
     const off = base[k], idx = b.idx;
-    for (let j = 0; j < idx.length; j++) w.u32(off + idx[j]);
+    for (let j = 0; j < idx.length; j++) vertexIndex(off + idx[j]);
   });
 
   // 贴图表
@@ -144,15 +156,15 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   for (const b of bones) {
     w.str(b.name); w.str(b.name);
     b.pos.forEach(w.f32);
-    w.u32(b.parent >= 0 ? b.parent : 0xffffffff);
+    boneIndex(b.parent);
     w.u32(0);
     w.u16(0x001e | (b.ik ? 0x0020 : 0));        // 可旋转/移动/显示/操作（+IK）
     [0, 0, 0].forEach(w.f32);                   // 连接偏移
     if (b.ik) {
-      w.u32(b.ik.target); w.u32(b.ik.loop); w.f32(b.ik.limit);
+      boneIndex(b.ik.target); w.u32(b.ik.loop); w.f32(b.ik.limit);
       w.u32(b.ik.links.length);
       for (const l of b.ik.links) {
-        w.u32(l.bone);
+        boneIndex(l.bone);
         if (l.min) { w.u8(1); l.min.forEach(w.f32); l.max.forEach(w.f32); } else w.u8(0);
       }
     }
@@ -161,7 +173,7 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   w.u32(0);                                     // 变形
   w.u32(1); w.str('Default'); w.str('Default'); w.u8(0); // 显示帧
   w.u32(bones.length);
-  bones.forEach((_, i) => { w.u8(0); w.u32(i); });
+  bones.forEach((_, i) => { w.u8(0); boneIndex(i); });
   w.u32(0); w.u32(0);                           // 刚体 / 约束
 
   const files = [{ name: 'model.pmx', data: w.out() }, ...[...textureFiles.values()].map((t) => ({ name: t.file, data: t.data }))];

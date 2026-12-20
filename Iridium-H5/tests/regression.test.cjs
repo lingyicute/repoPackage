@@ -554,7 +554,9 @@ test('a closed window restores its tabs, pinned state and active tab from anothe
   await second.evaluate(() => {
     go(cur(), 'chrome://about/'); go(cur(), 'chrome://version/');
     const firstTab = cur(); firstTab.pinned = true;
-    newTab('chrome://flags/'); activate(firstTab); saveSession();
+    const background = newTab('chrome://flags/');
+    groups.work = { id: 'work', name: 'Work', color: 'blue', collapsed: true };
+    background.group = 'work'; activate(firstTab);
     closeWindow();
   });
   await page.waitForFunction(() => WM.wins.length === 1);
@@ -562,10 +564,11 @@ test('a closed window restores its tabs, pinned state and active tab from anothe
   await page.waitForFunction(() => WM.wins.length === 2, null, { timeout: 3000 });
   const restored = await windowFrame(page, 1);
   assert.deepEqual(await restored.evaluate(() => ({
-    urls: tabs.map(x => x.url), pinned: tabs[0].pinned, active: cur().url, history: tabs[0].hist.map(h => h.url)
+    urls: tabs.map(x => x.url), pinned: tabs[0].pinned, active: cur().url, history: tabs[0].hist.map(h => h.url),
+    hidden: tabs[1].el.classList.contains('gcol'), saved: store.get(GK, {}).work.collapsed
   })), {
     urls: ['chrome://version/', 'chrome://flags/'], pinned: true, active: 'chrome://version/',
-    history: ['chrome://newtab/', 'chrome://about/', 'chrome://version/']
+    history: ['chrome://newtab/', 'chrome://about/', 'chrome://version/'], hidden: true, saved: true
   });
 });
 
@@ -1338,4 +1341,91 @@ test('navigating after going back discards only the forward branch', async t => 
     goFwd(tab);
     return [tab.idx, tab.hist.map(h => h.url), snapshot.hist.at(-1).url];
   }), [2, ['chrome://newtab/', 'chrome://about/', 'chrome://history/'], 'chrome://version/']);
+});
+
+test('reopening a tab keeps its position within a surviving group', async t => {
+  const { frame } = await desktop(t);
+  assert.deepEqual(await frame.evaluate(() => {
+    newTab('chrome://version/');
+    newTab('chrome://about/');
+    groups.g = { id: 'g', name: 'G', color: 'blue' };
+    tabs.forEach(tab => tab.group = 'g');
+    renderTabs();
+    const order = tabs.map(tab => tab.url);
+    return [1, 0, 2].map(i => {
+      closeTab(tabs[i]);
+      restoreClosed(closedStack.at(-1));
+      return [tabs.indexOf(cur()), groups.g.el.nextSibling === tabs[0].el,
+        store.get(SK, []).every((s, j) => s.g === 'g' && s.url === order[j])];
+    });
+  }), [[1, true, true], [0, true, true], [2, true, true]]);
+});
+
+test('group rendering visits tabs a bounded number of times across many groups', async t => {
+  const { frame } = await desktop(t);
+  const state = await frame.evaluate(() => {
+    while (tabs.length < 24) newTab('about:blank', { bg: true, deferRender: true });
+    renderTabs();
+    let reads = 0;
+    tabs.forEach((tab, i) => {
+      const id = 'g' + Math.floor(i / 2);
+      groups[id] = { id, color: 'blue', collapsed: i > 1 };
+      Object.defineProperty(tab, 'group', { get() { reads++; return id; } });
+    });
+    groups.empty = { id: 'empty', color: 'grey' };
+    renderGroups();
+    return { reads, count: tabs.length, groups: Object.keys(groups).length,
+      aligned: tabs.every((tab, i) => i % 2 || groups[tab.group].el.nextSibling === tab.el),
+      hidden: tabsEl.querySelectorAll('.gcol').length };
+  });
+  assert.equal(state.groups, 12);
+  assert.equal(state.aligned, true);
+  assert.equal(state.hidden, 22);
+  assert.ok(state.reads <= 5 * state.count, `${state.reads} group reads for ${state.count} tabs`);
+});
+
+test('batch adoption renders and saves only the completed tab strip', async t => {
+  const { page, frame } = await desktop(t);
+  await frame.evaluate(() => {
+    const render = renderTabs, set = store.set;
+    window.counts = { renders: 0, sessions: 0, groups: 0 };
+    renderTabs = () => { counts.renders++; render(); };
+    store.set = (k, v) => {
+      if (k === SK) counts.sessions++;
+      if (k === GK) counts.groups++;
+      set(k, v);
+    };
+  });
+  await page.evaluate(() => {
+    const group = { id: 'work', color: 'blue', name: 'G' };
+    WM.wins[0].ifr.contentWindow.postMessage({ iri: 1, t: 'adopt', tabs: [
+      { url: 'chrome://version/', pinned: true },
+      { url: 'chrome://about/', group, active: true },
+      { url: 'chrome://history/', group }
+    ] }, location.origin);
+  });
+  await frame.waitForFunction(() => tabs.length === 4);
+  assert.deepEqual(await frame.evaluate(() => store.get(SK, []).map(s => [s.url, s.active, s.g || ''])), [
+    ['chrome://version/', false, ''], ['chrome://newtab/', false, ''],
+    ['chrome://about/', true, 'work'], ['chrome://history/', false, 'work']
+  ]);
+  assert.deepEqual(await frame.evaluate(() => counts), { renders: 1, sessions: 1, groups: 1 });
+});
+
+test('appending ordinary background tabs skips the pinned scan but indexed inserts respect pins', async t => {
+  const { frame } = await desktop(t);
+  assert.deepEqual(await frame.evaluate(() => {
+    const pin = cur();
+    let reads = 0;
+    Object.defineProperty(pin, 'pinned', { get() { reads++; return true; } });
+    const opt = { bg: true, deferRender: true };
+    restoringSession = true;
+    try {
+      const last = newTab('about:blank', opt);
+      const appendReads = reads;
+      const middle = newTab('about:blank', { ...opt, index: 0 });
+      renderTabs();
+      return [appendReads, tabs[0] === pin, tabs[1] === middle, tabs[2] === last];
+    } finally { restoringSession = false; }
+  }), [0, true, true, true]);
 });

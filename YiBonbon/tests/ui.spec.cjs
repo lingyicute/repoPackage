@@ -187,23 +187,25 @@ const MULBERRY = Core.mulberry32.toString();
   await page.waitForTimeout(100);
   assert.equal(await page.locator('[data-act="help"]:focus').count(), 1);
 
-  // 6) 通关动画期间打开清除记录弹窗，结算不能覆盖它，也不能读取已清除的成绩
-  for (const clear of [true, false]) {
+  // 6) 通关动画期间，结算不能覆盖菜单、确认框或读取已清除的成绩
+  for (const action of ['menu', 'confirm', 'clear']) {
     await page.reload();
     await page.click('#readyBtn');
-    await page.evaluate(({ n, solution, clear }) => {
+    await page.evaluate(({ n, solution, action }) => {
       const cells = document.querySelectorAll('.cell');
       solution.forEach((x, r) => {
         const c = cells[r * n + x];
         c.click(); c.click();
       });
       document.querySelector('#menuBtn').click();
+      if (action === 'menu') return;
       document.querySelector('[data-act="clear"]').click();
-      if (clear) document.querySelector('#dActions .filled').click();
-    }, { ...puzzle, clear });
+      if (action === 'clear') document.querySelector('#dActions .filled').click();
+    }, { ...puzzle, action });
     await page.waitForTimeout(1800);  // 等待 6×6 结算回调（1540 ms）
-    assert.equal(await page.locator('#scrim.open').count(), clear ? 0 : 1);
-    if (!clear) assert.equal(await page.locator('#dTitle').textContent(), '清除记录');
+    assert.equal(await page.locator('#scrim.open').count(), action === 'confirm' ? 1 : 0);
+    if (action === 'menu') assert.equal(await page.locator('[data-act="help"]:focus').count(), 1);
+    if (action === 'confirm') assert.equal(await page.locator('#dTitle').textContent(), '清除记录');
   }
 
   // 旧页面切换主题不能恢复另一页已清除的成绩
@@ -218,6 +220,20 @@ const MULBERRY = Core.mulberry32.toString();
   await page.click('#menuBtn');
   await page.click('[data-act="records"]');
   assert.equal(await page.locator('.rec-row .v b').count(), 0);
+
+  // 读取失败不等于没有存档；此时修改设置不能用默认值覆盖已有成绩。
+  await page.reload();
+  const saved = await page.evaluate(() => {
+    const key = 'yibonbon.web.v1';
+    const value = JSON.stringify({ records: { easy: { time: 1234, wins: 5 } } });
+    localStorage.setItem(key, value);
+    const get = Storage.prototype.getItem;
+    Storage.prototype.getItem = () => { throw new Error('read failed'); };
+    document.querySelector('#themeBtn').click();
+    Storage.prototype.getItem = get;
+    return localStorage.getItem(key) === value;
+  });
+  assert.ok(saved, '读取失败时保留原存档');
 
   // 无法持久化时，连续通关仍应累计本页的成绩
   await page.reload();

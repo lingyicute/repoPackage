@@ -30,23 +30,26 @@ self.addEventListener('activate', (e) => {
 // 浏览器禁用存储或缓存损坏时，仍可直接走网络。
 const openSafe = (name) => caches.open(name).catch(() => null);
 // 静态托管有时会用 200 首页代替缺失资源。读写都要检查，避免旧副本一直挡住真实文件。
-const cacheable = (req, res) => res?.status === 200 && res.body !== null &&
+// 直接打开资源地址也是 navigate，只有页面路由允许缓存 HTML。
+const cacheable = (res, allowHtml = false) => res?.status === 200 && res.body !== null &&
   res.headers.get('content-length') !== '0' &&
-  (req.mode === 'navigate' || !/^text\/html(?:\s*;|$)/i.test(res.headers.get('content-type')));
-const matchSafe = async (cache, req) => {
+  (allowHtml || !/^text\/html(?:\s*;|$)/i.test(res.headers.get('content-type')));
+const matchSafe = async (cache, req, allowHtml = false) => {
   const hit = await cache?.match(req).catch(() => null);
-  return cacheable(req, hit) ? hit : null;
+  return cacheable(hit, allowHtml) ? hit : null;
 };
 const putSafe = (cache, event, res) => {
   // 响应可以立即交给页面，但写入完成前不能让浏览器终止 Worker。
-  if (cache && cacheable(event.request, res)) event.waitUntil(cache.put(event.request, res.clone()).catch(() => {}));
+  if (cache && cacheable(res)) event.waitUntil(cache.put(event.request, res.clone()).catch(() => {}));
 };
 
 const cacheFirst = async (event) => {
   const req = event.request;
   const cache = await openSafe(IMMUTABLE);
-  const hit = await matchSafe(cache, req);
-  if (hit) return hit;
+  if (req.cache !== 'reload') {
+    const hit = await matchSafe(cache, req);
+    if (hit) return hit;
+  }
   const res = await fetch(req);
   putSafe(cache, event, res);
   return res;
@@ -59,7 +62,7 @@ const staleWhileRevalidate = async (event) => {
   if (hit) {
     // 页面读取的是旧副本，后台响应只有缓存一个消费者。
     event.waitUntil(fetch(req).then((res) => {
-      if (cacheable(req, res)) return cache.put(req, res);
+      if (cacheable(res)) return cache.put(req, res);
     }).catch(() => {}));
     return hit;
   }
@@ -68,23 +71,23 @@ const staleWhileRevalidate = async (event) => {
   return res;
 };
 
-const networkFirst = async (event) => {
+const networkFirst = async (event, allowHtml = false) => {
   const req = event.request;
   const opening = openSafe(MUTABLE);
   let res;
   try {
     res = await fetch(req);
   } catch (err) {
-    const hit = await matchSafe(await opening, req);
+    const hit = await matchSafe(await opening, req, allowHtml);
     if (hit) return hit;
     throw err;
   }
-  if (cacheable(req, res)) {
+  if (cacheable(res, allowHtml)) {
     const copy = res.clone();
     event.waitUntil(opening.then((cache) => cache?.put(req, copy)).catch(() => {}));
   } else if (res.ok || res.status >= 500) {
     // 物品表收到 HTML 回退页或空响应时也用旧副本，不掩盖 404。
-    return (await matchSafe(await opening, req)) ?? res;
+    return (await matchSafe(await opening, req, allowHtml)) ?? res;
   }
   return res;
 };
@@ -99,5 +102,5 @@ self.addEventListener('fetch', (e) => {
   if (HASHED.test(path)) e.respondWith(cacheFirst(e));
   else if (SWR.test(path)) e.respondWith(staleWhileRevalidate(e));
   else if (CATALOG.test(path)) e.respondWith(networkFirst(e));
-  else if (request.mode === 'navigate') e.respondWith(networkFirst(e));
+  else if (request.mode === 'navigate') e.respondWith(networkFirst(e, true));
 });
