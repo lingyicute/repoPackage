@@ -89,6 +89,18 @@ def parse_sysctl(text):
     return {"values": values, "meta": meta}, ""
 
 
+def lookup_sysctl_values(values, key):
+    """在已校验的快照中匹配一条规则。"""
+    if not values:
+        return {}
+    if "*" in key:
+        # 仅匹配单个非空键段（与 /proc/sys/* 不跨目录一致），避免匹配空段或多层子键。
+        pat = re.compile("^" + r"\.".join(
+            r"[^.]+" if part == "*" else re.escape(part) for part in key.split(".")
+        ) + "$")
+        return {k: v for k, v in values.items() if pat.match(k)}
+    return {key: values[key]} if key in values else {}
+
 def _reject_json_constant(token):
     raise ValueError(f"不允许非标准 JSON 常量：{token}")
 
@@ -113,6 +125,8 @@ def parse_lsblk(text):
     try:
         j = json.loads(text[start:end + 1], parse_constant=_reject_json_constant,
                        parse_float=_parse_finite_float)
+    except RecursionError as e:
+        last_err = e
     except ValueError as e:
         last_err = e
         # 终端提示符中若恰巧含有 { 或 }，从每个 { 起尝试解码首个完整 JSON 对象
@@ -127,6 +141,9 @@ def parse_lsblk(text):
                     # 提示符或先前命令可能也包含 JSON；跳过非 lsblk 对象继续找。
                     if _lsblk_data_ok(cand):
                         break
+            except RecursionError as e:
+                last_err = e
+                break
             except ValueError:
                 pass
             pos = text.find("{", pos + 1)
@@ -363,18 +380,16 @@ class HostData:
 
     def sysctl_lookup(self, key):
         """按 sysctl 键（可含 * 通配符）查找。返回 {具体键: 值}。"""
-        values = self.sysctl_values
-        if not values:
-            return {}
-        if "*" in key:
-            # 仅匹配单个非空键段（与 /proc/sys/* 不跨目录一致），避免匹配空段或多层子键。
-            pat = re.compile("^" + r"\.".join(
-                r"[^.]+" if part == "*" else re.escape(part) for part in key.split(".")
-            ) + "$")
-            return {k: v for k, v in values.items() if pat.match(k)}
-        return {key: values[key]} if key in values else {}
+        return lookup_sysctl_values(self.sysctl_values, key)
 
     # -- 修改 ------------------------------------------------------------
+    def copy_for_wizard(self):
+        """向导只通过 set 整步替换数据、mark_done 更新元信息，未改动的步骤只读共享。"""
+        payload = self.payload.copy()
+        if isinstance(payload.get("steps"), dict):
+            payload["steps"] = payload["steps"].copy()
+        return HostData(payload)
+
     def set(self, key, data):
         now = int(time.time())
         if not isinstance(self.payload.get("steps"), dict):
@@ -397,7 +412,7 @@ class HostData:
             with open(path) as f:
                 payload = json.load(f, parse_constant=_reject_json_constant,
                                     parse_float=_parse_finite_float)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return cls()
         return cls(payload if _payload_ok(payload) else None)
 

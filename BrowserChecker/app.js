@@ -188,7 +188,7 @@ const app = createApp({
     };
 
     // 安全上下文和网站来源是两个条件。本地文件可以是安全上下文。
-    const getSkipReason = (feature) => {
+    const getSkipReason = (feature, policyNames = {}) => {
       if (feature.siteOrigin && (isFileOrigin.value || isOpaqueOrigin.value)) {
         return isFileOrigin.value
           ? 'file:// 本地页面没有可用于该 API 的网站来源'
@@ -206,8 +206,10 @@ const app = createApp({
           const policy = optionalValue(document, property);
           try {
             if (!hasMethods(policy, ['features', 'allowsFeature'])) continue;
-            const known = policy.features();
+            const cached = policyNames[property];
+            const known = cached && cached.policy === policy ? cached.names : policy.features();
             if (!Array.isArray(known)) continue;
+            if (!cached || cached.policy !== policy) policyNames[property] = { policy, names: known };
             const isDenied = (name) => known.includes(name) && policy.allowsFeature(name) === false;
             if (anyPolicies.some(isDenied) ||
                 (feature.policiesAll && feature.policiesAll.length > 0 && feature.policiesAll.every(isDenied))) {
@@ -436,7 +438,7 @@ const app = createApp({
     };
 
     const supportsCSS = (...args) => hasMethods(window.CSS, ['supports']) &&
-      !!window.CSS.supports(...args);
+      window.CSS.supports(...args) === true;
 
     // canPlayType 返回浏览器对具体媒体类型的判断，不代表已播放样本。
     const canPlay = (elementName, types) => {
@@ -478,6 +480,7 @@ const app = createApp({
               const canvas = document.createElement('canvas');
               return typeof canvas.getContext === 'function' ? canvas.getContext(type) : null;
             } catch (e) {
+              if (type === 'webgl2' && e && (e.name === 'SecurityError' || e.name === 'NotAllowedError')) throw e;
               return null;
             }
           };
@@ -561,12 +564,12 @@ const app = createApp({
         { name: 'MediaSession API', test: () => hasMethods(navigator.mediaSession, ['setActionHandler']) },
         { name: 'Credential Management API', secure: true, siteOrigin: true, test: () => hasMethods(navigator.credentials, ['get', 'create']) },
         // --- 针对 Chromium 120-150 新增的新特性检测 ---
-        { name: 'Popover API', test: () => 'popover' in HTMLElement.prototype &&
+        { name: 'Popover API', test: () => hasProperty(HTMLElement.prototype, 'popover') &&
           hasMethods(HTMLElement.prototype, ['showPopover', 'hidePopover', 'togglePopover']) },
         { name: 'View Transitions API', test: () => typeof document.startViewTransition === 'function' },
         { name: 'CSS light-dark()', test: () => supportsCSS('color: light-dark(white, black)') },
         { name: 'Speculation Rules API', skipOnIOS: true, test: () => typeof HTMLScriptElement !== 'undefined' &&
-          hasMethods(HTMLScriptElement, ['supports']) && !!HTMLScriptElement.supports('speculationrules') },
+          hasMethods(HTMLScriptElement, ['supports']) && HTMLScriptElement.supports('speculationrules') === true },
         // Baseline 2026 / ECMAScript 2026 新增能力：仅探测稳定、无需权限的接口，不执行导航或设备操作。
         { name: 'Navigation API', test: () => hasMethods(window.navigation, ['navigate', 'entries']) },
         { name: 'Math.sumPrecise()', test: () => typeof Math === 'object' && !!Math &&
@@ -625,7 +628,7 @@ const app = createApp({
           (typeof window.Element === 'function' && hasProperty(window.Element.prototype, 'onscrollend')) },
         { name: 'URLPattern API', test: () => typeof window.URLPattern === 'function' },
         { name: 'Import Maps', test: () => typeof HTMLScriptElement !== 'undefined' &&
-          hasMethods(HTMLScriptElement, ['supports']) && !!HTMLScriptElement.supports('importmap') },
+          hasMethods(HTMLScriptElement, ['supports']) && HTMLScriptElement.supports('importmap') === true },
         { name: 'OffscreenCanvas', test: () => typeof window.OffscreenCanvas === 'function' },
         { name: 'Web Crypto API', secure: true, test: () => hasMethods(window.crypto, ['getRandomValues', 'randomUUID']) &&
           hasMethods(window.crypto.subtle, ['digest', 'encrypt']) },
@@ -648,8 +651,10 @@ const app = createApp({
       ];
 
       // 检测每项功能并记录结果（支持异步检测）
+      // 每轮只缓存策略名称，仍逐项查询是否允许，并保留旧接口回退。
+      const policyNames = Object.create(null);
       const results = await Promise.all(features.map(async (feature) => {
-        const skipReason = getSkipReason(feature);
+        const skipReason = getSkipReason(feature, policyNames);
         if (skipReason) {
           return { name: feature.name, supported: false, skipped: true, reason: skipReason };
         }

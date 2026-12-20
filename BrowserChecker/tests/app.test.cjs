@@ -975,7 +975,12 @@ test('Popover, CSS, Intl, URL, Speculation Rules and Screen Orientation reject i
   const noop = () => {};
   Object.assign(h.context.HTMLElement.prototype, { showPopover: noop, hidePopover: noop, togglePopover: noop });
   const find2 = await detect(h);
-  assert.equal(find2('Popover API').supported, true);
+  assert.equal(find2('Popover API').supported, false);
+  Object.defineProperty(h.context.HTMLElement.prototype, 'popover', {
+    get() { throw new TypeError('Illegal invocation'); }
+  });
+  const find3 = await detect(h);
+  assert.equal(find3('Popover API').supported, true);
 });
 
 test('non-callable API placeholders are not reported as usable capabilities', async () => {
@@ -1360,4 +1365,52 @@ test('storage cleanup removes probe keys when post-write getItem throws and Inde
   m3.read.onerror();
   assert.equal((await pending3).skipped, true);
   assert.equal(h3.timers.size, 0);
+});
+
+test('denied WebGL 2 is skipped even when WebGL 1 is available', async () => {
+  for (const name of ['SecurityError', 'NotAllowedError', 'TypeError']) {
+    const h = harness();
+    const attempts = [];
+    h.context.document.createElement = () => ({
+      getContext(type) {
+        attempts.push(type);
+        if (type === 'webgl2') throw { name };
+        return { getExtension: () => null };
+      }
+    });
+    const find = await detect(h);
+    const result = find('WebGL 2.0');
+    assert.equal(result.supported, false);
+    assert.equal(result.skipped, name !== 'TypeError', name);
+    assert.deepEqual(attempts, name === 'TypeError' ? ['webgl2', 'webgl'] : ['webgl2']);
+  }
+});
+
+test('CSS and script support queries require a boolean true', async () => {
+  for (const value of ['false', {}, 1, true]) {
+    const h = harness();
+    h.context.window.CSS.supports = h.context.HTMLScriptElement.supports = () => value;
+    const find = await detect(h);
+    for (const name of ['CSS Grid', 'CSS :has() 选择器', 'Import Maps', 'Speculation Rules API']) {
+      assert.equal(find(name).supported, value === true, name);
+    }
+  }
+});
+
+test('policy names are enumerated once per detection but decisions remain feature-specific', async () => {
+  const h = harness();
+  let calls = 0;
+  let names = ['usb', 'payment'];
+  h.context.document.permissionsPolicy = {
+    features() { calls++; return names; },
+    allowsFeature: name => name !== 'usb'
+  };
+  const first = await detect(h);
+  assert.equal(first('WebUSB').skipped, true);
+  assert.equal(first('Payment Request API').skipped, false);
+  assert.equal(calls, 1);
+  names = [];
+  const second = await detect(h);
+  assert.equal(second('WebUSB').skipped, false);
+  assert.equal(calls, 2);
 });

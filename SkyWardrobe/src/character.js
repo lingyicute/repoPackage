@@ -1,6 +1,6 @@
 // 角色：按槽位管理已穿戴的部件，负责加载、复用、摆放和换装动画。
 import * as THREE from 'three';
-import { loadGeometry, releaseGeometry, loadBank } from './assets.js';
+import { loadGeometry, releaseGeometry, loadBank, retryTexture } from './assets.js';
 import { getMaterial } from './materials.js';
 import { AnimPlayer } from './anim.js';
 import { MODEL_SCALE, SLOT_ORDER } from './config.js';
@@ -42,7 +42,9 @@ export class Character {
 
   #ensurePoses() {
     if (!this.poses) {
-      this.poses = loadBank(this.animInfo.poses.url).then((bank) => this.player.setRest(bank, this.restFrame));
+      const { url, names } = this.animInfo.poses;
+      this.poses = loadBank(url, (names?.length ?? 2) * this.player.stride)
+        .then((bank) => this.player.setRest(bank, this.restFrame));
       this.poses.catch(() => { this.poses = null; });
     }
     return this.poses;
@@ -51,7 +53,9 @@ export class Character {
   /** 预加载换装动作（一个 1 MB 左右的文件），空闲时调用 */
   warmUp() {
     if (!this.acts) {
-      this.acts = loadBank(this.animInfo.acts.url);
+      const { url, clips } = this.animInfo.acts;
+      const frames = Math.max(...Object.values(clips).map(({ start, frames }) => start + frames));
+      this.acts = loadBank(url, frames * this.player.stride);
       this.acts.catch(() => { this.acts = null; });
     }
     return this.acts;
@@ -117,7 +121,14 @@ export class Character {
     const before = this.parts.size;
     const requests = SLOT_ORDER.map((slot) => {
       const item = worn[slot];
-      if (item && !item.none) return this.wear(slot, item);
+      if (item && !item.none) {
+        if (this.parts.get(slot)?.item !== item) return this.wear(slot, item);
+        // 保留未变的网格，仍要取消在途替换，并重试上下文恢复失败的贴图。
+        this.cancelWear(slot);
+        retryTexture(item.diffuse);
+        retryTexture(item.light);
+        return true;
+      }
       this.cancelWear(slot);
       this.#unmount(slot);
       return true;

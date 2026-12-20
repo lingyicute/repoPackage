@@ -200,9 +200,15 @@ function trim() {
 // 动画库
 const banks = new Map();
 /** 返回 Float32Array：[帧][骨槽][16] */
-export function loadBank(rel) {
+export function loadBank(rel, expectedFloats) {
   if (!banks.has(rel)) {
-    const p = request('buffer', rel).then((b) => new Float32Array(b));
+    const p = request('buffer', rel).then((b) => {
+      // subarray 越界只会返回短帧，不能等到播放时才发现缺数据。
+      if (expectedFloats != null && b.byteLength !== expectedFloats * Float32Array.BYTES_PER_ELEMENT) {
+        throw new Error(`动画库长度不符: ${rel}`);
+      }
+      return new Float32Array(b);
+    });
     p.catch(() => banks.delete(rel));
     banks.set(rel, p);
   }

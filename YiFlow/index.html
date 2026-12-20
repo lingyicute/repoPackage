@@ -998,31 +998,40 @@
         return { verts, edges, adj, spacing };
       }
 
-      // 剩下的线还能不能从 cur 出发一笔画完？（欧拉通路：连通 + 奇点数为 0，或恰为 2 且 cur 是其一）
-      function canFinish(puzzle, used, cur) {
-        const { verts, edges } = puzzle;
-        const deg = new Int32Array(verts.length);
-        let remaining = 0;
-        edges.forEach(([a, b], e) => { if (!used[e]) { deg[a]++; deg[b]++; remaining++; } });
-        if (!remaining) return true;
-        if (cur < 0 || !deg[cur]) return false;
-        let odd = 0;
-        for (let v = 0; v < deg.length; v++) if (deg[v] & 1) odd++;
-        if (odd > 2 || (odd === 2 && !(deg[cur] & 1))) return false;
-        const seen = new Uint8Array(verts.length), stack = [cur];
+      function remainingDegrees(puzzle, used) {
+        const deg = new Int32Array(puzzle.verts.length);
+        puzzle.edges.forEach(([a, b], e) => { if (!used[e]) { deg[a]++; deg[b]++; } });
+        return deg;
+      }
+      function connectedFrom(puzzle, used, cur, deg) {
+        const seen = new Uint8Array(deg.length), stack = [cur];
         seen[cur] = 1;
         while (stack.length) {
           const v = stack.pop();
           for (const { e, to } of puzzle.adj[v]) if (!used[e] && !seen[to]) { seen[to] = 1; stack.push(to); }
         }
-        return edges.every(([a], e) => used[e] || seen[a]);
+        return deg.every((d, v) => !d || seen[v]);
+      }
+
+      // 剩下的线还能不能从 cur 出发一笔画完？（欧拉通路：连通 + 奇点数为 0，或恰为 2 且 cur 是其一）
+      function canFinish(puzzle, used, cur) {
+        const deg = remainingDegrees(puzzle, used);
+        if (!deg[cur]) return !deg.some(Boolean);
+        let odd = 0;
+        for (let v = 0; v < deg.length; v++) if (deg[v] & 1) odd++;
+        if (odd > 2 || (odd === 2 && !(deg[cur] & 1))) return false;
+        return connectedFrom(puzzle, used, cur, deg);
       }
 
       // 提示：返回一条“走了以后仍然有解”的线（还没落笔时返回一个合法起点）。无解状态返回 null。
       function findHint(puzzle, used, cur, rng = Math.random) {
         if (cur < 0) {
-          const starts = puzzle.verts.map((_, v) => v).filter(v => canFinish(puzzle, used, v));
-          return starts.length ? { start: starts[Math.floor(rng() * starts.length)] } : null;
+          // 所有候选起点共用一次连通性检查。有奇点时只能从两个奇点之一出发。
+          const deg = remainingDegrees(puzzle, used), active = [], odd = [];
+          deg.forEach((d, v) => { if (d) active.push(v); if (d & 1) odd.push(v); });
+          if (!active.length || odd.length > 2 || !connectedFrom(puzzle, used, active[0], deg)) return null;
+          const starts = odd.length ? odd : active;
+          return { start: starts[Math.floor(rng() * starts.length)] };
         }
         const good = [];
         for (const { e, to } of puzzle.adj[cur]) {
@@ -1289,7 +1298,7 @@
       /* ===== 对局状态 ===== */
       // status：idle 等待开始 · running 进行中 · paused 暂停 · over 时间到
       let status = 'idle', run = null, level = null, clearTimer = 0;
-      let dragging = false, penPos = null, partial = null, kbMode = false, winAt = 0;
+      let dragging = false, partial = null, kbMode = false, winAt = 0;
       let activePointer = null, boardRect = null; // 当前落笔的指针 id；一次手势内复用的棋盘矩形（避免每次 pointermove 强制布局）
       let lastFrame = 0, lastDraw = 0, lastSecond = -1, lastLevelSecond = -1, lastFillScale = -1, lastLow = null;
 
@@ -1311,7 +1320,7 @@
           cleared: false, cursor: -1, unit: Math.max(11, Math.min(22, puzzle.spacing * .09)),
           hit: Math.max(34, Math.min(puzzle.spacing * .42, 80))
         };
-        dragging = false; partial = null; penPos = null; winAt = 0;
+        endDrag(); winAt = 0;
         level.cursor = nearestVertex({ x: BOARD / 2, y: BOARD / 2 }, Infinity);
         dirty = true;
       }
@@ -1338,7 +1347,7 @@
         if (status === 'idle') { status = 'running'; syncOverlay(); updateStats(); unlockAudio(); playTone(523, .1, 'sine', .06); playTone(784, .14, 'sine', .06, .08); }
       }
       function setPaused(value) {
-        if (value && status === 'running') { status = 'paused'; dragging = false; }
+        if (value && status === 'running') { status = 'paused'; endDrag(); }
         else if (!value && status === 'paused') status = 'running';
         else return;
         syncOverlay(); updateStats();
@@ -1374,9 +1383,8 @@
         const done = level.stack.length === level.puzzle.edges.length;
         const note = [0, 2, 4, 7, 9, 12, 14, 16][(level.stack.length - 1) % 8] + Math.floor((level.stack.length - 1) / 8) * 12;
         if (!done) playTone(330 * Math.pow(2, note / 12), .09, 'sine', .06);
-        updateStats(true); dirty = true;
         if (done) { win(); return; }
-        checkDead();
+        checkDead(); updateStats(); dirty = true;
       }
       function unmove(manual) {
         const e = level.stack.pop();
@@ -1391,8 +1399,7 @@
         const remaining = puzzle.edges.length - level.stack.length;
         if (!remaining || cur < 0) { level.dead = false; return; }
         const hasMove = puzzle.adj[cur].some(({ e }) => !used[e]);
-        const unsolvable = !canFinish(puzzle, used, cur);
-        level.dead = unsolvable && (run.config.warn || !hasMove);
+        level.dead = !hasMove || (run.config.warn && !canFinish(puzzle, used, cur));
         if (level.dead && !level.stuckNotified) {
           level.stuckNotified = true;
           showToast(hasMove ? '这条路走不通了，撤销几步再试试' : '无路可走了，撤销或重置再试试');
@@ -1441,7 +1448,6 @@
         }
       }
       function drag(p) {
-        penPos = p;
         for (let guard = 0; guard < 8 && canPlay(); guard++) if (!stepToward(p)) break;
         updatePartial(p); dirty = true;
       }
@@ -1449,7 +1455,7 @@
       function onPointerDown(event) {
         if (event.button > 0 || !canPlay() || dragging) return; // 已有一根手指在画时忽略其它指针，避免笔尖乱跳
         boardRect = els.canvas.getBoundingClientRect();
-        kbMode = false;
+        if (kbMode) { kbMode = false; dirty = true; }
         unlockAudio();
         const p = toLogical(event);
         if (level.cur < 0) {
@@ -1473,12 +1479,17 @@
       }
       function onPointerMove(event) { if (dragging && event.pointerId === activePointer) drag(toLogical(event)); }
       function onPointerUp(event) {
-        if (dragging && event && event.pointerId !== activePointer) return;
+        if (!dragging || event.pointerId !== activePointer) return;
+        if (event.type === 'pointerup') drag(toLogical(event));
+        endDrag();
+      }
+      function endDrag() {
         dragging = false; activePointer = null; boardRect = null; partial = null; dirty = true;
       }
 
       function keyMove(dx, dy) {
         if (!canPlay()) return;
+        endDrag();
         kbMode = true;
         const { puzzle, used } = level;
         if (level.cur < 0) {
@@ -1509,11 +1520,13 @@
 
       function undo() {
         if (!canPlay()) return;
+        endDrag();
         if (level.stack.length) unmove();
         else if (level.path.length) { level.path = []; level.cur = -1; level.hint = null; level.dead = false; level.stuckNotified = false; updateStats(); dirty = true; }
       }
       function resetLevel() {
         if (!canPlay() || !level.path.length) return;
+        endDrag();
         if (level.stack.length) level.resets++;
         level.used.fill(0); level.path = []; level.stack = []; level.cur = -1; level.hint = null; level.dead = false; level.stuckNotified = false;
         playTone(294, .1, 'triangle', .05); playTone(220, .12, 'triangle', .04, .07);
@@ -1544,12 +1557,12 @@
         if (run.timeLeft <= cost + 1) { showToast('剩余时间不足，无法换题'); return; }
         spendTime(cost, '已换一题');
         playTone(392, .08, 'triangle', .05); playTone(523, .1, 'triangle', .05, .07);
-        newLevel(); updateStats();
+        newLevel(); level.assisted = true; updateStats();
       }
 
       /* ===== 过关与结算 ===== */
       function win() {
-        level.cleared = true; dragging = false; partial = null; winAt = performance.now();
+        level.cleared = true; endDrag(); winAt = performance.now();
         const flawless = level.undos === 0 && level.resets === 0 && !level.assisted;
         run.combo = flawless ? run.combo + 1 : 0;
         if (flawless) run.flawless++;
@@ -1564,7 +1577,7 @@
         clearTimer = setTimeout(() => { if (status !== 'over' && level?.cleared) { newLevel(); updateStats(); } }, CLEAR_DELAY_MS);
       }
       function finishGame() {
-        status = 'over'; dragging = false; partial = null;
+        status = 'over'; endDrag();
         clearTimeout(clearTimer);
         const key = run.key;
         const isRecord = run.score > 0 && run.score > best.score[key];
@@ -1610,6 +1623,7 @@
         els.hintCost.textContent = `−${c.hintCost}s`; els.skipCost.textContent = `−${c.skipCost}s`;
       }
       function syncOverlay() {
+        dirty = true;
         const hidden = status === 'running';
         els.overlay.hidden = hidden;
         els.pause.disabled = status !== 'running' && status !== 'paused';
@@ -1708,7 +1722,7 @@
         // 已画的线
         const pts = pathPoints();
         let winK = 0;
-        if (winAt) winK = Math.min(1, (now - winAt) / 900);
+        if (winAt) winK = still ? 1 : Math.min(1, (now - winAt) / 900);
         const widthBoost = winAt ? Math.sin(winK * Math.PI) * unit * .5 : 0;
         if (pts.length > 1 || partial) {
           g.strokeStyle = level.dead ? palette.danger : palette.primary; g.lineWidth = unit * 1.05 + widthBoost;
@@ -1762,8 +1776,8 @@
           if (after < before && after > 0 && after <= 5) playTone(880, .05, 'square', .02);
           if (run.timeLeft <= 0) { run.timeLeft = 0; updateTimeUI(true); finishGame(); }
         }
-        if (winAt && now - winAt > 900) winAt = 0;
-        const animated = status === 'running' || winAt || level?.hint || kbMode;
+        if (winAt && now - winAt > 900) { winAt = 0; dirty = true; }
+        const animated = status === 'running' && (winAt || (canPlay() && (level.cur >= 0 || level.hint || kbMode)));
         const ambient = animated && !prefersReducedMotion() && now - lastDraw >= AMBIENT_FRAME_MS;
         if (dirty || ambient || now - lastDraw > IDLE_REDRAW_MS) {
           draw(now); dirty = false; lastDraw = now;
@@ -1989,7 +2003,7 @@
           }
         });
         document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
-        window.addEventListener('blur', () => { dragging = false; });
+        window.addEventListener('blur', endDrag);
         window.addEventListener('resize', resizeCanvas);
         if (typeof ResizeObserver === 'function') new ResizeObserver(resizeCanvas).observe(els.canvas);
         motionQuery.addEventListener?.('change', () => { dirty = true; });

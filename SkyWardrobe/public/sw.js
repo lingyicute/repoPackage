@@ -29,10 +29,16 @@ self.addEventListener('activate', (e) => {
 
 // 浏览器禁用存储或缓存损坏时，仍可直接走网络。
 const openSafe = (name) => caches.open(name).catch(() => null);
-const matchSafe = (cache, req) => cache?.match(req).catch(() => null);
+// 静态托管有时会用 200 首页代替缺失资源。读写都要检查，避免旧副本一直挡住真实文件。
+const cacheable = (req, res) => res?.status === 200 &&
+  (req.mode === 'navigate' || !/^text\/html(?:\s*;|$)/i.test(res.headers.get('content-type')));
+const matchSafe = async (cache, req) => {
+  const hit = await cache?.match(req).catch(() => null);
+  return cacheable(req, hit) ? hit : null;
+};
 const putSafe = (cache, event, res) => {
   // 响应可以立即交给页面，但写入完成前不能让浏览器终止 Worker。
-  if (cache && res.ok) event.waitUntil(cache.put(event.request, res.clone()).catch(() => {}));
+  if (cache && cacheable(event.request, res)) event.waitUntil(cache.put(event.request, res.clone()).catch(() => {}));
 };
 
 const cacheFirst = async (event) => {
@@ -52,7 +58,7 @@ const staleWhileRevalidate = async (event) => {
   if (hit) {
     // 页面读取的是旧副本，后台响应只有缓存一个消费者。
     event.waitUntil(fetch(req).then((res) => {
-      if (res.ok) return cache.put(req, res);
+      if (cacheable(req, res)) return cache.put(req, res);
     }).catch(() => {}));
     return hit;
   }
@@ -74,7 +80,7 @@ const networkFirst = async (event) => {
   }
   // fetch 遇到 5xx 不会抛错；没有可用副本时仍返回原响应。
   if (res.status >= 500) return (await matchSafe(await opening, req)) ?? res;
-  if (res.ok) {
+  if (cacheable(req, res)) {
     const copy = res.clone();
     event.waitUntil(opening.then((cache) => cache?.put(req, copy)).catch(() => {}));
   }

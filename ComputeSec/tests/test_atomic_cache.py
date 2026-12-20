@@ -71,3 +71,28 @@ def test_replace_failure_preserves_old_cache_and_cleans_temp(writer, monkeypatch
     save("new")
     assert path.read_bytes() == before
     assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+
+
+def test_excessive_cache_nesting_is_a_cache_miss(writer, monkeypatch):
+    path, _ = writer
+    path.touch()
+
+    def too_deep(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(json, "load", too_deep)
+    if path.name == hostdata.CACHE_NAME:
+        assert hostdata.HostData.load().payload == {}
+    else:
+        assert kernelver.load_cache(path) is None
+
+
+def test_encoder_recursion_preserves_old_cache_and_cleans_temp(tmp_path):
+    path = tmp_path / hostdata.CACHE_NAME
+    path.write_text('{}')
+    payload = []
+    for _ in range(2000):
+        payload = [payload]
+    xdg.atomic_write_json(path, payload)
+    assert path.read_text() == '{}'
+    assert list(tmp_path.iterdir()) == [path]

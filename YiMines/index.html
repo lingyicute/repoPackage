@@ -526,6 +526,7 @@
     pop.classList.toggle('open', open);
     button.setAttribute('aria-expanded', String(open));
     if (!open && pop.contains(document.activeElement)) button.focus();
+    pop.inert = !open;
   }
   function closePops(except) { for (const k in pops) if (k !== except) setPopOpen(k, false); }
   for (const k in pops) {
@@ -541,6 +542,8 @@
   let lastFocus = null;
   const modalBackground = [document.querySelector('header'), $('main')];
   function showModal({ icon, bad, title, body, center, buttons }) {
+    // A dialog opened during the end animation takes priority over the round summary.
+    if (endModalId !== null) { clearTimeout(endModalId); endModalId = null; }
     closePops();
     if (!isModalOpen()) lastFocus = document.activeElement;
     $('modal').innerHTML =
@@ -556,6 +559,7 @@
       el.onclick = () => { closeModal(); b.onClick && b.onClick(); };
       act.appendChild(el);
     });
+    $('overlay').inert = false;
     $('overlay').classList.add('open');
     modalBackground.forEach(el => { el.inert = true; });
     const first = act.querySelector('.btn.fill') || act.querySelector('.btn');
@@ -564,6 +568,7 @@
   function closeModal() {
     if (!isModalOpen()) return;
     $('overlay').classList.remove('open');
+    $('overlay').inert = true;
     modalBackground.forEach(el => { el.inert = false; });
     if (lastFocus && lastFocus !== document.body && lastFocus.isConnected) lastFocus.focus();
     lastFocus = null;
@@ -604,6 +609,10 @@
     return { best, played, won: Math.min(wins, played) };
   }
   let data = loadData();
+  // Other tabs can finish a round or clear the records while this board is open.
+  window.addEventListener('storage', e => {
+    if (e.key === 'yimines-data' || e.key === null) data = loadData();
+  });
 
   /* ---------- State ---------- */
   let R, C, M, N;
@@ -650,11 +659,6 @@
     return flagged[i] ? `${position}，已插旗` : `${position}，未翻开`;
   }
 
-  // layout() only depends on the viewport width (cell count) and on whether the board is shown
-  // sideways; a phone's address bar collapsing fires resize without changing either of them.
-  const layoutSignature = () => window.innerWidth + '/' + WIDE.matches;
-  let layoutKey = '';
-
   function layout() {
     // Cells scale fluidly with the container width (CSS grid + container units); no horizontal scrolling.
     // The variables live on #stage (an ancestor of the board) so that the desktop layout can also
@@ -675,7 +679,6 @@
       cell.setAttribute('aria-colindex', sideways ? row + 1 : col + 1);
       cell.setAttribute('aria-label', cellLabel(i));
     });
-    layoutKey = layoutSignature();   // what this pass was computed from, so height-only resizes can be skipped
   }
 
   function buildChips() {
@@ -690,17 +693,21 @@
   }
   $('chips').onclick = e => {
     const b = e.target.closest('.chip'); if (!b) return;
-    diff = DIFFS.find(d => d.k === b.dataset.k); store.set('yimines-diff', diff.k);
+    if (b.dataset.k !== diff.k) {
+      diff = DIFFS.find(d => d.k === b.dataset.k);
+      store.set('yimines-diff', diff.k);
+      buildChips();
+    }
     newGame();
   };
 
   function newGame() {
-    clearInterval(timerId); timerId = null;
+    clearTimeout(timerId); timerId = null;
     // 重开时取消旧棋盘的长按，并吞掉该手势随后的 click，避免在新棋盘上翻格
-    longPressed = longPressed || pressActive;
+    suppressClick = suppressClick || pressActive;
     pressActive = false;
     cancelPress();
-    kb = hadKey && kb;
+    kb = hadKey && document.activeElement === boardEl;
     boardEl.removeAttribute('aria-activedescendant');
     if (endModalId !== null) { clearTimeout(endModalId); endModalId = null; }
     R = diff.r; C = diff.c; M = diff.m; N = R * C;
@@ -711,7 +718,6 @@
     $('subTitle').textContent = `${diff.name} · ${sizeOf(diff)}`;
     $('timer').textContent = '00:00';
     updateMines();
-    buildChips();
     boardEl.innerHTML = '';
     boardEl.classList.remove('shake');
     cells = [];
@@ -724,10 +730,7 @@
     }
     boardEl.appendChild(frag);
     layout();
-    if (cursor >= 0) {
-      paint(cursor);
-      if (kb && document.activeElement === boardEl) boardEl.setAttribute('aria-activedescendant', cells[cursor].id);
-    }
+    if (kb) setCursor(cursor, true);
   }
 
   function updateMines() { $('minesLeft').textContent = M - flagCount; }
@@ -762,16 +765,21 @@
       [pool[k], pool[j]] = [pool[j], pool[k]];
       mine[pool[k]] = 1;
     }
-    for (let i = 0; i < N; i++) {
-      if (mine[i]) continue;
-      let n = 0; for (const j of neighbors(i)) n += mine[j];
-      adj[i] = n;
+    // The shuffled prefix contains exactly the M mines.
+    for (let k = 0; k < M; k++) {
+      for (const j of neighbors(pool[k])) if (!mine[j]) adj[j]++;
     }
   }
 
   function startTimer() {
     startTime = performance.now();
-    timerId = setInterval(() => { elapsed = (performance.now() - startTime) / 1000; $('timer').textContent = fmt(elapsed); }, 200);
+    function tick() {
+      const ms = performance.now() - startTime;
+      $('timer').textContent = fmt(ms / 1000);
+      // Align to the next whole second even after a throttled background tab resumes.
+      timerId = setTimeout(tick, Math.ceil(1000 - ms % 1000));
+    }
+    timerId = setTimeout(tick, 1000);
   }
 
   function reveal(i) {
@@ -818,7 +826,8 @@
   }
 
   function lose(i) {
-    over = true; hit = i; clearInterval(timerId); timerId = null;
+    over = true; hit = i; clearTimeout(timerId); timerId = null;
+    cells[cursor].classList.remove('cursor');
     elapsed = started ? (performance.now() - startTime) / 1000 : 0;
     $('timer').textContent = fmt(elapsed);
     data.played++; store.set('yimines-data', data);
@@ -846,7 +855,8 @@
   }
 
   function win() {
-    over = won = true; clearInterval(timerId); timerId = null;
+    over = won = true; clearTimeout(timerId); timerId = null;
+    cells[cursor].classList.remove('cursor');
     elapsed = (performance.now() - startTime) / 1000;
     for (let k = 0; k < N; k++) if (mine[k] && !flagged[k]) { flagged[k] = 1; flagCount++; paint(k, 100); }
     updateMines(); $('timer').textContent = fmt(elapsed);
@@ -855,6 +865,7 @@
     const prev = data.best[diff.k];
     const record = prev == null || now < prev;
     if (record) data.best[diff.k] = now;
+    const best = data.best[diff.k];
     store.set('yimines-data', data);
     if (navigator.vibrate) navigator.vibrate([30, 30, 30, 30, 90]);
     endModalId = setTimeout(() => {
@@ -862,37 +873,40 @@
       if (!over || !won) return;
       showModal({
         icon: ICON.trophy, title: record ? '新纪录!' : '清除成功！', center: true,
-        body: `${diff.name}（${sizeOf(diff)}）用时 <b>${elapsed.toFixed(1)} 秒</b><br>${record ? '你刷新了该难度的最佳成绩 🎉' : '最佳成绩：<b>' + fmtBest(data.best[diff.k]) + '</b>'}`,
+        body: `${diff.name}（${sizeOf(diff)}）用时 <b>${elapsed.toFixed(1)} 秒</b><br>${record ? '你刷新了该难度的最佳成绩 🎉' : '最佳成绩：<b>' + fmtBest(best) + '</b>'}`,
         buttons: [{ text: '关闭' }, { text: '再来一局', fill: true, onClick: newGame }]
       });
     }, 900);
   }
 
   /* ---------- Input ---------- */
-  let pressTimer = null, longPressed = false, startXY = null, lastPtr = 'mouse', pressActive = false;
+  let pressTimer = null, suppressClick = false, startXY = null, lastPtr = 'mouse', pressActive = false;
   const idxOf = e => { const c = e.target.closest('.cell'); return c ? +c.dataset.i : -1; };
 
-  // 取消还没触发的长按；longPressed 不在这里复位——它负责吃掉长按之后紧随的 click
+  // 取消还没触发的长按；suppressClick 不在这里复位——它负责吃掉长按或拖动后的 click
   function cancelPress() { clearTimeout(pressTimer); pressTimer = null; startXY = null; }
 
   boardEl.addEventListener('pointerdown', e => {
     lastPtr = e.pointerType;
-    longPressed = false;
+    suppressClick = false;
     if (e.pointerType === 'mouse') return;
     const i = idxOf(e); if (i < 0) return;
     pressActive = true;
     startXY = [e.clientX, e.clientY];
     clearTimeout(pressTimer);
-    pressTimer = setTimeout(() => { longPressed = true; if (!revealed[i]) toggleFlag(i); else chord(i); }, 380);
+    pressTimer = setTimeout(() => { suppressClick = true; if (!revealed[i]) toggleFlag(i); else chord(i); }, 380);
   });
   boardEl.addEventListener('pointermove', e => {
-    if (pressTimer && startXY && Math.hypot(e.clientX - startXY[0], e.clientY - startXY[1]) > 10) cancelPress();
+    if (startXY && Math.hypot(e.clientX - startXY[0], e.clientY - startXY[1]) > 10) {
+      suppressClick = true;
+      cancelPress();
+    }
   });
   function endPress() { pressActive = false; cancelPress(); }
   ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => boardEl.addEventListener(ev, endPress));
 
   boardEl.addEventListener('click', e => {
-    if (longPressed) { longPressed = false; return; }
+    if (suppressClick) { suppressClick = false; return; }
     const i = idxOf(e); if (i < 0) return;
     setCursor(i, false);
     if (flagMode && !revealed[i]) return toggleFlag(i);
@@ -914,9 +928,9 @@
 
   function setCursor(i, show) {
     const old = cursor; kb = show; cursor = i;
-    if (old >= 0 && cells[old]) paint(old);
+    if (old !== i && cells[old]) cells[old].classList.remove('cursor');
     if (i >= 0 && cells[i]) {
-      paint(i);
+      cells[i].classList.toggle('cursor', show && !over);
       if (show) {
         if (document.activeElement !== boardEl) boardEl.focus({ preventScroll: true });
         boardEl.setAttribute('aria-activedescendant', cells[i].id);
@@ -990,20 +1004,17 @@
   }); };
 
   /* ---------- Init ---------- */
-  let rz; window.addEventListener('resize', () => {
-    clearTimeout(rz);
-    rz = setTimeout(() => {
-      // skip the (few hundred attribute writes) re-layout when only the height changed
-      if (layoutSignature() === layoutKey) return;
-      layout();
-    }, 80);
-  });
-  // crossing the desktop breakpoint can flip the board between upright and sideways
+  // CSS handles resizing. Only a change of orientation affects cell coordinates.
   WIDE.addEventListener('change', () => {
+    DIFFS.forEach((d, i) => {
+      if (SIDEWAYS_ON_WIDE && d.r > d.c) $('chips').children[i].querySelector('small').textContent = `${sizeOf(d)} · ${d.m} 雷`;
+    });
+    if (sidewaysFor(diff) === boardEl.classList.contains('sideways')) return;
     $('subTitle').textContent = `${diff.name} · ${sizeOf(diff)}`;
-    buildChips(); layout();
+    layout();
   });
   applyTheme();
+  buildChips();
   newGame();
 })();
 </script>

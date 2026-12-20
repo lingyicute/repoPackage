@@ -97,3 +97,16 @@ test('计分：一气呵成、连击与倍率', () => {
   assert.equal(clean.seconds, cfg.gain + 4);
   assert.ok(timeLimit(cfg) > cfg.time);
 });
+
+test('起点提示覆盖所有合法起点，排除孤点、断开的残图和已经画完的题目', () => {
+  const puzzle = buildPuzzle({ cols: 4 }, [[0, 1], [1, 4], [4, 0], [1, 2], [2, 3], [3, 6], [6, 2]], mulberry32(7));
+  for (let mask = 0; mask < 1 << puzzle.edges.length; mask++) {
+    const used = Uint8Array.from(puzzle.edges, (_, e) => (mask >> e) & 1);
+    const starts = puzzle.adj.flatMap((edges, v) =>
+      edges.some(({ e }) => !used[e]) && canFinish(puzzle, used, v) ? [v] : []);
+    if (!starts.length) assert.equal(findHint(puzzle, used, -1), null);
+    starts.forEach((start, i) => {
+      assert.deepEqual(findHint(puzzle, used, -1, () => (i + .5) / starts.length), { start });
+    });
+  }
+});

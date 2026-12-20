@@ -163,6 +163,8 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
   function updateResults(q) {
     if (q === lastQuery) return false;
     const previous = results;
+    // 末尾追加字符只会收窄匹配范围；退格或改写时再查完整目录。
+    const candidates = q.startsWith(lastQuery) ? previous : itemsOf;
     let changed = !q || !lastQuery; // 进出搜索时，跨分类标签和「无」项会变化
     lastQuery = q;
     results = q ? new Map() : itemsOf;
@@ -170,7 +172,7 @@ export function createUi(catalog, { onPick, onUnwear, onHover }) {
     for (const [id, rec] of catCounts) {
       let count = rec.total;
       if (matches) {
-        const list = (itemsOf.get(id) ?? []).filter((it) => !it.none && matches(it));
+        const list = (candidates.get(id) ?? []).filter((it) => !it.none && matches(it));
         results.set(id, list);
         count = list.length;
         const before = previous.get(id);

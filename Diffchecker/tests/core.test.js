@@ -155,6 +155,13 @@ test('computeDiff: 行数不等的改动块按相似度配对，且每行恰好�
   }
 });
 
+test('文本行配对：词集合相似度恰好为 0.4 时保留锚点，左右互换不变', () => {
+  const a = 'one two three four five', b = 'other\none two';
+  const pairs = (l, r) => Array.from(text.computeDiff(l, r, {}).blocks[0].pairs, p => [p.l, p.r]);
+  assert.deepEqual(pairs(a, b), [[null, 0], [0, 1]]);
+  assert.deepEqual(pairs(b, a), [[0, null], [1, 0]]);
+});
+
 test('excel.inflate: 与 zlib 的 deflate 输出逐字节一致（存储 / 固定 / 动态 Huffman 块）', () => {
   const zlib = require('node:zlib'), crypto = require('node:crypto');
   const samples = [
@@ -600,6 +607,21 @@ test('excel.compare: 按行排序只以共有列为键，删除 / 新增的列�
   Object.assign(excel.opts, { sortRows: false });
 });
 
+test('Excel 行排序：共有列相同时按完整行排序，完全相同则保留原序', () => {
+  const old = { ...excel.opts };
+  try {
+    Object.assign(excel.opts, { mode: 'table', matchHeaders: true, sortRows: true, sortCols: false });
+    const grid = s => excel.parseCsv(s, ',').sheets[0].grid;
+    const a = grid('ID,Old\n1,z\n1,a\n1,a');
+    for (const header of ['ID,New', 'Other,New', 'ID,Old']) {
+      const b = grid(header + '\n1,a\n1,z\n1,a');
+      const { rows } = excel.compare(a, b, 0, 0);
+      assert.deepEqual(Array.from(rows, r => r.na).filter(Boolean), [3, 4, 2]);
+      assert.deepEqual(Array.from(rows, r => r.nb).filter(Boolean), [2, 4, 3]);
+    }
+  } finally { Object.assign(excel.opts, old); }
+});
+
 test('excel.isoDateCell: t="d" 的 ISO 日期与日期序列号的显示一致', () => {
   assert.equal(excel.isoDateCell('2024-03-05T00:00:00'), excel.serialToDate(45356));
   assert.equal(excel.isoDateCell('2024-03-05T00:00:00Z'), '2024-03-05T00:00:00Z');
@@ -868,6 +890,23 @@ test('文本页 countText: 行 / 词 / 字符统计与原先的正则口径一�
     assert.deepEqual(countText(v), ref(v), JSON.stringify(v));
   }
   for (const v of ['a', 'a\n', 'a\n\n', '\n', '\r', 'a\r\nb\r\n', 'x\ry', ' 中 文 ', 'foo_bar,baz 😀x'] ) assert.deepEqual(countText(v), ref(v), JSON.stringify(v));
+});
+
+test('Excel 超长单元格：忽略首尾空白后仍能裁掉公共前后缀', () => {
+  const old = { ...excel.opts };
+  try {
+    Object.assign(excel.opts, { ignoreWs: true, ignoreCase: true });
+    const common = '中'.repeat(11000);
+    for (const prefix of [common, 'İ' + common]) {
+      for (const [a, b] of [[' \t' + prefix + '甲', prefix + '乙'], ['甲' + prefix, '乙' + prefix + '\r\n']]) {
+        const parts = excel.inlineDiff(a, b);
+        assert.equal(parts.map(s => s.a).join(''), a);
+        assert.equal(parts.map(s => s.b).join(''), b);
+        assert.equal(parts.filter(s => s.t === 1).map(s => s.a).join(''), '甲');
+        assert.equal(parts.filter(s => s.t === 2).map(s => s.b).join(''), '乙');
+      }
+    }
+  } finally { Object.assign(excel.opts, old); }
 });
 
 test('excel.inlineDiff: 忽略空白时空白差异不标成改动，且仍能无损还原', () => {
@@ -1191,6 +1230,42 @@ test('图片像素差异同时比较颜色和透明度，忽略全透明像素�
   assert.equal(diffPixels(a, b, map, null, rgba), 2);
   assert.deepEqual([...map], [255, 0, 5]);
   assert.deepEqual([...rgba], [255, 255, 255, 255, 0, 0, 0, 255, 0, 5, 0, 255]);
+});
+
+test('图片扫描：像素不足时跳过检测并清空旧结果，刚好达标时继续检测', () => {
+  const options = { diffThreshold: 20, minBlobArea: 2, maxBlobAreaFraction: 1, groupingRadius: 1 };
+  const S = { W: 3, H: 1, passes: [{ enabled: true, options, id: 1 }], regions: [{}], active: 0 };
+  let calls = 0, renders = 0;
+  const ctx = { S, diffCount: 0, diffMap: new Uint8Array(3), scanTimer: 0, clearTimeout,
+    detect(...args) { calls++; return img.detect(...args); }, dedupeRegions: img.dedupeRegions,
+    renderPasses() {}, renderList() { renders++; }, drawOverlay() {} };
+  vm.runInNewContext(between(script('image-compare.html'), 'const MAX_SCAN_REGIONS=', 'function renderPasses'), ctx);
+  ctx.scan();
+  assert.equal(S.regions.length, 0);
+  assert.equal(S.active, -1);
+  ctx.diffCount = 2;
+  ctx.diffMap.set([21, 20, 0]);
+  ctx.scan();
+  assert.equal(calls, 0);
+  ctx.diffMap[1]++;
+  ctx.scan();
+  assert.equal(calls, 1);
+  assert.equal(S.regions[0].px, 2);
+  assert.equal(renders, 3);
+});
+
+test('图片区域检测：面积恰好达到 29% 上限的区域仍应保留', () => {
+  const rect = { x0: 0, y0: 0, x1: 100, y1: 10 };
+  const options = { minBlobArea: 1, maxBlobAreaFraction: 0.29 };
+  for (const width of [28, 29, 30]) {
+    const mask = new Uint8Array(1000);
+    for (let y = 0; y < 10; y++) mask.fill(1, y * 100, y * 100 + width);
+    for (const radius of [0, 4]) {
+      const out = [];
+      img.detect(mask, 100, 10, options, rect, radius, out);
+      assert.deepEqual(out.map(r => r.px), width <= 29 ? [width * 10] : []);
+    }
+  }
 });
 
 test('图片区域检测：环形区域不重复统计内部区域，并始终执行最大面积过滤', () => {

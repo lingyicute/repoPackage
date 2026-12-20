@@ -73,3 +73,33 @@ test('命中图标缓存时直接存储后台响应，未命中时仍能读取�
     assert.equal(await res.text(), hit ? 'cached' : 'new');
   }
 });
+
+test('静态资源不缓存 HTML 回退页和空响应，旧的错误副本也不能挡住恢复后的资源', async () => {
+  for (const path of ['assets/m/body.12345678.skm', 'app/main.js', 'assets/i/icon.webp', 'assets/catalog.json']) {
+    const html = () => new Response('<html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    let saved;
+    const cache = { match: async () => saved?.clone(), put: async (_, res) => { saved = res; } };
+    let next = html();
+    const request = worker(async () => next, async () => cache);
+    await request(path);
+    assert.equal(saved, undefined, path);
+    next = new Response(null, { status: 204 });
+    await request(path);
+    assert.equal(saved, undefined, path);
+    saved = html();
+    next = new Response('valid');
+    assert.equal(await (await request(path)).text(), 'valid', path);
+    assert.equal(await saved.text(), 'valid', path);
+  }
+});
+
+test('首页仍缓存 HTML，图标后台刷新不以 HTML 覆盖已有图片', async () => {
+  let saved;
+  const request = worker(async () => new Response('page', { headers: { 'Content-Type': 'text/html' } }),
+    async () => ({ match: async () => saved?.clone(), put: async (_, res) => { saved = res; } }));
+  await request('', 'navigate');
+  assert.equal(await saved.text(), 'page');
+  saved = new Response('icon');
+  await request('assets/i/icon.webp');
+  assert.equal(await saved.text(), 'icon');
+});

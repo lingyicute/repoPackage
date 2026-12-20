@@ -88,8 +88,13 @@ def _release_sort_key(version):
 
 
 def _upstream_version_ok(version):
-    return (isinstance(version, str) and _UPSTREAM_RELEASE_RE.fullmatch(version) is not None
-            and parse_release(version) is not None)
+    if not isinstance(version, str) or not _UPSTREAM_RELEASE_RE.fullmatch(version):
+        return False
+    # parse_release 忽略 rc 后缀，但排序还要把 rc 编号转成整数。
+    try:
+        return _release_sort_key(version)[0] >= 0
+    except ValueError:
+        return False
 
 
 def parse_releases_json(text):
@@ -377,7 +382,7 @@ def load_cache(path=None, now=None):
     try:
         with open(path, encoding="utf-8") as f:
             st = KernelSupport.from_dict(json.load(f))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
     if st is None or not st.have_upstream:
         return None

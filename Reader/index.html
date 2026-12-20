@@ -67,7 +67,7 @@ a{color:var(--primary)}
 
 /* ---------- 布局 ---------- */
 #app{min-height:100vh}
-.view{animation:enter .45s var(--ease-emph) both}
+.view{animation:enter .45s var(--ease-emph) backwards}
 @keyframes enter{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 .wrap{max-width:1160px;margin:0 auto;padding:0 20px}
 
@@ -318,7 +318,7 @@ const GH_RE = /^https?:\/\/(?:raw\.githubusercontent\.com\/lingyicute\/Bookshelf
 const cdnUrl = u => { const m = GH_RE.exec(u); return m ? BASE + '/' + m[1] : u; };
 const store = {
   get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } }
 };
 const hashOf = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) | 0; return Math.abs(h); };
 
@@ -441,13 +441,13 @@ function applyReaderVars() {
 mq.addEventListener?.('change', () => settings.mode === 'auto' && applyTheme());
 
 // 从封面提取主色（需要数据站允许 CORS；失败则静默忽略）
-const coverColorCache = {};
+const coverColorCache = new WeakMap();
 function extractCoverColor(book) {
-  if (coverColorCache[book.dir] !== undefined) return Promise.resolve(coverColorCache[book.dir]);
-  return new Promise(resolve => {
+  if (coverColorCache.has(book)) return coverColorCache.get(book);
+  const color = new Promise(resolve => {
     let i = 0;
     const tryNext = () => {
-      if (i >= COVER_EXTS.length + (book.cover ? 1 : 0)) { coverColorCache[book.dir] = null; return resolve(null); }
+      if (i >= COVER_EXTS.length + (book.cover ? 1 : 0)) { return resolve(null); }
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
@@ -464,16 +464,18 @@ function extractCoverColor(book) {
             const wt = o.c * o.c; const rad = o.h * Math.PI / 180;
             x += Math.cos(rad) * wt; y += Math.sin(rad) * wt; w += wt; cs += o.c * wt;
           }
-          if (w < 0.05) { coverColorCache[book.dir] = null; return resolve(null); }
+          if (w < 0.05) { return resolve(null); }
           const res = { h: (Math.atan2(y, x) * 180 / Math.PI + 360) % 360, c: cs / w };
-          coverColorCache[book.dir] = res; resolve(res);
-        } catch { coverColorCache[book.dir] = null; resolve(null); }
+          resolve(res);
+        } catch { resolve(null); }
       };
       img.onerror = () => { i++; tryNext(); };
       img.src = coverUrl(book, i);
     };
     tryNext();
   });
+  coverColorCache.set(book, color);
+  return color;
 }
 let themeToken = 0;
 async function syncCoverTheme(book) {
@@ -537,6 +539,7 @@ function parseChapterName(file, idx) {
   return { file, num: m ? parseInt(m[1], 10) : idx + 1, title: (m ? m[2] : base).trim() || base };
 }
 function buildChapters(list) {
+  if (!Array.isArray(list)) return [];
   const names = list.map(x => typeof x === 'string' ? { file: x } : x).filter(x => x && typeof x.file === 'string' && /\.(md|markdown|txt)$/i.test(x.file));
   const numbered = names.length > 0 && names.every(x => /^\d+(?:[\s._、\-－—]|$)/.test(x.file.replace(/\.(md|markdown|txt)$/i, '')));
   if (numbered) {
@@ -545,38 +548,43 @@ function buildChapters(list) {
   }
   return names.map((x, i) => { const p = parseChapterName(x.file, i); if (x.title) p.title = x.title; return p; });
 }
+const pendingChapters = new WeakMap();
 async function loadChapters(book) {
   const cache = state.chapters;
   if (cache[book.dir]) return cache[book.dir];
-  let list = null;
-  const attempts = [
-    async () => book.chapters,
-    async () => { // 章节清单文件
-      for (const f of ['chapters.json', 'index.json', 'toc.json']) {
-        try {
-          const r = await fetch(urlOf(book.dir, f)); if (!r.ok) continue;
-          const j = await r.json(); const a = Array.isArray(j) ? j : j.chapters; if (Array.isArray(a) && a.length) return a;
-        } catch {}
-      }
-    },
-    async () => { // 目录索引页
-      const r = await fetch(urlOf(book.dir) + '/'); if (!r.ok) return;
-      if (!/html/i.test(r.headers.get('content-type') || '')) return;
-      const html = await r.text(); const out = [];
-      html.replace(/href="([^"]+\.(?:md|markdown|txt))"/gi, (_, h) => { try { out.push(decodeURIComponent(h.split('/').pop())); } catch {} });
-      return out.length ? out : undefined;
-    }
-  ];
-  for (const a of attempts) {
-    try { const r = await a(); if (Array.isArray(r) && r.length) { const c = buildChapters(r); if (c.length) { list = c; break; } } } catch {}
+  if (pendingChapters.has(book)) return pendingChapters.get(book);
+  const request = fetchChapters(book, cache).finally(() => pendingChapters.delete(book));
+  pendingChapters.set(book, request);
+  return request;
+}
+async function fetchChapters(book, cache) {
+  let list = buildChapters(book.chapters);
+  for (const f of ['chapters.json', 'index.json', 'toc.json']) {
+    if (list.length) break;
+    try {
+      const r = await fetch(urlOf(book.dir, f)); if (!r.ok) continue;
+      const j = await r.json();
+      list = buildChapters(Array.isArray(j) ? j : j?.chapters);
+    } catch {}
   }
-  if (!list) {
-    const cached = store.get('bs.ch.' + book.dir, null);
-    if (cached) list = cached;
+  if (!list.length) {
+    try {
+      const r = await fetch(urlOf(book.dir) + '/');
+      if (r.ok && /html/i.test(r.headers.get('content-type') || '')) {
+        const html = await r.text(); const out = [];
+        html.replace(/href="([^"]+\.(?:md|markdown|txt))"/gi, (_, h) => { try { out.push(decodeURIComponent(h.split('/').pop())); } catch {} });
+        list = buildChapters(out);
+      }
+    } catch {}
+  }
+  const fromStore = !list.length;
+  if (fromStore) {
+    list = store.get('bs.ch.' + book.dir, null);
+    if (!Array.isArray(list) || !list.length || !list.every(c => typeof c?.file === 'string')) list = null;
   }
   if (!list) throw new Error('无法获取章节目录');
   if (cache === state.chapters) {
-    store.set('bs.ch.' + book.dir, list);
+    if (!fromStore) store.set('bs.ch.' + book.dir, list);
     cache[book.dir] = list;
   }
   return list;
@@ -696,6 +704,31 @@ const fmtMB = n => (n / 1048576).toFixed(n < 10485760 ? 2 : 1) + ' MB';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let fcHideTimer = 0, fcRaf = 0, fcId = null;
 
+async function loadFontManifest(url, cache) {
+  const read = async response => {
+    if (!response?.ok) return null;
+    const manifest = await response.json();
+    const files = manifest?.files;
+    return Array.isArray(files) && files.length && files.every(f => typeof f?.f === 'string' && f.f) ? manifest : null;
+  };
+  if (cache) {
+    try {
+      const hit = await read(await cache.match(url));
+      if (hit) return hit;
+    } catch {}
+  }
+  for (let t = 0; t < 3; t++) {
+    if (t) await sleep(500 * t);
+    try {
+      const manifest = await read(await fetch(url, { cache: 'no-cache' }));
+      if (!manifest) continue;
+      if (cache) cache.put(url, new Response(JSON.stringify(manifest), { headers: { 'content-type': 'application/json' } })).catch(() => {});
+      return manifest;
+    } catch {}
+  }
+  return null;
+}
+
 async function fetchFontBlob(url, cache, onBytes) {
   if (cache) {
     try { const hit = await cache.match(url); if (hit) { const b = await hit.blob(); onBytes(b.size, true); return b; } } catch {}
@@ -755,13 +788,9 @@ async function loadFontFiles(id, st) {
     if (!cached && !st.net) { st.net = true; if (!st.silent) fcRender(id); }
     fontProgress(id);
   };
-  let manifest;
-  for (let t = 0; ; t++) {
-    try { manifest = JSON.parse(await (await fetchFontBlob(base + 'manifest.json', cache, () => {})).text()); break; }
-    catch (e) { if (t >= 2) throw e; await sleep(500 * (t + 1)); }
-  }
+  const manifest = await loadFontManifest(base + 'manifest.json', cache);
+  if (!manifest) return false;
   const files = manifest.files;
-  if (!Array.isArray(files) || !files.length) return false;
   st.total = manifest.size || files.reduce((a, f) => a + f.s, 0);
   let next = 0;
   // 切片一到就注册，不必等全部切片到齐。
@@ -1095,8 +1124,7 @@ async function viewReader(book, n, id) {
     fontsSettled().then(() => { if (id === routeId && Math.abs(scrollY - y0) < 2) apply(); });
   }
   else scrollTo(0, 0);
-  recordProgress(book, n, restore ? p.y : 0, chapters.length);
-  bindReaderScroll(book, n, chapters.length, id);
+  bindReaderScroll(book, n, chapters.length, id, restore ? p.y : 0);
   if (next) loadText(book, next).catch(() => {});
 }
 function readerError(book, e, id, loaded) {
@@ -1104,11 +1132,16 @@ function readerError(book, e, id, loaded) {
   const html = `<div class="state"><div class="blob">${ic('cloud')}</div><h3>内容加载失败</h3><p>${esc(e.message)}。请检查网络后重试。</p><button class="btn filled sl" data-act="retry">${ic('refresh')}重试</button></div>`;
   if (box) { box.className = 'prose'; box.innerHTML = html; } else setView(`${barHTML(book, '', false)}<div class="wrap">${html}</div>`);
 }
-function recordProgress(book, ch, y, total) {
-  progress[book.dir] = { ch, y: +y.toFixed(4), t: Date.now(), total };
-  saveProgressStore();
-}
-function bindReaderScroll(book, n, total, id) {
+function bindReaderScroll(book, n, total, id, initialY) {
+  let savedY;
+  const record = ratio => {
+    const y = +ratio.toFixed(4);
+    if (y === savedY) return;
+    progress[book.dir] = { ch: n, y, t: Date.now(), total };
+    if (saveProgressStore()) savedY = y;
+    else savedY = undefined;
+  };
+  record(initialY);
   const bar = $('#rbar'), rp = $('#rp'); let last = scrollY, ticking = false;
   const sig = viewAbort.signal;
   const upd = () => {
@@ -1125,10 +1158,19 @@ function bindReaderScroll(book, n, total, id) {
   };
   const save = () => {
     const max = document.documentElement.scrollHeight - innerHeight;
-    recordProgress(book, n, max > 0 ? clamp(scrollY / max, 0, 1) : 1, total);
+    record(max > 0 ? clamp(scrollY / max, 0, 1) : 1);
   };
-  flushProgress = () => save();
-  addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(upd); } }, { passive: true, signal: sig });
+  flushProgress = save;
+  const schedule = () => {
+    if (!ticking) { ticking = true; requestAnimationFrame(upd); }
+  };
+  addEventListener('scroll', schedule, { passive: true, signal: sig });
+  addEventListener('resize', schedule, { signal: sig });
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(schedule);
+    observer.observe($('#prose'));
+    sig.addEventListener('abort', () => observer.disconnect(), { once: true });
+  }
   addEventListener('pagehide', () => { if (id === routeId) save(); }, { signal: sig });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && id === routeId) save(); }, { signal: sig });
   $('#prose').addEventListener('click', e => {
