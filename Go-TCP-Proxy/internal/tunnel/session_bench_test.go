@@ -13,3 +13,20 @@ func BenchmarkSessionAllocation(b *testing.B) {
 	}
 	runtime.KeepAlive(live)
 }
+
+func BenchmarkTrackSession(b *testing.B) {
+	s := &Server{sessions: make(map[*session]struct{})}
+	b.ReportAllocs()
+	for b.Loop() {
+		ss, _ := s.track(nil)
+		s.untrack(ss)
+		s.wg.Done()
+	}
+}
+
+func BenchmarkCopyBufferAllocation(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = copyBufPool.New()
+	}
+}

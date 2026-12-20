@@ -62,7 +62,7 @@ function eventTarget() {
 }
 
 function boot({
-  saved = {}, blocked = false, observer = true, color = true,
+  saved = {}, afterHead, blocked = false, observer = true, color = true,
   reducedMotion = false, schemeDark = false, mediaApi = 'event',
   scrollY = 0, visibilityState = 'visible', animationFrame = true
 } = {}) {
@@ -140,6 +140,7 @@ function boot({
   });
   sandbox.window = sandbox;
   vm.runInNewContext(earlyScript, sandbox, { timeout: 1000 });
+  if (afterHead) afterHead(storage);
   vm.runInNewContext(script, sandbox, { timeout: 1000 });
   return {
     get, root, storage, reveals, observers, calls, timeouts, document, window: sandbox, frames,
@@ -700,6 +701,18 @@ test('theme changes in another tab update this tab without writing back', () => 
 });
 
 
+test('hue changes before the page installs storage listeners reach the controls', () => {
+  for (const [value, expected] of [['350', 350], ['0', 0], [null, 290]]) {
+    const page = boot({
+      saved: { 'yt-hue': '210' },
+      afterHead: store => value === null ? store.clear() : store.set('yt-hue', value)
+    });
+    assert.equal(page.root.style.getPropertyValue('--hue'), String(expected));
+    assert.equal(Number(page.get('#hueRange').value), expected);
+    assert.equal(page.storage.get('yt-hue') ?? null, value);
+  }
+});
+
 test('external hue changes reconcile swatches without cancelling a local drag', () => {
   const page = boot();
   const range = page.get('#hueRange');
@@ -723,6 +736,32 @@ test('external hue changes reconcile swatches without cancelling a local drag', 
   change(null);
   assert.equal(page.root.style.getPropertyValue('--hue'), '290');
   assert.equal(page.storage.has('yt-hue'), false);
+});
+
+test('failed writes keep session choices on history restore until stored values change', () => {
+  const page = boot();
+  const area = page.window.localStorage;
+  const write = area.setItem;
+  area.setItem = () => { throw new Error('QuotaExceededError'); };
+  page.get('#themeBtn').listeners.click();
+  page.get('#swatches').children[1].listeners.click();
+  const restore = () => page.window.listeners.pageshow({ persisted: true });
+  restore();
+  assert.equal(page.root.dataset.theme, 'dark');
+  assert.equal(page.root.style.getPropertyValue('--hue'), '250');
+  assert.equal(page.storage.size, 0);
+
+  page.storage.set('yt-hue', '350');
+  restore();
+  assert.equal(page.root.style.getPropertyValue('--hue'), '350');
+  assert.equal(page.root.dataset.theme, 'dark');
+  area.setItem = write;
+  page.get('#themeBtn').listeners.click();
+  page.fireMedia(true);
+  page.storage.clear();
+  restore();
+  assert.equal(page.root.dataset.theme, 'dark');
+  assert.equal(page.root.style.getPropertyValue('--hue'), '290');
 });
 
 test('a page restored from the back/forward cache adopts choices saved in the meantime', () => {

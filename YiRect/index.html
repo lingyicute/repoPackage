@@ -66,7 +66,7 @@
   .combo.on{opacity:1;transform:none}
   .combo span{background:var(--tertiary);color:var(--on-tertiary);padding:4px 12px;border-radius:999px;font-weight:800;font-size:13px}
   .combo .bar{width:70px;height:6px;border-radius:3px;background:var(--sch);overflow:hidden}
-  .combo .bar i{display:block;height:100%;width:100%;background:var(--tertiary);border-radius:3px}
+  .combo .bar i{display:block;transform-origin:left;height:100%;width:100%;background:var(--tertiary);border-radius:3px}
 
   /* board */
   .board-card{
@@ -206,7 +206,10 @@
     .card b{font-size:23px}
     .chip{padding:0 16px}
   }
-  @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+  @media (prefers-reduced-motion:reduce){
+    *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+    .cell.hint:not(.sel){background:var(--tertiary);color:var(--on-tertiary)}
+  }
 </style>
 </head>
 <body>
@@ -294,12 +297,27 @@ const PRESETS = [0,25,45,85,140,170,195,215,245,270,310,340];
 /* ---------- storage ---------- */
 function load(k,def){try{const v=localStorage.getItem(k);return v?JSON.parse(v):def}catch(e){return def}}
 function save(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
-const records=load('tc_best',null);
-let bests={};
-for(const k of ORDER){
-  const score=records?.[k];
-  if(Number.isSafeInteger(score)&&score>0)bests[k]=score;
+function readBests(fallback){
+  const records=load('tc_best',fallback),scores={};
+  for(const k of ORDER){
+    const score=records?.[k];
+    if(Number.isSafeInteger(score)&&score>0)scores[k]=score;
+  }
+  return scores;
 }
+let bests=readBests();
+function syncBests(fallback){
+  const previous=bests[G.mode]||0;
+  bests=readBests(fallback);
+  const best=bests[G.mode]||0;
+  if(best!==previous){
+    G.startBest=best;
+    $('#best').textContent=best;
+  }
+}
+window.addEventListener('storage',e=>{
+  if((e.key==='tc_best'||e.key===null)&&e.storageArea===localStorage)syncBests();
+});
 const savedTheme=load('tc_theme',null);
 const themeCfg={
   dark:typeof savedTheme?.dark==='boolean'?savedTheme.dark:!window.matchMedia?.('(prefers-color-scheme: light)').matches,
@@ -524,18 +542,20 @@ function rectInfo(s){
   for(let r=q.r1;r<=q.r2;r++)for(let c=q.c1;c<=q.c2;c++){const v=G.grid[r*G.n+c];if(v>0){sum+=v;cnt++;list.push(r*G.n+c)}}
   return {q,sum,cnt,list};
 }
-function updateSel(){
-  const s=G.sel;
-  if(!s){selBox.style.display='none';cells.forEach(el=>el.classList.remove('sel'));return}
-  const q=norm(s);
-  for(let r=0;r<G.n;r++)for(let c=0;c<G.n;c++){
-    const i=r*G.n+c,inside=r>=q.r1&&r<=q.r2&&c>=q.c1&&c<=q.c2;
-    cells[i].classList.toggle('sel',inside&&G.grid[i]>0);
+function markSelection(box,skip,on){
+  if(!box)return;
+  for(let r=box.r1;r<=box.r2;r++)for(let c=box.c1;c<=box.c2;c++){
+    if(skip&&r>=skip.r1&&r<=skip.r2&&c>=skip.c1&&c<=skip.c2)continue;
+    const i=r*G.n+c;
+    if(G.grid[i]>0)cells[i].classList.toggle('sel',on);
   }
+}
+function updateSel(){
+  const s=G.sel,q=norm(s);
+  markSelection(s.drawn,q,false);
+  markSelection(q,s.drawn,true);
+  s.drawn=q;
   place(selBox,q.r1,q.c1,q.r2,q.c2);
-  /* 拖动过程中不显示实时和值，也不用颜色暗示是否达标 */
-  selBox.className='box';
-  selBox.firstChild.style.display='none';
 }
 function cellAt(e){
   const rect=grid.getBoundingClientRect(), gap=GAPS[G.n], n=G.n;
@@ -549,8 +569,11 @@ grid.addEventListener('pointerdown',e=>{
   if(e.pointerType==='mouse'&&e.button!==0)return;
   if(!e.isPrimary||G.sel)return;
   e.preventDefault();
-  clearTimeout(selBox._t);
   const {r,c}=cellAt(e);
+  clearTimeout(selBox._t);
+  /* 拖动过程中不显示实时和值，也不用颜色暗示是否达标 */
+  selBox.className='box';
+  selBox.firstChild.style.display='none';
   G.sel={r1:r,c1:c,r2:r,c2:c,active:true,pid:e.pointerId};
   try{grid.setPointerCapture(e.pointerId)}catch(_){}
   updateSel();
@@ -565,7 +588,7 @@ grid.addEventListener('pointerup',e=>{
   const s=G.sel;G.sel=null;
   const {r,c}=cellAt(e);s.r2=r;s.c2=c;
   const info=rectInfo(s);
-  cells.forEach(el=>el.classList.remove('sel'));
+  markSelection(s.drawn,null,false);
   if(info.cnt===0||(s.r1===s.r2&&s.c1===s.c2)){selBox.style.display='none';return}
   if(info.sum===10){selBox.style.display='none';doClear(info)}
   else{
@@ -578,7 +601,8 @@ grid.addEventListener('pointerup',e=>{
 function cancelSelection(){
   if(!G?.sel)return;
   const pid=G.sel.pid;
-  G.sel=null;updateSel();
+  markSelection(G.sel.drawn,null,false);
+  G.sel=null;selBox.style.display='none';
   if(grid.hasPointerCapture(pid))grid.releasePointerCapture(pid);
 }
 for(const type of ['pointercancel','lostpointercapture']){
@@ -591,10 +615,15 @@ function doClear(info){
   const now=elapsed();
   G.combo=(G.combo>0&&now-G.last<=COMBO_WINDOW)?G.combo+1:1;
   G.last=now;
+  tick();
   const base=info.cnt;
   const bonus=G.combo>=2?Math.ceil(base*0.5*(Math.min(G.combo,6)-1)):0;
   G.score+=base+bonus;
-  if(G.score>(bests[G.mode]||0)){bests[G.mode]=G.score;save('tc_best',bests)}
+  if(G.score>(bests[G.mode]||0)){
+    // Another tab may have saved before its storage event reaches us.
+    syncBests(bests);
+    if(G.score>(bests[G.mode]||0)){bests[G.mode]=G.score;save('tc_best',bests)}
+  }
   clearHint();
   info.list.forEach(i=>{G.grid[i]=0;cells[i].classList.remove('shuf');cells[i].classList.add('clearing')});
   // floating text
@@ -686,6 +715,15 @@ function useHint(){
   hintTimer=setTimeout(clearHint,3800);
   renderStats();
 }
+function canMakeTen(vals){
+  // Bit k marks a reachable sum. Each digit can be used only once.
+  let sums=1;
+  for(const v of vals){
+    sums|=sums<<v;
+    if(sums&(1<<10))return true;
+  }
+  return false;
+}
 function doShuffle(){
   if(!G||G.over||G.paused)return;
   if(G.shuffles<=0){toast('本局重排已用完');return}
@@ -693,13 +731,16 @@ function doShuffle(){
   G.grid.forEach((v,i)=>{if(v>0){idx.push(i);vals.push(v)}});
   if(idx.length<2){toast('格子太少，无法重排');return}
   cancelSelection();
+  clearTimeout(selBox._t);
+  selBox.style.display='none';
+  const possible=canMakeTen(vals);
   let found=false;
-  for(let t=0;t<400&&!found;t++){
+  for(let t=0;t<(possible?400:1)&&!found;t++){
     for(let i=vals.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[vals[i],vals[j]]=[vals[j],vals[i]]}
     idx.forEach((ix,k)=>G.grid[ix]=vals[k]);
-    found=hasMove();
+    found=possible&&hasMove();
   }
-  G.shuffles--;G.combo=0;
+  G.shuffles--;G.combo=0;tick();
   clearHint();
   cells.forEach(el=>el.classList.remove('shuf'));
   renderCells();
@@ -821,6 +862,8 @@ document.addEventListener('keydown',e=>{
 let startedAt=null,ticker=0;
 function elapsed(){return startedAt===null?G.elapsed:G.elapsed+(performance.now()-startedAt)}
 function tick(){
+  clearTimeout(ticker);
+  if(startedAt===null)return;
   const now=elapsed(),time=$('#time'),text=fmt(now);
   if(time.textContent!==text)time.textContent=text;
   const rem=COMBO_WINDOW-(now-G.last);
@@ -829,21 +872,23 @@ function tick(){
   if(G.combo>0){
     const label=$('#comboText'),value=G.combo>=2?`连击 ×${G.combo}`:'连击窗口';
     if(label.textContent!==value)label.textContent=value;
-    $('#comboBar').style.width=(rem/COMBO_WINDOW*100)+'%';
+    $('#comboBar').style.transform=`scaleX(${rem/COMBO_WINDOW})`;
   }
+  const nextSecond=Math.ceil(1000-now%1000);
+  ticker=setTimeout(tick,G.combo>0?Math.min(100,nextSecond,Math.ceil(rem)):nextSecond);
 }
 function stopClock(){
-  clearInterval(ticker);
+  clearTimeout(ticker);
   G.elapsed=elapsed();startedAt=null;
   $('#time').textContent=fmt(G.elapsed);
   $('#combo').classList.remove('on');
 }
 function resumeClock(){
-  clearInterval(ticker);
+  clearTimeout(ticker);
   startedAt=null;
   if(document.hidden||G.over||G.paused)return;
   startedAt=performance.now();
-  tick();ticker=setInterval(tick,100);
+  tick();
 }
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){cancelSelection();stopClock()}else resumeClock();

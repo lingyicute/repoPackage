@@ -120,8 +120,13 @@ test('出题可在一次尝试中暂停，交错续跑不改变题目和尝试�
   assert.equal(sliced.attempts, 1);
   const whole = make();
   const expected = whole.step(Infinity);
-  let result = null;
-  for (let i = 0; !result && i < whole.attempts * 422; i++) result = sliced.step(0);
+  const other = Core.makeGenerator('expert', Core.mulberry32(100));
+  let result = null, second = null;
+  for (let i = 0; !result && i < whole.attempts * 422; i++) {
+    second ??= other.step(0);
+    result = sliced.step(0);
+  }
+  assert.deepEqual(second ?? other.step(Infinity), Core.generate('expert', Core.mulberry32(100)));
   assert.deepEqual(result, expected);
   assert.equal(sliced.attempts, whole.attempts);
 });

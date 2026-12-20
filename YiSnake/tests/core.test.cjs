@@ -264,19 +264,20 @@ test('渲染：底纹是独立 canvas 层（不再 toDataURL）；蛇身折线�
   assert.ok(!/toDataURL/.test(html), '底纹不应编码成 PNG data URL');
   assert.ok(/id="gridCanvas"/.test(html));
   assert.ok(!/backdrop-filter\s*:/.test(html), '吸顶栏/弹窗不应使用实时背景模糊');
-  const draw = html.slice(html.indexOf('// 路径顶点缓冲'), html.indexOf('function draw(now)'));
+  const draw = html.slice(html.indexOf('function drawSnake('), html.indexOf('function draw(now)'));
   const snake = [{ x: 2, y: 0 }, { x: 2, y: 1 }, { x: 1, y: 1 }];
   const tail = { x: 0, y: 1 };
   function bodyPath(steps, cells, prevTail, t = .5) {
-    let path, body;
+    let path, body, highlight;
     const ctx = {
       beginPath() { path = []; },
       moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
-      stroke() { if (!body) body = path; }, arc() {}, fill() {}
+      stroke() { if (!body) body = path; else highlight = path; }, arc() {}, fill() {}
     };
-    vm.runInNewContext(`${draw}\ndrawSnake(10, t, 0);`, {
+    vm.runInNewContext(`${draw}\ndrawSnake(10, t);`, {
       ctx, t, palette: {}, game: { steps, snake: cells, dir: DIRS.up }, prevTail
     });
+    assert.equal(highlight, body, '高光应直接复用身体路径');
     return body;
   }
   assert.deepEqual(bodyPath(1, snake, tail), [[25, 10], [25, 15], [10, 15]]);
@@ -329,4 +330,71 @@ test('空格按行均匀抽取，刚吃掉的苹果与蛇头只占一格', () =>
   assert.deepEqual(plain(pickFreeCell(game, () => 1)), { x: 0, y: 2 });
   game.snake.push(...free.slice(0, -1).map(i => ({ x: i % 3, y: Math.floor(i / 3) })));
   assert.equal(pickFreeCell(game, () => assert.fail('满盘无需取随机数')), null);
+});
+
+test('棋盘滑动只跟踪发起手势的指针，别的手指按下、松开或取消都不打断', () => {
+  const handlers = {};
+  const target = { addEventListener(type, handler) { handlers[type] = handler; } };
+  const turns = [];
+  const code = html.slice(html.indexOf('let swipe = null;'), html.indexOf("els.modalLayer.addEventListener('click'"));
+  vm.runInNewContext(code, { els: { shell: target }, window: target, DIRS, queueDirection: dir => turns.push(dir) });
+  function send(type, pointerId, clientX, clientY) {
+    handlers[type]({ pointerId, clientX, clientY, target: { closest: () => null } });
+  }
+  send('pointerdown', 1, 50, 50);
+  send('pointerdown', 2, 80, 80);
+  send('pointermove', 2, 80, 110);
+  send('pointerup', 2);
+  send('pointermove', 1, 50, 20);
+  send('pointercancel', 3);
+  send('pointermove', 1, 20, 20);
+  send('pointercancel', 1);
+  send('pointermove', 1, 20, 50);
+  assert.deepEqual(turns, [DIRS.up, DIRS.left]);
+});
+
+test('结算按当前难度的得分步长计算破纪录还差多少分', () => {
+  const banner = html.slice(html.indexOf('function recordBannerHTML'), html.indexOf('function showResult'));
+  for (const config of Object.values(CONFIGS)) {
+    const unit = core.FOOD_POINTS * config.mult;
+    const game = { config, score: unit * 2 };
+    for (const gap of [0, 3]) {
+      const result = vm.runInNewContext(`${banner}\nrecordBannerHTML(false)`, {
+        game, startBest: game.score + gap * unit, FOOD_POINTS: core.FOOD_POINTS, format: String
+      });
+      assert.ok(result.includes(`还差 ${(gap + 1) * unit} 分`), result);
+    }
+  }
+});
+
+test('其他标签页更新或清空纪录后，本页结算不覆盖新高分、不恢复旧纪录', () => {
+  let saved = { easy: 10, hard: 90 };
+  const localStorage = {
+    getItem: () => JSON.stringify(saved),
+    setItem: (_, value) => { saved = JSON.parse(value); }
+  };
+  const handlers = {};
+  const game = { status: 'running', score: 20 };
+  const storage = html.slice(html.indexOf('function loadJSON'), html.indexOf('function prefersReducedMotion'));
+  const commit = html.slice(html.indexOf('function commitBest'), html.indexOf('function startRun'));
+  const events = html.slice(html.indexOf("document.addEventListener('visibilitychange'"), html.indexOf("if (typeof ResizeObserver"));
+  const finish = vm.runInNewContext(`
+    ${storage}
+    let bestScores = normalizeBestScores(saved), difficulty = 'easy', startBest = 10, recordNotified = false;
+    ${commit}
+    ${events}
+    commitBest;
+  `, { CONFIGS, game, saved, localStorage, STORAGE: { best: 'scores' }, updateStats() {}, saveProgress() {},
+    document: { addEventListener() {} }, window: { addEventListener(type, handler) { handlers[type] = handler; } } });
+  saved = { easy: 50, medium: 120, hard: 90, expert: 0 };
+  handlers.storage?.({ key: 'scores', storageArea: localStorage });
+  assert.equal(finish(), false);
+  assert.equal(saved.easy, 50);
+  game.score = 60;
+  assert.equal(finish(), true);
+  assert.equal(saved.medium, 120);
+  saved = { easy: 0, medium: 0, hard: 0, expert: 0 };
+  handlers.storage?.({ key: 'scores', storageArea: localStorage });
+  finish();
+  assert.deepEqual(saved, { easy: 60, medium: 0, hard: 0, expert: 0 });
 });

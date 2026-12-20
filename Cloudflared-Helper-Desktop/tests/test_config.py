@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -42,11 +43,50 @@ class ConfigTests(unittest.TestCase):
         backups = list(self.path.parent.glob('config.json.corrupt-*'))
         self.assertEqual([b.read_text() for b in backups], [raw])
 
+    def test_config_path_is_a_directory(self):
+        self.path.mkdir()
+        child = self.path / 'keep'
+        child.write_text('original')
+        cfg = Config(self.path)
+        self.assertTrue(self.path.is_dir())
+        self.assertFalse(cfg.save())
+        self.assertEqual(child.read_text(), 'original')
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_failed_backup_blocks_saves_until_reload(self):
+        raw = '{"active_version": "system"}'
+        self.path.write_text(raw)
+        with patch('cftm.config.open', side_effect=PermissionError('denied'), create=True), \
+                patch('cftm.config.os.replace', side_effect=OSError('busy')):
+            cfg = Config(self.path)
+        errors = []
+        cfg.on_save_error = errors.append
+        for _ in range(2):
+            self.assertFalse(cfg.save())
+            self.assertFalse(cfg.last_save_ok)
+            self.assertEqual(self.path.read_text(), raw)
+        self.assertEqual(len(errors), 2)
+        cfg.load()
+        self.assertEqual(cfg.get('active_version'), 'system')
+        self.assertTrue(cfg.save())
+
     def test_untraversable_config_dir_does_not_abort_startup(self):
         denied = PermissionError('denied')
         with patch('cftm.config.open', side_effect=denied, create=True), \
              patch.object(Path, 'exists', side_effect=denied):
             self.assertEqual(Config(self.path).get('tunnels'), [])
+
+    def test_oversized_integer_is_set_aside_not_fatal(self):
+        limit = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
+        if not limit:
+            self.skipTest('当前 Python 不限制整数位数')
+        raw = '{"window":{"width":' + '9' * (limit + 1) + '}}'
+        self.path.write_text(raw)
+        cfg = Config(self.path)
+        self.assertEqual(cfg.get('window')['width'], 980)
+        self.assertTrue(cfg.save())
+        backups = list(self.path.parent.glob('config.json.corrupt-*'))
+        self.assertEqual([b.read_text() for b in backups], [raw])
 
     def test_deeply_nested_config_is_set_aside_not_fatal(self):
         raw = b'[' * 100000
@@ -143,6 +183,21 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(reasons, ['disk error'])
         self.assertTrue(cfg.save())
         self.assertTrue(cfg.last_save_ok)
+
+    def test_failed_nested_save_reports_error_and_cleans_temp(self):
+        self.path.write_text('{}')
+        cfg = Config(self.path)
+        errors = []
+        cfg.on_save_error = errors.append
+        value = []
+        for _ in range(sys.getrecursionlimit()):
+            value = [value]
+        cfg.set('nested', value)
+        self.assertFalse(cfg.save())
+        self.assertFalse(cfg.last_save_ok)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.path.read_text(), '{}')
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_failed_encoding_preserves_original(self):
         self.path.write_text('{}')

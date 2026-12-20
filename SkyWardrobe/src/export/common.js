@@ -106,7 +106,7 @@ export function bakePart(mesh, pose, liftY = 0) {
 }
 
 // 材质与贴图
-export function materialInfo(mesh) {
+function materialInfo(mesh) {
   const u = mesh.material.uniforms;
   const override = u.uOverride?.value;
   const tex = u.uTex.value;
@@ -136,7 +136,7 @@ async function bitmapToPng(bmp) {
 
 /** 贴图转 PNG 字节。.png 资源直接取原文件，webp 走 canvas 转一次 */
 const pngCache = new Map();
-export function texturePng(tex) {
+function texturePng(tex) {
   const rel = tex.userData?.url;
   if (!rel) return Promise.resolve(null);
   if (!pngCache.has(rel)) {
@@ -152,6 +152,15 @@ export function texturePng(tex) {
     pngCache.set(rel, p);
   }
   return pngCache.get(rel);
+}
+
+// 每个槽位至多一张漫反射贴图。按 URL 共享转换任务，结果仍按穿搭顺序编号。
+export function loadParts(meshes) {
+  return Promise.all(meshes.map(async (mesh) => {
+    const mat = materialInfo(mesh);
+    const png = mat.texture ? await texturePng(mat.texture) : null;
+    return { mesh, mat, png };
+  }));
 }
 
 // 骨架

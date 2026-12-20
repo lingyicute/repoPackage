@@ -55,7 +55,7 @@ async function main() {
       const target = item.none || (!item.none && cur?.id === item.id)
         ? (slot === 'body' ? defaultOf('body') : null)
         : item;
-      const ok = await wear(target, slot);
+      const ok = await character.wear(slot, target);
       if (!ok) return;
       playSfx('cloth_3_' + (1 + Math.floor(Math.random() * 4)));
       character.playActFor(slot);
@@ -63,7 +63,7 @@ async function main() {
     async onUnwear(slot) {
       playSfx('ObjectSelect');
       // 身体不能空着，恢复默认款
-      const ok = await wear(slot === 'body' ? defaultOf('body') : null, slot);
+      const ok = await character.wear(slot, slot === 'body' ? defaultOf('body') : null);
       if (ok) playSfx('cloth_3_' + (1 + Math.floor(Math.random() * 4)));
     },
   });
@@ -82,13 +82,7 @@ async function main() {
     quality: savedQuality,
     onQualityChange: (_, t) => ui.setQuality(t),
   });
-  character = new Character(viewer, catalog.anim);
-
-  async function wear(item, slot) {
-    const ok = await character.wear(slot, item);
-    if (ok) ui.setWorn(character.worn);
-    return ok;
-  }
+  character = new Character(viewer, catalog.anim, ui.setWorn);
 
   // 环境光 / 自由光影
   let envIndex = ENV_ORDER.indexOf('day');
@@ -155,7 +149,6 @@ async function main() {
     }
     playSfx('ObjectSelect');
     const ok = await character.setOutfit(def);
-    ui.setWorn(character.worn);
     if (ok) playSfx('cloth_3_' + (1 + Math.floor(Math.random() * 4)));
   });
 
@@ -183,7 +176,6 @@ async function main() {
 
   // 首屏
   await character.setOutfit(defaultOutfit());
-  ui.setWorn(character.worn);
   ui.setLoading(false);
   // 首屏出来之后再悄悄把换装动画的数据拉下来
   (window.requestIdleCallback ?? setTimeout)(() => character.warmUp());

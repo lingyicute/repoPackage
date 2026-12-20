@@ -6,7 +6,8 @@ import { AnimPlayer } from './anim.js';
 import { MODEL_SCALE, SLOT_ORDER } from './config.js';
 
 export class Character {
-  constructor(viewer, animInfo) {
+  constructor(viewer, animInfo, onWornChange) {
+    this.onWornChange = onWornChange;
     this.viewer = viewer;
     this.animInfo = animInfo;
     this.group = new THREE.Group();
@@ -112,7 +113,16 @@ export class Character {
   /** 一次性设置整套穿搭（初始化/重置），全部成功且未被后续操作覆盖才返回 true。 */
   async setOutfit(worn) {
     this.actToken++; // 空槽不再触发刷新，重置时仍要取消等待中的动作。
-    const requests = SLOT_ORDER.map((slot) => this.wear(slot, worn[slot] ?? null));
+    // 脱下是同步的，合并偏移和材质更新；空槽也要取消上一轮加载。
+    const before = this.parts.size;
+    const requests = SLOT_ORDER.map((slot) => {
+      const item = worn[slot];
+      if (item && !item.none) return this.wear(slot, item);
+      this.cancelWear(slot);
+      this.#unmount(slot);
+      return true;
+    });
+    if (this.parts.size !== before) this.#refresh();
     // 先完成的槽位也可能在等待其他部件时被重新选择。
     const tokens = { ...this.tokens };
     const results = await Promise.all(requests);
@@ -146,7 +156,8 @@ export class Character {
   #refresh() {
     // 穿搭已变，动作库加载完成后不能再补播上一套的动作。
     this.actToken++;
-    const { body, neck, wing: wingItem, feet } = this.worn;
+    const worn = this.worn;
+    const { body, neck, wing: wingItem, feet } = worn;
     const v = (arr) => (arr ? arr : [0, 0, 0]);
     // 斗篷偏移取颈饰的，没戴颈饰才取身体的
     const wing = v(neck?.off?.wing ?? body?.off?.wing);
@@ -171,5 +182,6 @@ export class Character {
     }
     this.viewer.setGlow(glow);
     this.viewer.invalidate();
+    this.onWornChange?.(worn);
   }
 }

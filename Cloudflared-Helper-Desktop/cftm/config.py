@@ -104,6 +104,7 @@ class Config:
         self.load()
 
     def load(self) -> None:
+        self._backup_failed = False
         self.data = json.loads(json.dumps(DEFAULTS))
         try:
             # utf-8-sig：有些编辑器保存时会加 BOM，json 遇到 BOM 直接报错，
@@ -116,11 +117,15 @@ class Config:
                 self._set_aside("顶层不是 JSON 对象")
         except FileNotFoundError:
             pass
-        except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        except (ValueError, RecursionError) as exc:
+            # ValueError 包括解码错误，以及整数位数超限时 json.load 直接抛出的异常。
             # RecursionError：嵌套过深（比如文件损坏成一长串 "["）时 json 抛的不是
             # JSONDecodeError，漏接会让应用启动即崩溃。
             print(f"[config] 读取配置失败，使用默认值: {exc}")
             self._set_aside(str(exc))
+        except IsADirectoryError as exc:
+            # 同名目录不是损坏的配置文件，不能把整个目录改名移走。
+            print(f"[config] 读取配置失败，使用默认值: {exc}")
         except OSError as exc:
             # 文件在、但读不了（比如曾用 sudo 运行，属主成了 root）：同样先改名保留。
             # 所在目录可写的话，下一次 save() 的原子替换照样会把它整个覆盖掉。
@@ -146,6 +151,7 @@ class Config:
             os.replace(self.path, backup)
             print(f"[config] 原配置已保留为 {backup}（{reason}）")
         except OSError as exc:
+            self._backup_failed = True
             print(f"[config] 无法保留原配置: {exc}")
 
     def _sync_parent_dir(self) -> None:
@@ -174,6 +180,9 @@ class Config:
         """原子写盘，返回是否成功；失败时通知 ``on_save_error``，不抛异常。"""
         tmp: Path | None = None
         try:
+            # 读取和改名都失败时，关窗自动保存也不能用默认值覆盖原件。
+            if self._backup_failed:
+                raise OSError("原配置未能备份")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             # 同目录原子替换；独占创建随机临时文件，避免固定 .tmp 的符号链接和并发覆盖。
             # NamedTemporaryFile 默认权限 0600，额外参数可能含 Access 凭据，不应公开读取。
@@ -189,7 +198,7 @@ class Config:
             self._sync_parent_dir()
             self.last_save_ok = True
             return True
-        except (OSError, UnicodeError, TypeError, ValueError) as exc:
+        except (OSError, TypeError, ValueError, RecursionError) as exc:
             print(f"[config] 保存配置失败: {exc}")
             self.last_save_ok = False
             if self.on_save_error is not None:

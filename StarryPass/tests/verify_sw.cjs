@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const base = 'https://example.test/app/';
 const handlers = {}, stores = new Map(), installs = [], redirectedInstalls = new Set();
 const noStoreInstalls = new Set();
-let skipWaitingCalls = 0;
+let skipWaitingCalls = 0, matchCalls = 0;
 let fetchImpl, putGate = null, putError = null, openError = null, matchError = null, networkCalls = 0, checks = 0;
 const check = (fn) => { fn(); checks++; };
 const key = (request) => new URL(typeof request === 'string' ? request : request.url, base).href;
@@ -20,6 +20,7 @@ function installResponse(request) {
     return response;
 }
 function cachedMatch(name, request) {
+    matchCalls++;
     if (matchError === 'all' || matchError === name) throw new Error('INJECTED_cache_match');
     const response = stores.get(name)?.get(key(request));
     if (!response) return response;
@@ -102,6 +103,13 @@ async function checkText(e, expected) {
     await assert.rejects(finish(event('install')), /Cannot precache .*favicon.ico: HTTP 404/);
     check(() => assert.equal(skipWaitingCalls, 0));
     check(() => assert.ok(!stores.has(names.VERSION)));
+    for (const status of [204, 205, 206]) {
+        fetchImpl = async (request) => request.url === names.SHELL_URL
+            ? new Response(null, { status }) : installResponse(request);
+        await assert.rejects(finish(event('install')), new RegExp(`Cannot precache .*index.html: HTTP ${status}`));
+        check(() => assert.equal(skipWaitingCalls, 0));
+        check(() => assert.ok(!stores.has(names.VERSION)));
+    }
     installs.length = 0;
     // 托管方可能把 index.html 重定向到根目录；保存的响应必须去掉 redirected 标记。
     redirectedInstalls.add(names.SHELL_URL);
@@ -373,8 +381,10 @@ async function checkText(e, expected) {
     stores.delete(names.RUNTIME);
     openError = names.RUNTIME;
     fetchImpl = offline;
+    const beforeFallback = matchCalls;
     const noRuntime = event('fetch', req('?runtime-unavailable=1'));
     await checkText(noRuntime, 'INSTALLED ' + names.SHELL_URL); await finish(noRuntime);
+    check(() => assert.equal(matchCalls - beforeFallback, 3, 'skip query keys never written by the worker'));
     check(() => assert.equal(stores.has(names.RUNTIME), false, 'offline read never needs to create runtime cache'));
     const noRuntimeCore = event('fetch', req('assets/js/spv2-core.js', 'cors'));
     await checkText(noRuntimeCore, 'INSTALLED ' + base + 'assets/js/spv2-core.js'); await finish(noRuntimeCore);
@@ -422,6 +432,27 @@ async function checkText(e, expected) {
     const onlineStorageFailure = event('fetch', req());
     await checkText(onlineStorageFailure, 'ONLINE DESPITE STORAGE FAILURE'); await finish(onlineStorageFailure);
     openError = null; matchError = null;
+
+    // Both URLs update the same shell. The first transfer finishes last.
+    let releaseOld;
+    fetchImpl = () => new Promise((resolve) => { releaseOld = resolve; });
+    const older = event('fetch', req('?older'));
+    await tick();
+    fetchImpl = async () => new Response('LATEST');
+    const newer = event('fetch', req('index.html'));
+    await checkText(newer, 'LATEST'); // Network delivery must not wait for the first request.
+    const independent = event('fetch', req('favicon.ico', 'cors'));
+    await checkText(independent, 'LATEST');
+    await tick();
+    check(() => assert.equal(stores.get(names.RUNTIME).has(base + 'favicon.ico'), true,
+        'a pending navigation does not block icon writes'));
+    await finish(independent);
+    releaseOld(new Response('EARLIER'));
+    await checkText(older, 'EARLIER');
+    await Promise.all([finish(older), finish(newer)]);
+    fetchImpl = offline;
+    const afterOverlap = event('fetch', req(''));
+    await checkText(afterOverlap, 'LATEST'); await finish(afterOverlap);
 
     // A deployed revision gets fresh stores even if an older runtime cache is warm.
     const previousRuntime = stores.get(names.RUNTIME);

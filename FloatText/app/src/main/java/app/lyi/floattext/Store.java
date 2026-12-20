@@ -21,12 +21,20 @@ final class Store {
 
     /** orient: 0 both, 1 portrait, 2 landscape. screen: 0 any, 1 small, 2 large. */
     static final class Item {
-        String id = UUID.randomUUID().toString();
+        final String id;
         String text = "";
         int size = 22, color = 0xFFFFFFFF, alpha = 100, orient, screen;
         boolean bold;
         /** Position fractions (x, y) for 4 slots: slot = (large ? 2 : 0) + (landscape ? 1 : 0). -1 = unset. */
         float[] pos = {-1, -1, -1, -1, -1, -1, -1, -1};
+
+        Item() {
+            this(null);
+        }
+
+        private Item(String id) {
+            this.id = id == null || id.isEmpty() ? UUID.randomUUID().toString() : id;
+        }
 
         boolean fits(boolean land, boolean large) {
             return (orient == 0 || (orient == 2) == land) && (screen == 0 || (screen == 2) == large);
@@ -53,8 +61,7 @@ final class Store {
         }
 
         static Item of(JSONObject o) {
-            Item it = new Item();
-            it.id = o.optString("id", it.id);
+            Item it = new Item(o.optString("id", null));
             it.text = o.optString("text", "");
             it.size = Math.max(8, Math.min(72, o.optInt("size", 22)));
             it.color = o.optInt("color", 0xFFFFFFFF);
@@ -80,7 +87,10 @@ final class Store {
         List<Item> l = new ArrayList<>();
         try {
             JSONArray a = new JSONArray(sp(c).getString("items", "[]"));
-            for (int i = 0; i < a.length(); i++) l.add(Item.of(a.getJSONObject(i)));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null) l.add(Item.of(o));
+            }
         } catch (Exception ignored) {
         }
         return l;

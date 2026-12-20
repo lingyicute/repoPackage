@@ -1,4 +1,4 @@
-import { bakePart, materialInfo, texturePng, zip, download } from './common.js';
+import { bakePart, loadParts, zip, download } from './common.js';
 
 const num = (n) => (+n.toFixed(6)).toString();
 
@@ -11,15 +11,14 @@ export async function exportOBJ({ meshes, pose, liftY }) {
   let offV = 0, offT = 0, offN = 0;
 
   let i = 0;
-  for (const mesh of meshes) {
+  for (const { mesh, mat, png } of await loadParts(meshes)) {
     const b = bakePart(mesh, pose, liftY);
-    const mat = materialInfo(mesh);
     let texFile = null;
-    if (mat.texture?.userData?.url) {
+    if (png) {
       if (!textures.has(mat.texture)) {
         const file = `tex${textures.size}.png`;
         textures.set(mat.texture, file);
-        files.push({ name: file, data: await texturePng(mat.texture) });
+        files.push({ name: file, data: png });
       }
       texFile = textures.get(mat.texture);
     }

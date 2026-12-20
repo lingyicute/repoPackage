@@ -161,10 +161,6 @@
         }
         if (steps > 7) this.physAcc = 0;
       } else this.physAcc = 0;
-      // Always refresh the snapshot, even on forced frames: skipping the
-      // call would leave the next comparison against a stale state. During
-      // gameplay we take the fast-lane check (header only) to avoid the full
-      // clip walk; the post-render call rebuilds the complete snapshot.
       const changed = this.forceRender || this.visualStateChanged(true);
       this.forceRender = false;
       if (changed) {
@@ -175,16 +171,8 @@
       requestAnimationFrame(raf);
     }
 
-    // Idle screens (tap-to-start, how-to, result) redraw only when a clip, the
-    // camera, or a fading bonus changes. Compare into reusable arrays instead
-    // of allocating a parts array and joining a potentially large string on
-    // every display refresh.
-    //
-    // During `playing` (and `ending` camera scroll) the camera/score/penguin
-    // advance every physics tick anyway, so the header comparison is enough
-    // to decide we must repaint. Walking every clip to append [id,frame,playing]
-    // tuples was the single largest profile slice during flight; we only do
-    // that full walk on idle/menu frames where clips actually may be static.
+    // Fast checks compare against the last paint without replacing it. A
+    // standalone check also records the state for the next comparison.
     visualStateChanged(fast = false, recordOnly = false) {
       const previous = this.visualParts[this.visualPartIndex];
       const current = recordOnly ? previous : this.visualParts[this.visualPartIndex ^ 1];
@@ -208,36 +196,28 @@
           }
         }
       }
-      if (recordOnly) {
-        for (const clip of this.timeline.clips.values())
+      const clips = this.timeline.clips;
+      if (recordOnly || !fast) {
+        for (const clip of clips.values())
           current.push(clip.id, clip.frame, clip.playing ? 1 : 0);
-        return false;
-      }
-      const headerLen = current.length;
-      let changed = previous.length < headerLen;
-      if (!changed) {
-        for (let i = 0; i < headerLen; i++) {
-          if (current[i] !== previous[i]) { changed = true; break; }
-        }
-      }
-      const inMotion = this.mode === 'playing' || this.mode === 'ending';
-      if (fast && inMotion && changed) {
-        // Fast lane — we already know we need to repaint, and the post-render
-        // recordOnly call will populate the current snapshot in place.
+        if (recordOnly) return false;
         this.visualPartIndex ^= 1;
-        return true;
       }
-      // Full walk: append every clip frame so the next frame has a baseline.
-      for (const clip of this.timeline.clips.values())
-        current.push(clip.id, clip.frame, clip.playing ? 1 : 0);
-      if (!changed) {
-        if (current.length !== previous.length) changed = true;
-        else for (let i = headerLen; i < current.length; i++) {
-          if (current[i] !== previous[i]) { changed = true; break; }
+      // On refresh, compare clip fields directly instead of copying every
+      // tuple into scratch space before discovering the first difference.
+      const length = current.length + (fast ? clips.size * 3 : 0);
+      if (previous.length !== length) return true;
+      let i = 0;
+      for (; i < current.length; i++) {
+        if (current[i] !== previous[i]) return true;
+      }
+      if (fast) {
+        for (const clip of clips.values()) {
+          if (previous[i++] !== clip.id || previous[i++] !== clip.frame ||
+              previous[i++] !== (clip.playing ? 1 : 0)) return true;
         }
       }
-      this.visualPartIndex ^= 1;
-      return changed;
+      return false;
     }
 
     advanceFrame() {
@@ -340,7 +320,9 @@
     endGame() {
       const g=this.game;
       if (!g || this.mode!=='playing') return;
-      const previous=this.storedBest;
+      // Another tab may have raised the record since this game loaded.
+      this.storedBest = Math.max(this.storedBest, this.readBest());
+      const previous = this.storedBest;
       // Captured before saveBest. The Awesome panel's leaderboard shows this,
       // not the record this run just wrote.
       this.beatenBest = previous;
@@ -591,7 +573,9 @@
       else if (target && typeof target==='object' && target.type) this.collectBonus(target);
     }
     bindInputs() {
+      const otherPointer = e => this.pressed && this.pressed.pointerId !== e.pointerId;
       this.canvas.addEventListener('pointermove', e => {
+        if (otherPointer(e)) return;
         const p=this.stagePoint(e);this.pointer=p;window.Physics._pointerX=p.x;
         const area=this.hitArea(p.x,p.y);
         const cursor = !this.audio.unlocked || area ? 'pointer' : 'default';
@@ -617,11 +601,12 @@
           // The cliff scrolls hundreds of px/s, so a pickup is gone from under
           // the pointer by release time. Act on press, like the penguin.
           this.activate(area,p.x,p.y);
-          this.pressed=null;
-        } else if (typeof area==='string' && /^penguin[123]$/.test(area)) {
-          this.chargePenguin(+area.slice(-1));
-          this.pressed=area;
-        } else this.pressed=area;
+        } else {
+          if (otherPointer(e)) return;
+          if (typeof area==='string' && /^penguin[123]$/.test(area))
+            this.chargePenguin(+area.slice(-1));
+          this.pressed = area ? {area, pointerId: e.pointerId} : null;
+        }
         try {this.canvas.setPointerCapture(e.pointerId);} catch (_) {}
       });
       this.canvas.addEventListener('pointerup', e => {
@@ -630,9 +615,10 @@
         // A touch or pen press is not a user activation, its release is. Give
         // an audio context the press could not start another chance.
         if (this.audio.unlocked) this.audio.resumeContext();
+        if (otherPointer(e)) return;
         const p=this.stagePoint(e);this.pointer=p;window.Physics._pointerX=p.x;
         const hit=this.hitArea(p.x,p.y);
-        const same=hit && hit===this.pressed;
+        const same=hit && hit===this.pressed?.area;
         const wasCharge=this.charging;
         this.pressed=null;
         if (wasCharge) {
@@ -645,10 +631,13 @@
         } else if (same) this.activate(hit,p.x,p.y);
         this.canvas.style.cursor = !this.audio.unlocked || this.hitArea(p.x,p.y) ? 'pointer' : 'default';
       });
-      this.canvas.addEventListener('pointercancel', () => {
-        this.pressed=null;
+      const cancelPress = e => {
+        if (otherPointer(e)) return;
+        this.pressed = null;
         this.cancelCharge();
-      });
+      };
+      this.canvas.addEventListener('pointercancel', cancelPress);
+      this.canvas.addEventListener('lostpointercapture', cancelPress);
       if (window.addEventListener) {
         window.addEventListener('blur', () => {
           this.pressed = null;

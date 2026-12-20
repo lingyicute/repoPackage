@@ -17,6 +17,7 @@ const cache = {};
 export function playSfx(name) {
   if (muted) return;
   const a = (cache[name] ??= Object.assign(new Audio(assetUrl(`sfx/${name}.wav`)), { volume: 0.9, preload: 'auto' }));
+  if (a.error) a.load(); // 加载失败的音效不能只靠 play() 重试
   a.currentTime = 0;
   a.play().catch(() => {}); // 浏览器拦截自动播放时忽略
 }

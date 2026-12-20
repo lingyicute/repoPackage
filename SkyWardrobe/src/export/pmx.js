@@ -1,6 +1,6 @@
 // MMD PMX 2.0（zip：model.pmx + 贴图 PNG）。顶点 = 绑定姿势，骨架同 GLB，权重一律写 BDEF4
 // （mmd_tools 对 BDEF1/BDEF2 的读取和规范有出入，统一用 BDEF4 最稳）。
-import { bakePart, materialInfo, texturePng, loadRig, zip, download } from './common.js';
+import { bakePart, loadParts, loadRig, zip, download } from './common.js';
 import { buildSkeleton } from './skeleton.js';
 
 function writer(initial = 65536) {
@@ -38,7 +38,7 @@ function writer(initial = 65536) {
 }
 
 export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
-  const rig = await loadRig(animInfo);
+  const [rig, parts] = await Promise.all([loadRig(animInfo), loadParts(meshes)]);
   const sk = buildSkeleton(rig, { withIK: true });
   const scale = 1 / 15;
   // 顶点在 bakePart 里绕 Y 转了 180°（x、z 取反），骨骼位置必须做同样的变换，权重才对得上
@@ -49,11 +49,10 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   const materials = [];
   const materialOf = new Map();
   const baked = [];
-  for (const mesh of meshes) {
-    const m = materialInfo(mesh);
+  for (const { mesh, mat: m, png } of parts) {
     let file = null;
-    if (m.texture?.userData?.url) {
-      if (!textureFiles.has(m.texture)) textureFiles.set(m.texture, { file: `tex${textureFiles.size}.png`, data: await texturePng(m.texture) });
+    if (png) {
+      if (!textureFiles.has(m.texture)) textureFiles.set(m.texture, { file: `tex${textureFiles.size}.png`, data: png });
       file = textureFiles.get(m.texture).file;
     }
     const key = (file ?? '') + '|' + m.color.join(',') + '|' + (m.transparent ? m.opacity : 1);

@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+test('导出时并行读取不同贴图，按部件顺序返回，重试时只重读失败项', async () => {
+  globalThis.document = { baseURI: 'https://example.org/wardrobe/' };
+  const { loadParts } = await import('../src/export/common.js');
+  const requests = [];
+  globalThis.fetch = (url) => new Promise((resolve) => {
+    requests.push({ url, send: (status, byte) => resolve(new Response(Uint8Array.of(byte), {
+      status, headers: { 'Content-Type': 'image/png' },
+    })) });
+  });
+  const part = (url) => ({ material: { uniforms: {
+    uTex: { value: url ? { userData: { url } } : null },
+    uTint: { value: { toArray: () => [1, 1, 1] } }, uOpacity: { value: 1 },
+  } } });
+  const meshes = ['a.png', 'b.png', null, 'a.png'].map(part);
+  const first = loadParts(meshes);
+  assert.equal(requests.length, 2);
+  requests[1].send(503);
+  requests[0].send(200, 1);
+  await assert.rejects(first, /503/);
+  const retry = loadParts(meshes);
+  assert.equal(requests.length, 3);
+  assert.ok(requests[2].url.endsWith('/assets/b.png'));
+  requests[2].send(200, 2);
+  const parts = await retry;
+  assert.deepEqual(parts.map((p) => p.png?.[0]), [1, 2, undefined, 1]);
+  assert.equal(parts[0].png, parts[3].png);
+  parts.forEach(({ mesh }, i) => assert.equal(mesh, meshes[i]));
+});

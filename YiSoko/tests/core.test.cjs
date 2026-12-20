@@ -7,7 +7,7 @@ const path = require('node:path');
 // 直接加载发布的单文件代码（不额外暴露调试 API）：去掉 init() 调用，在 IIFE 结尾导出核心函数。
 const scripts = [...fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)];
 let script = scripts[scripts.length - 1][1];
-script = script.replace(/\binit\(\);\s*\}\)\(\);\s*$/, 'globalThis.core = { MODES, ORDER, genLevel, initState, tryMove, undoMove, isSolved, isDeadlocked, Solver, firstPush, verifyLevel, nbTable, countDone, lowerBound, validRecords, savedMode };\n})();');
+script = script.replace(/\binit\(\);\s*\}\)\(\);\s*$/, 'globalThis.core = { MODES, ORDER, genLevel, initState, tryMove, undoMove, isSolved, isDeadlocked, Solver, firstPush, verifyLevel, nbTable, countDone, lowerBound, validRecords, savedMode, savedTheme };\n})();');
 assert.ok(script.includes('globalThis.core'), '没有找到 init() 结尾，测试无法导出核心函数');
 const context = vm.createContext({ performance, document: { querySelector: () => null }, localStorage: { getItem: () => null }, navigator: {} });
 vm.runInContext(script, context);
@@ -269,4 +269,111 @@ test('死局警告在步行和撤销步行后保持，撤销推动后解除', ()
   assert.equal(G.dead, true);
   undo();
   assert.equal(G.dead, false);
+});
+
+test('死局检测：玩家够不到推箱站位，剩下的推动只能进死格', () => {
+  const L = core.genLevel('easy', 3), s = core.initState(L);
+  for (const d of [3, 2, 3, 0, 0, 0, 0, 3, 0, 3, 3, 3, 0, 1]) assert.ok(core.tryMove(L, s, d));
+  assert.ok(!core.isDeadlocked(L, s));
+  const push = core.tryMove(L, s, 1);
+  assert.ok(push.push);
+  assert.ok(core.lowerBound(L, s.pos) < 999);
+  assert.equal(solve(L, s).status, 'fail');
+  assert.ok(core.isDeadlocked(L, s));
+  core.undoMove(s, push);
+  assert.ok(!core.isDeadlocked(L, s));
+});
+
+test('主题设置损坏时按字段恢复默认值，数组不会被当作主题保存', t => {
+  const store = context.localStorage;
+  t.after(() => { context.localStorage = store; });
+  for (const data of [null, [], { dark: 'false', hue: { toString: 0 } }]) {
+    context.localStorage = { getItem: () => JSON.stringify(data) };
+    assert.equal(JSON.stringify(core.savedTheme(false)), JSON.stringify({ dark: false, hue: 270 }));
+  }
+  context.localStorage = { getItem: () => '{"dark":false,"hue":-1.2}' };
+  assert.deepEqual({ ...core.savedTheme(true) }, { dark: false, hue: 359 });
+});
+
+test('走到推箱位置和撤销步行都保留提示，箱子移动后才清除', () => {
+  const { G, move, undo, useHint, firstPush } = hintGame();
+  useHint();
+  assert.ok(move(0));
+  useHint();
+  assert.equal(G.hints, 2);
+  undo();
+  useHint();
+  assert.equal(G.hints, 2);
+  assert.ok(move(firstPush(G.L).d));
+  assert.equal(G.pushes, 1);
+  undo();
+  useHint();
+  assert.equal(G.hints, 1);
+});
+
+test('计时器按整秒刷新，隐藏时暂停，通关时结清不足一秒的时间', () => {
+  let now = 100, delay;
+  const el = {};
+  const ctx = vm.createContext({ performance: { now: () => now }, document: { querySelector: () => el },
+    setTimeout(fn, ms) { delay = ms; return 1; }, clearTimeout() { delay = null; } });
+  vm.runInContext(script.replace('globalThis.core =', `
+    G = { elapsed: 0, started: true, lastTick: null };
+    globalThis.clock = { G, updateClock };
+    globalThis.core =`), ctx);
+  const { G, updateClock } = ctx.clock;
+  updateClock();
+  assert.equal(delay, 1000);
+  now += 1250;
+  ctx.document.hidden = true;
+  updateClock();
+  assert.equal(delay, null);
+  assert.equal(el.textContent, '00:01');
+  now += 9000;
+  ctx.document.hidden = false;
+  updateClock();
+  assert.equal(delay, 750);
+  now += 800;
+  updateClock(true);
+  assert.equal(G.elapsed, 2050);
+  assert.equal(el.textContent, '00:02');
+  assert.equal(delay, null);
+});
+
+function inputGame() {
+  const events = {}, board = {}, moves = [];
+  const pad = { addEventListener(type, fn) { events[type] = fn; } };
+  const el = { addEventListener() {}, setAttribute() {}, appendChild() {}, dataset: {} };
+  const gridEl = { addEventListener(type, fn) { board[type] = fn; } };
+  const ctx = vm.createContext({ window: el, moves, gridEl, setTimeout() {}, clearTimeout() {}, clearInterval() {},
+    document: { ...el, querySelector: s => s === '#dpad' ? pad : el, createElement: () => el } });
+  vm.runInContext(script.replace('globalThis.core =', `
+    G = {};
+    grid = gridEl;
+    scrim = dlg = document.querySelector();
+    move = d => moves.push(d);
+    bindEvents();
+    walkTimer = 1;
+    globalThis.walking = () => !!walkTimer;
+    globalThis.core =`), ctx);
+  return { events, board, moves, walking: ctx.walking };
+}
+
+test('按下棋盘时立即停下自动行走，不等到手指抬起', () => {
+  const { board, walking } = inputGame();
+  assert.ok(walking());
+  board.pointerdown({ isPrimary: true, pointerId: 2, preventDefault() {} });
+  assert.ok(!walking());
+});
+
+test('方向按钮支持键盘激活，忽略右键和重复点击事件', () => {
+  const { events, moves } = inputGame();
+  const target = { closest: () => ({ dataset: { d: '2' } }) };
+  events.pointerdown({ target, isPrimary: true, button: 2 });
+  events.pointerdown({ target, isPrimary: false, button: 0 });
+  assert.deepEqual(moves, []);
+  events.pointerdown({ target, isPrimary: true, button: 0, preventDefault() {} });
+  events.click({ target, detail: 1 });
+  assert.deepEqual(moves, [2]);
+  events.click({ target, detail: 0 });
+  assert.deepEqual(moves, [2, 2]);
 });

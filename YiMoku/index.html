@@ -514,12 +514,12 @@ kbd{
       </button>
 
       <!-- 配色弹层 -->
-      <div class="popover" id="palettePop" role="dialog" aria-label="选择配色">
+      <div class="popover" inert id="palettePop" role="dialog" aria-label="选择配色">
         <p class="pop-title">选择配色</p>
         <div class="swatches" id="swatches"></div>
       </div>
       <!-- 菜单弹层 -->
-      <div class="popover menu-pop" id="menuPop" role="menu">
+      <div class="popover menu-pop" inert id="menuPop" role="menu">
         <!-- 开关型菜单项：用 menuitemcheckbox + aria-checked 暴露状态，读屏读作「落子音效，复选菜单项，已选中/未选中」 -->
         <button class="menu-item" id="mSound" role="menuitemcheckbox" aria-checked="true">
           <svg id="icSoundOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
@@ -630,7 +630,7 @@ kbd{
 </div>
 
 <!-- ================= 玩法说明 ================= -->
-<div class="modal" id="modalHelp" role="dialog" aria-modal="true" aria-label="玩法说明">
+<div class="modal" inert id="modalHelp" role="dialog" aria-modal="true" aria-label="玩法说明">
   <div class="mcard">
     <div class="micon">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 1 1 3.7 2.3c-.8.5-1.3 1-1.3 2"/><circle cx="12" cy="17" r="1.15" fill="currentColor" stroke="none"/></svg>
@@ -649,7 +649,7 @@ kbd{
 </div>
 
 <!-- ================= 最佳成绩 ================= -->
-<div class="modal" id="modalRecords" role="dialog" aria-modal="true" aria-label="最佳成绩">
+<div class="modal" inert id="modalRecords" role="dialog" aria-modal="true" aria-label="最佳成绩">
   <div class="mcard">
     <div class="micon">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h8v5.2a4 4 0 0 1-8 0V4z"/><path d="M8 5.4H5.2v1.4A3.4 3.4 0 0 0 8.4 10"/><path d="M16 5.4h2.8v1.4A3.4 3.4 0 0 1 15.6 10"/><path d="M12 13.4V17M9 20h6M10.2 17.2h3.6"/></svg>
@@ -669,7 +669,7 @@ kbd{
 </div>
 
 <!-- ================= 清除记录确认 ================= -->
-<div class="modal" id="modalClear" role="dialog" aria-modal="true" aria-label="清除记录">
+<div class="modal" inert id="modalClear" role="dialog" aria-modal="true" aria-label="清除记录">
   <div class="mcard">
     <div class="micon">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.8h15M9.5 6.8V4.6h5v2.2M7 6.8l.9 12.3a1.6 1.6 0 0 0 1.6 1.5h5a1.6 1.6 0 0 0 1.6-1.5L17 6.8"/><path d="M10.3 10.4v6.6M13.7 10.4v6.6"/></svg>
@@ -844,9 +844,7 @@ const STEP_P = new Uint8Array(N * N * 4), STEP_M = new Uint8Array(N * N * 4);
     }
   }
 })();
-const threatMark = new Int32Array(N * N);
-let markStamp = 0;
-/* ① 附带产物：本次调用发现的“落子即可连五”的格子（去重后，最多 8 个）。
+/* 八条射线只在落点相交，每条最多贡献首个空点，无需去重。
    VCF 搜索直接复用它，不必再全盘扫描一遍找挡点。 */
 const THR_BUF = new Int32Array(8);
 let THR_N = 0;
@@ -867,9 +865,7 @@ function pointTierEx(b, x, y, p) {
           且跳四方向（run<4 但 dirThr=1）此前仅按 BROKEN 计入 mid 而非 hi。
        2) 跳活三（_XX_X_ / _X_XX_，即 run+g1===3 且两端空 e2>=0 && o1）：与连活三同等逼迫，
           计入 hi 后，「双跳活三」与「连活三+跳活三」均可触发 dualMult 的 5 倍复合加权。 */
-  if (markStamp >= 0x7fffffff) { threatMark.fill(0); markStamp = 0; }
-  markStamp++;
-  let best = T.NONE, threatCount = 0, hi = 0, mid = 0;
+  let best = T.NONE, hi = 0, mid = 0;
   const sbase = i * 4;
   for (let d = 0; d < 4; d++) {
     const off = OFF4[d];                             // dx/dy 已被步长表取代，不再需要
@@ -910,22 +906,10 @@ function pointTierEx(b, x, y, p) {
     }
     /* ㉗ 死空间（总可延展长度 < 5）不可能成五，直接归零；两端外侧皆堵死的假活三 O_XXX_O 也在上方降为 T.THREE */
     if ((r1 | g1 | r2 | g2) && !o1 && !o2 && gapLen + open < 5) t = T.NONE;
-    let dirThr = 0;
-    if (e1 >= 0 && run + g1 >= 4) {
-      dirThr = 1;
-      if (threatMark[e1] !== markStamp) {
-        threatMark[e1] = markStamp; threatCount++;
-        if (THR_N < 8) THR_BUF[THR_N++] = e1;
-      }
-    }
-    if (e2 >= 0 && run + g2 >= 4) {
-      dirThr = 1;
-      if (threatMark[e2] !== markStamp) {
-        threatMark[e2] = markStamp; threatCount++;
-        if (THR_N < 8) THR_BUF[THR_N++] = e2;
-      }
-    }
-    if (dirThr && t < T.FOUR) t = T.FOUR;
+    const before = THR_N;
+    if (e1 >= 0 && run + g1 >= 4) THR_BUF[THR_N++] = e1;
+    if (e2 >= 0 && run + g2 >= 4) THR_BUF[THR_N++] = e2;
+    if (THR_N > before && t < T.FOUR) t = T.FOUR;
     if (t > best) best = t;
     const isJumpOpen3 = t === T.BROKEN && (
       (g1 > 0 && run + g1 === 3 && e2 >= 0 && o1) ||
@@ -934,8 +918,8 @@ function pointTierEx(b, x, y, p) {
     if (t >= T.OTHREE || isJumpOpen3) hi++;
     else if (t >= T.THREE) mid++;
   }
-  if (threatCount >= 2) { P_RES.t = T.OFOUR; P_RES.hi = 0; P_RES.mid = 0; return P_RES; }
-  if (threatCount === 1) { P_RES.t = Math.max(best, T.FOUR); P_RES.hi = hi; P_RES.mid = mid; return P_RES; }
+  if (THR_N >= 2) { P_RES.t = T.OFOUR; P_RES.hi = 0; P_RES.mid = 0; return P_RES; }
+  if (THR_N === 1) { P_RES.t = Math.max(best, T.FOUR); P_RES.hi = hi; P_RES.mid = mid; return P_RES; }
   P_RES.t = best; P_RES.hi = hi; P_RES.mid = mid;
   return P_RES;
 }
@@ -1681,7 +1665,8 @@ function vctDefences(b, atk, out, l) {
 function vctCands(b, atk, l, root = false) {
   const clLen = candidateBuf(b, 2);
   const out = [];
-  const baseO3 = l === 3 || (root && l > 3) ? vctOpenThrees(b, atk) : 0;
+  /* 只有三步筛选中的单活三需要查已有活三；根候选还要兼顾浅层。 */
+  let baseO3 = l === 3 || (root && l > 3) ? -1 : 0;
   for (let q = 0; q < clLen; q++) {
     const i = CAND_BUF[q];
     pointTierEx(b, i % N, (i / N) | 0, atk);
@@ -1689,7 +1674,8 @@ function vctCands(b, atk, l, root = false) {
     if (t === T.FIVE) return [{ i, k: 1e9 }];
     const hi = P_RES.hi, mid = P_RES.mid;
     if (t < T.FOUR && !hi) continue;
-    const minLen = t >= T.FOUR ? 2 : (hi >= 2 || baseO3 || mid ? 3 : 4);
+    if (baseO3 < 0 && t < T.FOUR && hi === 1 && !mid) baseO3 = openThreeCount(b, atk, 1);
+    const minLen = t >= T.FOUR ? 2 : (hi >= 2 || mid || baseO3 > 0 ? 3 : 4);
     if (l < minLen) continue;
     const k = (t >= T.OFOUR ? 40 : 0) + (t >= T.FOUR ? 20 : 0) + hi * 4 + mid;
     out.push(root ? { i, k, minLen } : { i, k });
@@ -1702,7 +1688,7 @@ function vctCands(b, atk, l, root = false) {
 function vctStepForced(b, atk, blk, l, depth) {
   if (depth >= VCT_MAX_PLY || vctStopped()) return 0;
   b[blk] = atk;
-  const hasO3 = vctOpenThrees(b, atk) > 0;
+  const hasO3 = openThreeCount(b, atk, 1) > 0;
   b[blk] = EMPTY;
   const nl = hasO3 ? l + 1 : l;
   return nl >= 1 ? vctTry(b, atk, blk, nl, depth) : 0;
@@ -3203,31 +3189,23 @@ function restoreSession(raw) {
     if (s.moves.length >= N * N) return false;
     const acc = storageNumber(s.acc);
     if (!Number.isFinite(acc) || acc < 0) return false;
-    const seen = new Uint8Array(N * N);
+    /* 在临时棋盘上逐手校验，已落子的位置同时用来查重。 */
+    const board = makeBoard(), moves = [];
     for (const m of s.moves) {
       if (!Array.isArray(m) || m.length !== 2 || !Number.isInteger(m[0]) || !Number.isInteger(m[1]) ||
           !inB(m[0], m[1])) return false;
-      const i = idx(m[0], m[1]);
-      if (seen[i]) return false;                       // 重复落点
-      seen[i] = 1;
-    }
-    /* 用真实行棋顺序重放并校验胜负：未结束的对局不应含任何一手成五。 */
-    let board = makeBoard();
-    for (let k = 0; k < s.moves.length; k++) {
-      const [x, y] = s.moves[k], p = k % 2 === 0 ? BLACK : WHITE;
-      board[idx(x, y)] = p;
-      if (winLine(board, x, y)) return false;
+      const [x, y] = m, i = idx(x, y), p = moves.length % 2 === 0 ? BLACK : WHITE;
+      if (board[i]) return false;
+      board[i] = p;
+      if (makesFive(board, x, y)) return false;
+      moves.push({ i, p, x, y });
     }
     /* 校验通过后再改动运行时状态，避免半途失败留下脏局面。 */
     S.mode = s.mode; S.diff = s.diff; S.side = s.side;
     saveSettings(); syncPills();
-    resetBoard();
-    for (let k = 0; k < s.moves.length; k++) {
-      const [x, y] = s.moves[k], i = idx(x, y), p = k % 2 === 0 ? BLACK : WHITE;
-      S.board[i] = p;
-      S.moves.push({ i: i, p: p, x: x, y: y });
-      paintCell(i);
-    }
+    resetBoard(board);
+    S.moves = moves;
+    for (const m of moves) paintCell(m.i);
     markLast(S.moves[S.moves.length - 1].i);
     S.started = true; S.acc = acc; S.timerRun = false;
     startTimer();
@@ -3294,18 +3272,20 @@ function buildBoard() {
     c.tabIndex = -1;
     c.setAttribute('aria-label', coord(x, y));
     c.innerHTML = '<i class="s"></i>';
-    c.addEventListener('focus', () => {
-      S.cursor.x = x; S.cursor.y = y;
-      /* 只有键盘带来的焦点才唤出光标框：鼠标/触屏点击后不该在刚落的子上留一圈
-         （与 .cell:focus-visible 的取舍一致）。旧浏览器不识别该选择器会抛错，按原行为处理 */
-      let viaKeyboard = true;
-      try { viaKeyboard = c.matches(':focus-visible'); } catch (e) {}
-      if (viaKeyboard) S.cursorVisible = true;
-      syncBoardState();
-    });
     frag.appendChild(c);
     cellsEl[idx(x, y)] = c;
   }
+  boardEl.addEventListener('focus', e => {
+    const c = e.target;
+    if (!c.classList.contains('cell')) return;
+    S.cursor.x = +c.dataset.x; S.cursor.y = +c.dataset.y;
+    /* 只有键盘带来的焦点才唤出光标框：鼠标/触屏点击后不该在刚落的子上留一圈
+       （与 .cell:focus-visible 的取舍一致）。旧浏览器不识别该选择器会抛错，按原行为处理 */
+    let viaKeyboard = true;
+    try { viaKeyboard = c.matches(':focus-visible'); } catch (e) {}
+    if (viaKeyboard) S.cursorVisible = true;
+    syncBoardState();
+  }, true);
   boardEl.appendChild(frag);
   cellsEl[S.tabCell].tabIndex = 0;
   const ch = $('colHeads'), rh = $('rowHeads');
@@ -3346,9 +3326,6 @@ function syncBoardState() {
     if (S.prevCursor >= 0 && cellsEl[S.prevCursor]) cellsEl[S.prevCursor].classList.remove('cursor');
     if (curIdx >= 0 && cellsEl[curIdx]) {
       cellsEl[curIdx].classList.add('cursor');
-      if (document.activeElement && document.activeElement.classList.contains('cell') && document.activeElement !== cellsEl[curIdx]) {
-        cellsEl[curIdx].focus();
-      }
     }
     S.prevCursor = curIdx;
   }
@@ -3539,11 +3516,13 @@ function endGame(winner, cells, automatic = false) {
     resultText.textContent = head + ' · 第 ' + S.moves.length + ' 手 · 用时 ' + fmt(elapsedMs());
   }
   bar.classList.add('show');
-  /* AI 终局只核对并清档一次。无法确认或清除原存档时，别页可能已结算或仍能重放，
-     只展示结果。若从未成功存档，则保留无存储环境下的内存计分。 */
-  if (!saveSession(automatic) && automatic && lastSessionJSON !== null) {
-    refreshRecords();
-    return;
+  /* 自动应手无法核实或清档时，别页可能已经结算。玩家主动落子也要防止
+     清档失败后重放同一局；从未存下棋谱时仍可在内存计分。 */
+  if (!saveSession(automatic) && lastSessionJSON !== null) {
+    if (automatic || (lastSessionJSON !== 'null' && store.get('session', null, lastSessionJSON) === lastSessionJSON)) {
+      refreshRecords();
+      return;
+    }
   }
   recordResult();
 }
@@ -3744,12 +3723,12 @@ function undo() {
   saveSession();
 }
 /* 读档也要重置界面，但不能写空存档或提前排程 AI 首手。 */
-function resetBoard() {
+function resetBoard(board = makeBoard()) {
   cancelAI();
   clearWinTimer();
   clearMoveFlash();
   /* 只重绘原有棋子；末手、胜线和光标分别由 markLast、markWin、syncBoardState 清理。 */
-  S.board = makeBoard();
+  S.board = board;
   S.moves.forEach(m => paintCell(m.i));
   S.moves = []; S.over = false; S.winner = 0;
   S.started = false; S.acc = 0; S.timerRun = false; S.cursorVisible = false;
@@ -3785,6 +3764,7 @@ function setSide(s) { if (S.side === s) return; S.side = s; saveSettings(); sync
 let openPop = null;
 const POP_BTN = { palettePop: 'paletteBtn', menuPop: 'menuBtn' };   // 弹层 → 触发按钮
 function setPopOpen(pop, on) {
+  pop.toggleAttribute('inert', !on);
   pop.classList.toggle('open', on);
   const btn = $(POP_BTN[pop.id]);
   if (btn) btn.setAttribute('aria-expanded', on ? 'true' : 'false');
@@ -3819,6 +3799,7 @@ function openModal(id) {
     modalReturn = ret && ret !== document.body ? ret : null;
   }
   closePop();
+  m.removeAttribute('inert');
   m.classList.add('open');
   if (id === 'modalHelp') store.set('seenHelp', '1');
   /* 清除记录是破坏性操作：默认焦点放在「取消」上，避免回车误触 */
@@ -3827,6 +3808,7 @@ function openModal(id) {
 }
 function closeModal(id) {
   const m = $(id);
+  m.setAttribute('inert', '');
   m.classList.remove('open');
   if (!anyModalOpen()) {
     const el = modalReturn; modalReturn = null;
@@ -3924,9 +3906,10 @@ function onKey(e) {
     S.cursor.x = Math.max(0, Math.min(N - 1, S.cursor.x + nav[k][0]));
     S.cursor.y = Math.max(0, Math.min(N - 1, S.cursor.y + nav[k][1]));
     S.cursorVisible = true;
-    syncBoardState();
-    /* 焦点跟随光标：否则它仍停在此前点过的按钮（重开、悔棋、药丸…）上，空格/回车激活的是那个按钮而不是落子 */
-    cellsEl[idx(S.cursor.x, S.cursor.y)].focus();
+    /* 换格时由 focus 同步；已在边界的同一格不会再次触发 focus。 */
+    const cell = cellsEl[idx(S.cursor.x, S.cursor.y)];
+    if (document.activeElement === cell) syncBoardState();
+    else cell.focus();
     return;
   }
   if (k === ' ' || k === 'enter') {

@@ -24,7 +24,11 @@ const MULBERRY = Core.mulberry32.toString();
   await page.focus('#readyBtn');
   await page.keyboard.press('Shift+Tab');
   assert.equal(await page.locator('.cell:focus').count(), 0, '开始前不能进入遮罩下的棋盘');
-  await page.click('#readyBtn');
+  await page.focus('#readyBtn');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.equal(await page.locator('.cell.s1').count(), 0, '按住回车开始游戏不应顺带标记第一格');
   await page.focus('#readyBtn');  // 淡出中的遮罩不应再接收焦点
   assert.equal(await page.locator('.cell:focus').getAttribute('data-i'), '0');
 
@@ -32,8 +36,17 @@ const MULBERRY = Core.mulberry32.toString();
   const cells = page.locator('.cell');
 
   // 关闭菜单或从菜单打开的对话框后，焦点应回到菜单按钮
+  await page.focus('#paletteBtn');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.swatch[aria-checked="true"]:focus').count(), 1);
+  await page.keyboard.press('h');
+  assert.equal(await page.locator('#hintBadge').textContent(), '3');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#paletteBtn:focus').count(), 1);
   await page.click('#menuBtn');
-  await page.focus('[data-act="help"]');
+  await page.keyboard.press('r');
+  assert.equal(await page.locator('[data-act="help"]:focus').count(), 1);
+  assert.equal(await page.locator('#grid').evaluate(el => el.inert), false);
   await page.keyboard.press('Escape');
   await page.focus('[data-act="help"]');
   assert.equal(await page.locator('#menuBtn:focus').count(), 1);
@@ -42,6 +55,20 @@ const MULBERRY = Core.mulberry32.toString();
   await page.waitForSelector('#dActions button:focus');
   await page.keyboard.press('Escape');
   await page.focus('#dActions button');
+  assert.equal(await page.locator('#menuBtn:focus').count(), 1);
+
+  // 打开确认框的同一次按键不能再触发清除
+  await page.click('#menuBtn');
+  await page.focus('[data-act="clear"]');
+  await page.keyboard.down('Enter');
+  await page.waitForSelector('#dActions button:focus');
+  assert.equal(await page.locator('#dActions button:first-child:focus').count(), 1, '默认聚焦取消');
+  await page.focus('#dActions .filled');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.equal(await page.locator('#scrim.open').count(), 1);
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Enter');
   assert.equal(await page.locator('#menuBtn:focus').count(), 1);
 
   // 1) 点击循环：空 → 标记 → 糖 → 空

@@ -65,7 +65,11 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private int W, H, slot;
     private float density = 1f;
 
-    private final Runnable syncTask = this::sync;
+    private boolean syncPending;
+    private final Runnable syncTask = () -> {
+        syncPending = false;
+        sync();
+    };
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
@@ -102,6 +106,10 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private void updatePoll() {
         h.removeCallbacks(poll);
         if (running && screenOn && Store.wlOn(this) && !Store.edit(this)) {
+            if (Store.wl(this).isEmpty()) {
+                fg = forgetForeground();
+                return;
+            }
             h.post(poll);
         }
     }
@@ -154,13 +162,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
             unregisterReceiver(rx);
         } catch (Exception ignored) {
         }
-        for (TextView v : views.values()) {
-            try {
-                wm.removeView(v);
-            } catch (Exception ignored) {
-            }
-        }
-        views.clear();
+        clearViews();
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }
@@ -177,42 +179,56 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     @Override
     public void onSharedPreferenceChanged(SharedPreferences p, String key) {
         if ("edit".equals(key)) startFg();
-        if ("edit".equals(key) || "wlOn".equals(key)) {
+        if ("edit".equals(key) || "wlOn".equals(key) || "wl".equals(key)) {
             updatePoll();
         }
         schedule();
     }
 
     private void schedule() {
-        h.removeCallbacks(syncTask);
-        h.postDelayed(syncTask, 80);
+        // Keep the first deadline even during continuous display changes.
+        if (!syncPending) syncPending = h.postDelayed(syncTask, 80);
     }
 
     // ---- overlay sync ----
+
+    private void clearViews() {
+        for (TextView v : views.values()) {
+            try {
+                wm.removeView(v);
+            } catch (Exception ignored) {
+            }
+        }
+        views.clear();
+    }
 
     private void sync() {
         if (!Settings.canDrawOverlays(this)) {
             stopSelf();
             return;
         }
+        boolean edit = Store.edit(this);
+        boolean wlOn = Store.wlOn(this);
+        if (!edit && wlOn && !hasUsage(this)) fg = forgetForeground();
+        boolean allowed = edit || !wlOn || (!fg.isEmpty() && Store.wl(this).contains(fg));
+        if (!allowed) {
+            clearViews();
+            return;
+        }
+
         DisplayMetrics m = Store.real(this);
         W = m.widthPixels;
         H = m.heightPixels;
         density = m.density;
         slot = Store.slot(m);
         boolean land = Store.land(m), large = Store.large(m);
-        boolean edit = Store.edit(this);
-        boolean wlOn = Store.wlOn(this);
-        if (!edit && wlOn && !hasUsage(this)) fg = forgetForeground();
-        boolean allowed = edit || !wlOn || (!fg.isEmpty() && Store.wl(this).contains(fg));
-
         List<Store.Item> items = Store.items(this);
         Set<String> keep = new HashSet<>();
         Map<String, TextView> pending = new LinkedHashMap<>();
         int visIdx = 0;
         for (int i = 0; i < items.size(); i++) {
             Store.Item it = items.get(i);
-            if (!allowed || it.text.isEmpty() || !it.fits(land, large)) continue;
+            if (it.text.isEmpty() || !it.fits(land, large)) continue;
             keep.add(it.id);
             TextView v = prepare(it, visIdx++, edit);
             if (v != null) pending.put(it.id, v);
@@ -362,8 +378,11 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
                 case MotionEvent.ACTION_MOVE:
                     // The no-argument raw coordinates always refer to index zero.
                     if (!down || e.getPointerId(0) != pointerId) break;
-                    lp.x = clamp(sx + Math.round(e.getRawX() - dx), 0, W - v.getWidth());
-                    lp.y = clamp(sy + Math.round(e.getRawY() - dy), 0, H - v.getHeight());
+                    int x = clamp(sx + Math.round(e.getRawX() - dx), 0, W - v.getWidth());
+                    int y = clamp(sy + Math.round(e.getRawY() - dy), 0, H - v.getHeight());
+                    if (lp.x == x && lp.y == y) break;
+                    lp.x = x;
+                    lp.y = y;
                     try {
                         wm.updateViewLayout(v, lp);
                     } catch (Exception ignored) {
@@ -378,6 +397,11 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
                 case MotionEvent.ACTION_UP:
                     if (!down || e.getPointerId(e.getActionIndex()) != pointerId) break;
                     down = false;
+                    // With other pointers still down, palm rejection arrives as a cancelled pointer-up.
+                    if (Build.VERSION.SDK_INT >= 33 && (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                        schedule();
+                        break;
+                    }
                     if (width > 0 && height > 0 && (lp.x != sx || lp.y != sy)) {
                         // A display change may still be waiting for the delayed sync.
                         DisplayMetrics m = Store.real(FloatService.this);
@@ -408,36 +432,40 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         long now = System.currentTimeMillis();
         long start = Math.max(lastQuery, now - 86400000L);
         if (start >= now) start = now - 86400000L;
-        UsageEvents ev;
         try {
-            ev = u.queryEvents(start, now);
-        } catch (SecurityException denied) {
+            UsageEvents ev = u.queryEvents(start, now);
+            if (ev == null) return forgetForeground();
+            // Only an uninterrupted incremental query can reuse the previous package.
+            String r = start == lastQuery ? fg : "";
+            lastQuery = now - 3000;
+            UsageEvents.Event e = new UsageEvents.Event();
+            while (ev.getNextEvent(e)) {
+                if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                    r = e.getPackageName();
+                } else if (e.getEventType() == UsageEvents.Event.MOVE_TO_BACKGROUND
+                        && r != null && r.equals(e.getPackageName())) {
+                    r = "";
+                }
+            }
+            return r == null ? "" : r;
+        } catch (RuntimeException unavailable) {
+            // Event data can also fail to unmarshal during iteration.
             return forgetForeground();
         }
-        if (ev == null) return forgetForeground();
-        // Only an uninterrupted incremental query can reuse the previous package.
-        String r = start == lastQuery ? fg : "";
-        lastQuery = now - 3000;
-        UsageEvents.Event e = new UsageEvents.Event();
-        while (ev.getNextEvent(e)) {
-            if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                r = e.getPackageName();
-            } else if (e.getEventType() == UsageEvents.Event.MOVE_TO_BACKGROUND
-                    && r != null && r.equals(e.getPackageName())) {
-                r = "";
-            }
-        }
-        return r == null ? "" : r;
     }
 
     @SuppressWarnings("deprecation")
     static boolean hasUsage(Context c) {
-        AppOpsManager a = c.getSystemService(AppOpsManager.class);
-        if (a == null) return false;
-        int mode = Build.VERSION.SDK_INT >= 29
-                ? a.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName())
-                : a.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
-        return mode == AppOpsManager.MODE_ALLOWED;
+        try {
+            AppOpsManager a = c.getSystemService(AppOpsManager.class);
+            if (a == null) return false;
+            int mode = Build.VERSION.SDK_INT >= 29
+                    ? a.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName())
+                    : a.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     // ---- notification ----

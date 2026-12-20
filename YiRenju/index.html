@@ -430,12 +430,22 @@ const inB=(x,y)=>x>=0&&x<N&&y>=0&&y<N;
    只为算分而临时写格的函数（evalPoint / blackLegality / winPointsBoth /
    fourMoves）不改计数表——它们都不会在写格期间调用 candidates()。 */
 const CAND1=new Int16Array(N*N),CAND2=new Int16Array(N*N);
-const OFF1=[],OFF2=[];
-for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)if(dx||dy)OFF1.push(dx,dy);
-for(let dx=-2;dx<=2;dx++)for(let dy=-2;dy<=2;dy++)if(dx||dy)OFF2.push(dx,dy);
+/* 邻域只由位置决定。内圈排在外圈前，搜索落撤子时直接按下标更新。 */
+const NEAR1=new Uint8Array(N*N),NEAR2=[];
+for(let x=0;x<N;x++)for(let y=0;y<N;y++){
+  const cells=[];
+  for(let r=1;r<=2;r++){
+    for(let dx=-r;dx<=r;dx++)for(let dy=-r;dy<=r;dy++){
+      if(Math.max(Math.abs(dx),Math.abs(dy))===r&&inB(x+dx,y+dy))cells.push((x+dx)*N+y+dy);
+    }
+    if(r===1)NEAR1[x*N+y]=cells.length;
+  }
+  NEAR2.push(cells);
+}
 function candTouch(x,y,d){
-  for(let i=0;i<OFF1.length;i+=2){const nx=x+OFF1[i],ny=y+OFF1[i+1];if(inB(nx,ny))CAND1[nx*N+ny]+=d;}
-  for(let i=0;i<OFF2.length;i+=2){const nx=x+OFF2[i],ny=y+OFF2[i+1];if(inB(nx,ny))CAND2[nx*N+ny]+=d;}
+  const k=x*N+y,near=NEAR2[k];
+  for(let i=0;i<NEAR1[k];i++)CAND1[near[i]]+=d;
+  for(let i=0;i<near.length;i++)CAND2[near[i]]+=d;
 }
 /* ===== 方向势能表 WC[dir][color][idx] =====
    WC 记录「从该点沿某方向 ±4 内的同色子数」——正是 winCount() 的定义。
@@ -468,8 +478,10 @@ function wcTouch(x,y,c,d){       /* d=+1 落子 / -1 撤子；c 为该子颜色 
    一颗子的形态分只取决于同线 ±4 格（分离形窗口与 WC），以及它所在的连段和连段两端：
    setCell 改动一格时只把这些格标脏，evalDiff 只重算脏子、其余读缓存，结果与逐子重算全等。
    约定与 WC 相同：整体替换或直写 board 之后须 syncCand()（全部标脏）；
-   裸写格 / wcTemp 的临时试落窗口内不调 evalDiff，故试落不必标脏。 */
+   裸写格 / wcTemp 的临时试落窗口内不调 evalDiff 或 orderedMoves，故试落不必标脏。 */
 const EVS=new Int32Array(WN),EVD=new Uint8Array(WN).fill(1);
+/* 空格缓存两色试落分，已有棋子缓存自身分。占用变化总会标脏本格，故共用 EVD。 */
+const POINT_B=new Int32Array(WN),POINT_W=new Int32Array(WN);
 function evTouch(x,y){
   EVD[x*N+y]=1;
   for(let i=0;i<4;i++){
@@ -480,8 +492,9 @@ function evTouch(x,y){
       const q=board[nx][ny];
       let run=q!==EMPTY;          /* 紧贴本格的同色连段：超出 4 格的子仍会经 runInfo 读到本格 */
       for(let k=1;inB(nx,ny);k++,nx+=dx*s,ny+=dy*s){
-        if(run&&board[nx][ny]!==q)run=false;
+        /* 连段另一端的首个空点试落时也能读到本格，须先决定是否继续，再更新 run。 */
         if(k>4&&!run)break;
+        if(run&&board[nx][ny]!==q)run=false;
         EVD[nx*N+ny]=1;
       }
     }
@@ -1020,9 +1033,14 @@ function blackWinPoint(){
 function orderedMoves(p,cap){
   cap=Math.max(1,cap|0);
   const cands=candidates(2),op=3-p,arr=[];
+  const atk=p===BLACK?POINT_B:POINT_W,def=p===BLACK?POINT_W:POINT_B;
   for(const c of cands){
-    const atk=evalPoint(c[0],c[1],p),def=evalPoint(c[0],c[1],op);
-    arr.push({x:c[0],y:c[1],s:atk+def*0.85});
+    const x=c[0],y=c[1],i=x*N+y;
+    if(EVD[i]){
+      POINT_B[i]=evalPoint(x,y,BLACK);POINT_W[i]=evalPoint(x,y,WHITE);
+      EVD[i]=0;
+    }
+    arr.push({x,y,s:atk[i]+def[i]*0.85});
   }
   arr.sort((a,b)=>b.s-a.s||((a.x*16+a.y)-(b.x*16+b.y))); /* 同分按点位定序，保证可复现 */
   if(p!==BLACK)return arr.slice(0,cap);
@@ -1985,11 +2003,12 @@ function placeAt(x,y,p){
     onGameEnd(0);
   }else{
     turn=3-p;
+    /* 无合法着点已是终局，不再保存或播报一个不存在的黑棋回合。 */
+    if(blackStuck())return noLegalMove(BLACK,`${sideName(p)} ${coordLabel(x,y)}，`);
     triggerHaptic('move');
   }
   if(history.length&&!over)startTimer();
   updateHUD();saveSession();scheduleDraw();announceMove(x,y,p);
-  if(blackStuck())noLegalMove(BLACK);
 }
 function onGameEnd(p){
   aiThinking=false;const tok=++aiToken;
@@ -2063,11 +2082,11 @@ function initAiWorker(){
 }
 /* 轮到的一方全盘无合法着法（只可能是黑方：剩余空点全是禁手）：按连珠规则判负。
    旧版只处理 AI；人执黑或双人对局走到这一步时既不能落子也不会终局，对局卡死。 */
-function noLegalMove(loser){
+function noLegalMove(loser,prefix=''){
   over=true;winner=3-loser;winCells=null;stopTimer();
   onGameEnd(winner);
   updateHUD();saveSession();scheduleDraw();
-  announce(`${sideName(loser)}已无可落子之处，${sideName(winner)}获胜，共 ${history.length} 手。`);
+  announce(`${prefix}${sideName(loser)}已无可落子之处，${sideName(winner)}获胜，共 ${history.length} 手。`);
 }
 function noLegalAI(){noLegalMove(aiP);}
 function thinkOnMain(tok){                       /* 主线程同步搜索（无 Worker 或 Worker 失效时） */
@@ -2441,6 +2460,7 @@ canvas.addEventListener('contextmenu',e=>e.preventDefault());
 
 /* ================= 键盘 ================= */
 document.addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229)return; /* 输入法选词，含组合开始和结束时的按键 */
   /* 按钮原生回车激活会随 keydown 连发，既可能连续悔棋，也可能确认刚打开的弹窗。 */
   if(e.key==='Enter'&&e.repeat&&(dialogOpenFlag||document.activeElement?.closest('button'))){
     e.preventDefault();return;
@@ -2547,11 +2567,13 @@ function init(){
       aiToken++;aiThinking=false;
       elapsed=Math.max(0,ses.elapsed|0);timerFrac=0;
       $('timer').textContent=fmt(elapsed);
-      if(history.length)startTimer();
-      updateHUD();saveSession();scheduleDraw();
-      /* 回放不经过 placeAt，必须显式播报，否则读屏用户仍以为面对空盘 */
-      announce(`已恢复对局，共 ${history.length} 手，轮到${sideName(turn)}。`);
       if(blackStuck())noLegalMove(BLACK);
+      else{
+        startTimer();
+        updateHUD();saveSession();scheduleDraw();
+        /* 回放不经过 placeAt，必须显式播报，否则读屏用户仍以为面对空盘 */
+        announce(`已恢复对局，共 ${history.length} 手，轮到${sideName(turn)}。`);
+      }
     }catch(err){
       setMode(origMode);applySide(origSide);
       LS.set('session',null);

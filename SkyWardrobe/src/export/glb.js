@@ -1,6 +1,6 @@
 // 带骨骼的 GLB：顶点保持游戏原始坐标系，绑定姿势 = 部件本身的绑定姿势，骨骼层级用 MMD 基础骨架（腰/上半身/首/頭/手/足…）
 // 加上光遇的附加骨骼，导进 Blender 可以直接摆姿势。
-import { floats, materialInfo, texturePng, loadRig, invert, multiply, translation, concat, download, srgbToLinear } from './common.js';
+import { floats, loadParts, loadRig, invert, multiply, translation, concat, download, srgbToLinear } from './common.js';
 import { MODEL_SCALE } from '../config.js';
 import { buildSkeleton } from './skeleton.js';
 
@@ -80,7 +80,7 @@ class GlbWriter {
 }
 
 export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
-  const rig = await loadRig(animInfo);
+  const [rig, parts] = await Promise.all([loadRig(animInfo), loadParts(meshes)]);
   const sk = buildSkeleton(rig);
   const w = new GlbWriter();
 
@@ -104,14 +104,13 @@ export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
 
   const materialIds = new Map();
   const textureIds = new Map();
-  const material = async (mesh) => {
-    const m = materialInfo(mesh);
+  const material = (m, png) => {
     const texKey = m.texture?.userData?.url ?? '';
     const key = `${texKey}|${m.color.join(',')}|${m.transparent ? m.opacity : 1}|${m.alphaTest}|${m.transparent ? 1 : 0}`;
     if (materialIds.has(key)) return materialIds.get(key);
     const pbr = { metallicFactor: 0, roughnessFactor: 1, baseColorFactor: [...m.color.map(srgbToLinear), m.transparent ? m.opacity : 1] };
     if (texKey) {
-      if (!textureIds.has(m.texture)) textureIds.set(m.texture, w.image(await texturePng(m.texture)));
+      if (!textureIds.has(m.texture)) textureIds.set(m.texture, w.image(png));
       pbr.baseColorTexture = { index: textureIds.get(m.texture) };
     }
     const matDef = { pbrMetallicRoughness: pbr, doubleSided: true };
@@ -123,7 +122,7 @@ export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
     return w.json.materials.length - 1;
   };
 
-  for (const mesh of meshes) {
+  for (const { mesh, mat, png } of parts) {
     const geo = mesh.geometry;
     const skinned = !!geo.getAttribute('boneIndices');
     const prim = { attributes: {} };
@@ -185,7 +184,7 @@ export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
       if (uv) prim.attributes.TEXCOORD_0 = w.accessor(uv, FLOAT, 'VEC2', pos.length / 3);
     }
     prim.indices = w.indices(geo.index.array);
-    prim.material = await material(mesh);
+    prim.material = material(mat, png);
     w.json.meshes.push({ primitives: [prim] });
     w.json.scenes[0].nodes.push(w.node({ mesh: w.json.meshes.length - 1, ...nodeExtra }));
   }

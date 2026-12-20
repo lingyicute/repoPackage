@@ -353,7 +353,7 @@ func (s *Server) track(c *net.TCPConn) (*session, bool) {
 	if s.closed {
 		return nil, false
 	}
-	ss := &session{client: c, start: time.Now()}
+	ss := &session{client: c}
 	s.sessions[ss] = struct{}{}
 	s.wg.Add(1)
 	return ss, true
@@ -390,7 +390,10 @@ func (s *Server) handle(ss *session) {
 	}
 	s.logger.Printf("客户端 %s 已通过代理连接到 %s", peer, s.opts.RemoteAddr)
 
-	ss.touch() // 空闲计时从隧道打通开始
+	// 隧道打通后才开始计时；lastActive 的零值正好表示此刻。
+	if s.opts.IdleTimeout > 0 {
+		ss.start = time.Now()
+	}
 	// 只为一个方向另起 goroutine，另一个方向就在当前 goroutine 里搬：
 	// 两个方向各起一个的话，当前 goroutine 除了等它们结束什么都不做，每条会话白白多占一个栈。
 	done := make(chan struct{})
@@ -495,19 +498,19 @@ func (r tcpReader) Read(p []byte) (int, error)  { return r.c.Read(p) }
 func (w tcpWriter) Write(p []byte) (int, error) { return w.c.Write(p) }
 
 func copyPooled(dst, src *net.TCPConn) error {
-	bp := copyBufPool.Get().(*[]byte)
+	bp := copyBufPool.Get().(*copyBuffer)
 	defer copyBufPool.Put(bp)
-	_, err := io.CopyBuffer(tcpWriter{dst}, tcpReader{src}, *bp)
+	_, err := io.CopyBuffer(tcpWriter{dst}, tcpReader{src}, bp[:])
 	return err
 }
+
+// 池中直接存数组指针，避免为切片头再分配一次。
+type copyBuffer [32 * 1024]byte
 
 // copyBufPool 复用用户态转发的 32 KiB 搬运缓冲区（IdleTimeout 路径与非 Linux 默认路径共用）：
 // 每条会话两个方向各要一块，短连接多的场景下每次都 make 会给 GC 带来可观的压力。存指针以免 Put 时发生额外分配。
 var copyBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 32*1024)
-		return &b
-	},
+	New: func() any { return new(copyBuffer) },
 }
 
 // copyWithIdleTimeout 按整条会话计算空闲。最近活跃时刻只会前移，旧 deadline 最多提前唤醒，
@@ -527,9 +530,9 @@ func copyWithIdleTimeout(ss *session, dst, src *net.TCPConn, idle time.Duration)
 		}
 		return set(next)
 	}
-	bp := copyBufPool.Get().(*[]byte)
+	bp := copyBufPool.Get().(*copyBuffer)
 	defer copyBufPool.Put(bp)
-	buf := *bp
+	buf := bp[:]
 	for {
 		n, rerr := src.Read(buf)
 		if n > 0 {
