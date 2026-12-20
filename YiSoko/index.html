@@ -440,6 +440,7 @@ function countDone(L,s){
 /* ---------- level generation: 逆向拉箱，天然有解 ----------
    箱子先全部放在目标点上，然后玩家“倒着玩”：随机走动并随机把身后的箱子拉过来。
    每一步倒着走都对应一步合法的正向推动，所以把记录倒过来就是一份完整解。 */
+const WALK_DIRS=Array.from({length:16},(_,mask)=>[0,1,2,3].filter(d=>mask&(1<<d)));
 function reverseWalk(L,k,rnd){
   const n=L.n,nb=nbTable(n),N=n*n,walls=L.walls,dist=L.dist;
   const occ=new Int8Array(N).fill(-1),pos=L.goals.slice();
@@ -448,20 +449,27 @@ function reverseWalk(L,k,rnd){
   for(let i=0;i<N;i++)if(!walls[i]&&occ[i]<0)free.push(i);
   if(!free.length)return null;
   let p=free[(rnd()*free.length)|0],last=-1,pulls=0;
-  const steps=500+260*k,rec=new Uint8Array(steps),cand=[0,0,0,0];
+  const steps=500+260*k,rec=new Uint8Array(steps);
+  // 走路不改变通路。只在拉箱时更新新旧箱位周围的可走方向。
+  const exits=new Uint8Array(N);
+  for(const c of free)for(let d=0;d<4;d++){
+    const v=nb[(d+2)&3][c];
+    if(v>=0)exits[v]|=1<<d;
+  }
   let best=null;
   for(let t=0;t<steps;t++){
-    let count=0,straight=false;
-    for(let d=0;d<4;d++){
-      const u=nb[d][p];
-      if(u>=0&&!walls[u]&&occ[u]<0){cand[count++]=d;if(d===last)straight=true}
-    }
-    if(!count)break;
-    const d=(straight&&rnd()<.55)?last:cand[(rnd()*count)|0];
+    const mask=exits[p],cand=WALK_DIRS[mask];
+    if(!mask)break;
+    const d=(last>=0&&(mask&(1<<last))&&rnd()<.55)?last:cand[(rnd()*cand.length)|0];
     const back=nb[(d+2)&3][p];
     let pull=false;
     if(back>=0&&occ[back]>=0&&rnd()<.8){
       const b=occ[back];occ[back]=-1;occ[p]=b;pos[b]=p;pull=true;pulls++;
+      for(let e=0;e<4;e++){
+        const rev=nb[(e+2)&3],a=rev[back],b=rev[p];
+        if(a>=0)exits[a]|=1<<e;
+        if(b>=0)exits[b]&=~(1<<e);
+      }
     }
     p=nb[d][p];last=d;
     rec[t]=(d+2)&3;
@@ -605,24 +613,29 @@ function Heap(){
   const a=[];
   return {
     get size(){return a.length},
-    push(item,f){
-      a.push({item,f});
-      let i=a.length-1;
-      while(i>0){const p=(i-1)>>1;if(a[p].f<=a[i].f)break;[a[p],a[i]]=[a[i],a[p]];i=p}
+    push(item){
+      const f=item.f;
+      let i=a.length;
+      while(i>0){
+        const p=(i-1)>>1;
+        if(a[p].f<=f)break;
+        a[i]=a[p];i=p;
+      }
+      a[i]=item;
     },
     pop(){
       const top=a[0],last=a.pop();
       if(a.length){
-        a[0]=last;let i=0;
-        for(;;){
-          const l=2*i+1,r=l+1;let m=i;
-          if(l<a.length&&a[l].f<a[m].f)m=l;
-          if(r<a.length&&a[r].f<a[m].f)m=r;
-          if(m===i)break;
-          [a[m],a[i]]=[a[i],a[m]];i=m;
+        let i=0;
+        while(2*i+1<a.length){
+          const l=2*i+1,r=l+1;
+          const m=r<a.length&&a[r].f<a[l].f?r:l;
+          if(last.f<=a[m].f)break;
+          a[i]=a[m];i=m;
         }
+        a[i]=last;
       }
-      return top.item;
+      return top;
     }
   };
 }
@@ -652,8 +665,8 @@ function Solver(L,s0,cap){
   const occ=new Int8Array(N),freezePath=new Uint8Array(N),mark=new Int32Array(N),stack=new Int32Array(N);
   let stamp=0,nodes=0;
   const sorted=a=>a.sort((x,y)=>x-y);
-  const start={b:sorted(s0.pos.slice()),p:s0.p,g:0,par:null,mv:null};
-  heap.push(start,W*estimate(start.b));
+  const initial=sorted(s0.pos.slice());
+  heap.push({b:initial,p:s0.p,g:0,par:null,mv:null,f:W*estimate(initial)});
   const self={status:'run',path:null,
     get nodes(){return nodes},
     run(ms){
@@ -700,7 +713,7 @@ function Solver(L,s0,cap){
             if(dead)continue;
             const h=estimate(next);
             if(h>=INF)continue;
-            heap.push({b:next,p:b,g:node.g+1,par:node,mv:{from:b,d}},node.g+1+W*h);
+            heap.push({b:next,p:b,g:node.g+1,par:node,mv:{from:b,d},f:node.g+1+W*h});
           }
         }
       }
@@ -818,7 +831,7 @@ function startGame(mode){
 }
 function resetAttempt(){
   clearTimeout(clockTimer);
-  clearTimeout(endTimer);stopInput();clearHint();   // 通关弹窗还没弹出时重来，不能再弹出旧的结算
+  clearTimeout(endTimer);stopInput();clearBoardFeedback();   // 通关弹窗还没弹出时重来，不能再弹出旧的结算
   G={
     mode:G.mode,L:G.L,seed:G.seed,
     s:initState(G.L),hist:[],moves:0,pushes:0,elapsed:0,lastTick:null,started:false,over:false,
@@ -850,33 +863,41 @@ function buildBoard(){
   }
   playerEl=document.createElement('div');playerEl.className='ent player';playerEl.innerHTML=PLAYER_SVG;
   grid.replaceChildren(...tileEls,...boxEls,playerEl);
-  renderEnts();
 }
 function setXY(el,c,n){el.style.setProperty('--x',c%n);el.style.setProperty('--y',(c/n)|0)}
-function renderEnts(){
-  const L=G.L,n=L.n,s=G.s;
-  s.pos.forEach((c,i)=>{setXY(boxEls[i],c,n);boxEls[i].classList.toggle('on',!!L.isGoal[c])});
-  setXY(playerEl,s.p,n);
+function renderBox(i){
+  const c=G.s.pos[i];
+  setXY(boxEls[i],c,G.L.n);boxEls[i].classList.toggle('on',!!G.L.isGoal[c]);
+}
+function renderPlayer(){
+  setXY(playerEl,G.s.p,G.L.n);
   playerEl.style.setProperty('--lx',DX[G.lookD]);playerEl.style.setProperty('--ly',DY[G.lookD]);
 }
 function fmt(ms){const s=Math.floor(ms/1000);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
 let lastMovesShown=-1;
-function renderStats(){
-  const L=G.L,m=MODES[G.mode];
-  $('#sub').textContent=`${m.name} · ${m.k} 个箱子 · ${m.n}×${m.n}`;
+function renderMoves(){
   const mv=$('#moves');mv.textContent=G.moves;
   if(lastMovesShown!==G.moves&&lastMovesShown>=0&&G.moves>lastMovesShown){mv.classList.remove('bump');void mv.offsetWidth;mv.classList.add('bump')}
   lastMovesShown=G.moves;
+  $('#btnUndo').disabled=!G.hist.length||G.over;
+}
+function renderStats(){
+  const L=G.L,m=MODES[G.mode];
+  $('#sub').textContent=`${m.name} · ${m.k} 个箱子 · ${m.n}×${m.n}`;
+  renderMoves();
   $('#best').textContent=bests[G.mode]||'-';
   $('#done').textContent=countDone(L,G.s);$('#total').textContent=L.k;
   $('#pushes').textContent=G.pushes;
   $('#hintLeft').textContent=G.hints;
   $('#btnHint').disabled=G.hints<=0||G.over;
-  $('#btnUndo').disabled=!G.hist.length||G.over;
   $('#warn').classList.toggle('on',G.dead&&!G.over);
   document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',c.dataset.mode===G.mode));
 }
-function renderAll(){lastMovesShown=-1;renderStats();$('#time').textContent=fmt(G.elapsed);renderEnts()}
+function renderAll(){
+  lastMovesShown=-1;renderStats();$('#time').textContent=fmt(G.elapsed);
+  for(let i=0;i<G.s.pos.length;i++)renderBox(i);
+  renderPlayer();
+}
 
 /* ---------- moving ---------- */
 function move(d,fromWalk){
@@ -895,9 +916,9 @@ function move(d,fromWalk){
   G.moves++;
   if(r.push){G.pushes++;if(navigator.vibrate)try{navigator.vibrate(8)}catch(_){}}
   G.hist.push(r);
-  if(r.push)clearHint();  // 只走路不改变玩家的可达区域，原提示依然有效
-  renderEnts();
-  if(r.push)afterPush();else renderStats();
+  if(r.push)clearBoardFeedback();  // 只走路不改变玩家的可达区域，原提示依然有效
+  renderPlayer();
+  if(r.push){renderBox(r.id);afterPush()}else renderMoves();
   return true;
 }
 function afterPush(){
@@ -912,13 +933,12 @@ function undo(){
   if(!G||G.over||!G.hist.length)return;
   stopWalk();
   const r=G.hist.pop();
-  if(r.push)clearHint();
+  if(r.push)clearBoardFeedback();
   undoMove(G.s,r);
   G.moves--;if(r.push)G.pushes--;
   G.lookD=(r.d+2)&3;
-  renderEnts();
-  if(r.push)G.dead=isDeadlocked(G.L,G.s);
-  renderStats();
+  renderPlayer();
+  if(r.push){renderBox(r.id);G.dead=isDeadlocked(G.L,G.s);renderStats()}else renderMoves();
 }
 function onWin(){
   updateClock(true);
@@ -978,9 +998,23 @@ function tapCell(e){
 }
 
 /* ---------- hint ---------- */
+let hintLeft=0,hintSince=0;
+function syncHintTimer(){
+  if(!hintLeft)return;
+  if(document.hidden||scrim.classList.contains('show')){
+    if(!hintTimer)return;
+    clearTimeout(hintTimer);hintTimer=0;
+    hintLeft-=performance.now()-hintSince;
+    if(hintLeft<=0)clearHint();
+  }else if(!hintTimer){
+    hintSince=performance.now();
+    hintTimer=setTimeout(clearHint,hintLeft);
+  }
+}
 function clearHint(){
   hintTok++;
   if(G)G.solving=false;
+  hintLeft=0;
   clearTimeout(hintTimer);hintTimer=0;
   boxEls.forEach(el=>{el.classList.remove('hint');const a=el.querySelector('.harrow');if(a)a.remove()});
 }
@@ -991,10 +1025,10 @@ function showHint(mv){
   el.classList.add('hint');
   const a=document.createElement('b');a.className='harrow';a.style.setProperty('--r',(mv.d*90)+'deg');a.innerHTML=ARROW;
   el.appendChild(a);
-  hintTimer=setTimeout(clearHint,4200);
+  hintLeft=4200;syncHintTimer();
 }
 function useHint(){
-  if(!G||G.over||G.solving||hintTimer)return;
+  if(!G||G.over||G.solving||hintLeft)return;
   if(G.hints<=0){toast('本局提示已用完');return}
   if(G.dead){toast('有箱子已经卡死，先撤销几步吧');return}
   clearHint();stopWalk();
@@ -1034,19 +1068,29 @@ function showDialog({icon,title,body,actions,closable=true,onOpen}){
   $('.wrap').inert=true;
   scrim.inert=false;
   scrim.classList.add('show');
+  syncHintTimer();
   dlg.focus({preventScroll:true});
   if(onOpen)onOpen(dlg);
 }
 function closeDialog(force){
   if((!force&&!dlgClosable)||!scrim.classList.contains('show'))return;
   scrim.classList.remove('show');
+  syncHintTimer();
   scrim.inert=true;
   $('.wrap').inert=false;
   if(returnFocus)returnFocus.focus({preventScroll:true});
   returnFocus=null;
 }
-let toastT=0;
-function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
+let toastT=0,boardToast=false;
+function clearBoardFeedback(){
+  clearHint();
+  if(boardToast){clearTimeout(toastT);$('#toast').classList.remove('show');boardToast=false}
+}
+function toast(msg,forBoard=true){
+  const t=$('#toast');t.textContent=msg;t.classList.add('show');
+  clearTimeout(toastT);boardToast=forBoard;
+  toastT=setTimeout(()=>{t.classList.remove('show');boardToast=false},2200);
+}
 
 function guard(fn){
   if(G&&!G.over&&G.moves>0){
@@ -1065,7 +1109,7 @@ function showMenu(){
       <li>撤销没有次数限制；提示每局 3 次；若有箱子被卡进死角会立刻提醒。</li>
       <li>记录的是每个难度的最少步数。</li></ul>
       <h4>记录</h4><table class="best-table"><tr><th>难度</th><th>最少步数</th><th>通关</th></tr>${rows}</table>`,
-    actions:[{label:'清除记录',danger:true,fn:()=>{bests={};stats={};save('ys_best',bests);save('ys_stats',stats);renderStats();toast('记录已清除')}},{label:'关闭',fill:true}]
+    actions:[{label:'清除记录',danger:true,fn:()=>{bests={};stats={};save('ys_best',bests);save('ys_stats',stats);renderStats();toast('记录已清除',false)}},{label:'关闭',fill:true}]
   });
 }
 function showPalette(){
@@ -1113,8 +1157,7 @@ function bindEvents(){
 
   /* 滑动 = 走一步，轻点 = 自动走过去 */
   grid.addEventListener('pointerdown',e=>{
-    if(e.pointerType==='mouse'&&e.button!==0)return;
-    if(!e.isPrimary)return;
+    if(!e.isPrimary||e.button!==0)return;
     e.preventDefault();
     stopWalk();
     ptr={id:e.pointerId,x:e.clientX,y:e.clientY};
@@ -1126,7 +1169,7 @@ function bindEvents(){
     if(Math.max(ax,ay)>=22)move(ax>ay?(dx>0?1:3):(dy>0?2:0));
     else tapCell(e);
   });
-  grid.addEventListener('pointercancel',()=>{ptr=null});
+  grid.addEventListener('pointercancel',e=>{if(ptr&&e.pointerId===ptr.id)ptr=null});
 
   /* 触屏方向键：按住连续移动 */
   const pad=$('#dpad');
@@ -1170,6 +1213,7 @@ function bindEvents(){
   window.addEventListener('blur',stopInput);
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)stopInput();
+    syncHintTimer();
     updateClock();
   });
 }

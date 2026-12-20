@@ -186,7 +186,7 @@ public class MainActivity extends Activity {
                     root.post(this::render);
                     return;
                 }
-                startForegroundService(new Intent(this, FloatService.class));
+                startOverlays();
             } else {
                 stopService(new Intent(this, FloatService.class));
             }
@@ -478,6 +478,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void startOverlays() {
+        try {
+            startForegroundService(new Intent(this, FloatService.class));
+        } catch (IllegalStateException | SecurityException denied) {
+            // The activity may have lost foreground eligibility since the permission check.
+            serviceStateListener.run();
+        }
+    }
+
     private void openOverlaySettings() {
         openOverlaySettings(-1);
     }
@@ -495,7 +504,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         // Overlay settings do not return a reliable result code.
         if (requestCode == ENABLE_OVERLAY && !FloatService.running && Settings.canDrawOverlays(this)) {
-            startForegroundService(new Intent(this, FloatService.class));
+            startOverlays();
         }
     }
 

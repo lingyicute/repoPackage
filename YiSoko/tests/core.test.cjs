@@ -7,7 +7,7 @@ const path = require('node:path');
 // 直接加载发布的单文件代码（不额外暴露调试 API）：去掉 init() 调用，在 IIFE 结尾导出核心函数。
 const scripts = [...fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)];
 let script = scripts[scripts.length - 1][1];
-script = script.replace(/\binit\(\);\s*\}\)\(\);\s*$/, 'globalThis.core = { MODES, ORDER, genLevel, initState, tryMove, undoMove, isSolved, isDeadlocked, Solver, firstPush, verifyLevel, nbTable, countDone, lowerBound, validRecords, savedMode, savedTheme };\n})();');
+script = script.replace(/\binit\(\);\s*\}\)\(\);\s*$/, 'globalThis.core = { MODES, ORDER, genLevel, initState, tryMove, undoMove, isSolved, isDeadlocked, Solver, Heap, firstPush, verifyLevel, nbTable, countDone, lowerBound, validRecords, savedMode, savedTheme };\n})();');
 assert.ok(script.includes('globalThis.core'), '没有找到 init() 结尾，测试无法导出核心函数');
 const context = vm.createContext({ performance, document: { querySelector: () => null }, localStorage: { getItem: () => null }, navigator: {} });
 vm.runInContext(script, context);
@@ -56,6 +56,10 @@ test('同一个种子生成同一张地图', () => {
   assert.deepEqual(Array.from(a.walls), Array.from(b.walls));
   assert.deepEqual(a.boxes, b.boxes);
   assert.equal(a.player, b.player);
+  assert.deepEqual(Array.from(a.boxes), [26, 37, 35, 41, 25]);
+  assert.equal(a.player, 48);
+  assert.equal(a.sol.length, 286);
+  assert.deepEqual(a.sol, b.sol);
 });
 
 test('沿着解走的每一个中间局面都不会被误判为死局', () => {
@@ -201,19 +205,22 @@ test('求解器：最后一次允许的展开找到解仍算成功', () => {
 
 // 在独立上下文里运行实际的提示流程，模拟搜索达到上限，不等待真实定时器。
 function hintGame() {
+  const boxWrites = [], undoButton = {};
+  let visible = false;
+  const toast = { classList: { add() { visible = true; }, remove() { visible = false; } } };
   const el = { classList: { contains: () => false, remove() {}, add() {}, toggle() {} },
     style: { setProperty() {} }, querySelector: () => null, appendChild() {} };
-  const ctx = vm.createContext({ performance, navigator: {}, clearTimeout() {}, clearInterval() {}, setTimeout: () => 1,
-    document: { querySelector: () => el, querySelectorAll: () => [], createElement: () => el } });
+  const ctx = vm.createContext({ performance, navigator: {}, boxWrites, clearTimeout() {}, clearInterval() {}, setTimeout: () => 1,
+    document: { querySelector: s => s === '#toast' ? toast : s === '#btnUndo' ? undoButton : el, querySelectorAll: () => [], createElement: () => el } });
   vm.runInContext(script.replace('globalThis.core =', `
     const L = genLevel('easy', 3);
-    G = { L, mode: L.mode, s: initState(L), hist: [], pushes: 0, hints: HINTS, moves: 0, dead: false };
+    G = { L, mode: L.mode, s: initState(L), hist: [], pushes: 0, hints: HINTS, moves: 0, dead: false, over: false };
     scrim = playerEl = document.querySelector();
-    boxEls = L.boxes.map(() => playerEl);
+    boxEls = L.boxes.map((_, i) => ({ ...playerEl, style: { setProperty(k) { if (k === '--x') boxWrites.push(i); } } }));
     Solver = () => ({ run: () => 'fail' });
     globalThis.game = { G, move, undo, useHint, firstPush, clearHint };
     globalThis.core =`), ctx);
-  return ctx.game;
+  return { ...ctx.game, boxWrites, undoButton, toastVisible: () => visible };
 }
 
 test('提示搜索达到上限：只走路或撤销首次推动后仍可使用开局解', () => {
@@ -361,7 +368,7 @@ function inputGame() {
 test('按下棋盘时立即停下自动行走，不等到手指抬起', () => {
   const { board, walking } = inputGame();
   assert.ok(walking());
-  board.pointerdown({ isPrimary: true, pointerId: 2, preventDefault() {} });
+  board.pointerdown({ isPrimary: true, button: 0, pointerId: 2, preventDefault() {} });
   assert.ok(!walking());
 });
 
@@ -376,4 +383,81 @@ test('方向按钮支持键盘激活，忽略右键和重复点击事件', () =>
   assert.deepEqual(moves, [2]);
   events.click({ target, detail: 0 });
   assert.deepEqual(moves, [2, 2]);
+});
+
+test('棋盘只接受主键，其他触点取消不打断正在进行的滑动', () => {
+  const { board, moves, walking } = inputGame();
+  const pen = { pointerType: 'pen', pointerId: 1, isPrimary: true, clientX: 0, clientY: 0, preventDefault() {} };
+  board.pointerdown({ ...pen, button: 2 });
+  assert.ok(walking());
+  board.pointerdown({ ...pen, button: 0 });
+  board.pointercancel({ pointerId: 2 });
+  board.pointerup({ ...pen, clientX: 30 });
+  assert.deepEqual(moves, [1]);
+  board.pointerdown({ ...pen, button: 0 });
+  board.pointercancel(pen);
+  board.pointerup({ ...pen, clientX: 30 });
+  assert.deepEqual(moves, [1]);
+});
+
+test('提示箭头只在棋盘可见时计时，暂停时不能重复扣次数', () => {
+  let now = 0, covered = false, id = 0;
+  const timers = new Map();
+  const el = { classList: { contains: () => covered, add() {}, remove() {} },
+    style: { setProperty() {} }, appendChild() {}, querySelector: () => null };
+  const ctx = vm.createContext({ performance: { now: () => now }, document: { createElement: () => el }, el,
+    setTimeout(fn, ms) { timers.set(++id, ms); return id; }, clearTimeout(key) { timers.delete(key); } });
+  vm.runInContext(script.replace('globalThis.core =', `
+    G = { s: { occ: [0] }, hints: 2 };
+    scrim = el; boxEls = [el];
+    showHint({ from: 0, d: 1 });
+    globalThis.hint = { useHint, clearHint, syncHintTimer };
+    globalThis.core =`), ctx);
+  const { useHint, clearHint, syncHintTimer } = ctx.hint;
+  assert.deepEqual([...timers.values()], [4200]);
+  now = 1200; covered = true; syncHintTimer();
+  assert.equal(timers.size, 0);
+  useHint();
+  ctx.document.hidden = true; syncHintTimer();
+  now = 9000; covered = false; syncHintTimer();
+  assert.equal(timers.size, 0);
+  ctx.document.hidden = false; syncHintTimer();
+  assert.deepEqual([...timers.values()], [3000]);
+  covered = true; syncHintTimer(); clearHint();
+  covered = false; syncHintTimer();
+  assert.equal(timers.size, 0);
+});
+
+test('求解队列按代价出队，同价时保持原来的选路顺序', () => {
+  const heap = core.Heap();
+  [4, 2, 2, 1, 5, 2].forEach((f, id) => heap.push({ f, id }));
+  const order = [];
+  while (heap.size) order.push(heap.pop().id);
+  assert.deepEqual(order, [3, 5, 1, 2, 0, 4]);
+});
+
+test('推箱后收起旧提示，撤销死局后收起警告', () => {
+  const { G, move, undo, firstPush, useHint, toastVisible } = hintGame();
+  useHint();
+  assert.ok(toastVisible());
+  assert.ok(move(firstPush(G.L).d));
+  assert.ok(!toastVisible());
+  undo();
+  for (const d of [3, 3, 2, 3, 0, 0, 0, 0, 0]) assert.ok(move(d));
+  assert.ok(toastVisible());
+  undo();
+  assert.ok(!toastVisible());
+});
+
+test('步行和撤销只更新玩家与步数，推动只重绘对应的箱子', () => {
+  const { G, move, undo, firstPush, boxWrites, undoButton } = hintGame();
+  assert.ok(move(0));
+  assert.equal(undoButton.disabled, false);
+  undo();
+  assert.equal(undoButton.disabled, true);
+  assert.deepEqual(boxWrites, []);
+  const { from, d } = firstPush(G.L), id = G.s.occ[from];
+  assert.ok(move(d));
+  undo();
+  assert.deepEqual(boxWrites, [id, id]);
 });

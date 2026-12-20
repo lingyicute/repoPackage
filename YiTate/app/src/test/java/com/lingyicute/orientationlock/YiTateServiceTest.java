@@ -2,6 +2,7 @@ package com.lingyicute.orientationlock;
 
 import android.app.AppOpsManager;
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.Service;
 import android.content.ComponentName;
 import android.content.Context;
@@ -31,9 +32,11 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowAppOpsManager;
 import org.robolectric.shadows.ShadowService;
 import org.robolectric.shadows.ShadowWindowManagerImpl;
 import org.robolectric.shadows.ShadowNotification;
+import org.robolectric.shadows.ShadowNotificationManager;
 import org.robolectric.shadows.ShadowSettings;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -72,7 +75,7 @@ public class YiTateServiceTest {
 
     @After
     public void tearDown() {
-        controller.destroy();
+        if (controller != null) controller.destroy();
     }
 
     private int select(int orientation) {
@@ -93,6 +96,28 @@ public class YiTateServiceTest {
         shadowOf((PowerManager) context.getSystemService(Context.POWER_SERVICE)).setIsInteractive(on);
         context.sendBroadcast(new Intent(on ? Intent.ACTION_SCREEN_ON : Intent.ACTION_SCREEN_OFF));
         shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Implements(AppOpsManager.class)
+    public static class RejectedUnwatch extends ShadowAppOpsManager {
+        @Override
+        @Implementation
+        protected void stopWatchingMode(AppOpsManager.OnOpChangedListener listener) {
+            throw new SecurityException("Cannot unregister watcher");
+        }
+    }
+
+    @Test
+    @Config(shadows = RejectedUnwatch.class)
+    public void rejectedUnwatchDoesNotInterruptServiceCleanup() {
+        assertEquals(Service.START_STICKY, select(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+        assertNotNull(overlay());
+        assertNotNull(ReflectionHelpers.getField(service, "overlayOps"));
+        ServiceController<YiTateService> active = controller;
+        controller = null;
+        active.destroy();
+        assertNull(overlay());
+        assertTrue(shadowOf(service).isForegroundStopped());
     }
 
     @Test
@@ -407,6 +432,31 @@ public class YiTateServiceTest {
         assertEquals("Locked: Portrait", notificationText());
         select(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         assertEquals("Locked: Sensor landscape", notificationText());
+    }
+
+    @Implements(value = NotificationManager.class, looseSignatures = true)
+    public static class RejectableChannel extends ShadowNotificationManager {
+        boolean reject;
+
+        @Override
+        @Implementation
+        protected void createNotificationChannel(Object channel) {
+            if (reject) throw new SecurityException("Channel update rejected");
+            super.createNotificationChannel(channel);
+        }
+    }
+
+    @Test
+    @Config(shadows = RejectableChannel.class)
+    public void rejectedChannelRenameStopsTheLock() {
+        assertEquals(Service.START_STICKY, select(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+        RejectableChannel manager = Shadow.extract(service.getSystemService(Context.NOTIFICATION_SERVICE));
+        manager.reject = true;
+        RuntimeEnvironment.setQualifiers("zh-rCN");
+        service.onConfigurationChanged(service.getResources().getConfiguration());
+        assertNull(overlay());
+        assertTrue(shadowOf(service).isStoppedBySelf());
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, preferences.getOrientation());
     }
 
     @Test

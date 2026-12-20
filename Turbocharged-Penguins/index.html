@@ -30147,9 +30147,9 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
     }
 
     end() {
-      for (const [path, clip] of this.clips) {
+      for (const clip of this.clips.values()) {
         if (clip.seen !== this.renderNumber) {
-          this.clips.delete(path);
+          this.clips.delete(clip.path);
           if (this.byId.get(clip.id) === clip) this.byId.delete(clip.id);
           if (clip.id === 378) {
             for (const [k, v] of this.penguins) if (v === clip) this.penguins.delete(k);
@@ -30172,10 +30172,10 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
       const owner = parent.clip;
       const kids = owner.kids || (owner.kids = new Map());
       let slot = kids.get(name);
-      if (slot === undefined) kids.set(name, slot = {token: 0, next: 0, paths: []});
+      if (slot === undefined) kids.set(name, slot = {id: spriteId(name), token: 0, next: 0, paths: []});
       if (slot.token !== parent.token) { slot.token = parent.token; slot.next = 0; }
       const ordinal = slot.next++;
-      const id = spriteId(name);
+      const id = slot.id;
       let identity = customId !== undefined ? customId : ordinal;
       if (customId === undefined && parent.id === 379 && id === 372) {
         identity = SHOTS[parent.frame]?.[ordinal] || ordinal;
@@ -30201,13 +30201,13 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
           byIdentity.set(identity, path);
         }
       }
-      const length = id ? this.length(id) : 1;
       let clip = this.clips.get(path);
       if (clip && id === 25 && clip.parentFrame !== parent.frame) {
         this.clips.delete(path);
         clip = null;
       }
       if (!clip) {
+        const length = id ? this.length(id) : 1;
         clip = {
           path, parentPath: parent.path, parentId: parent.id,
           parentFrame: parent.frame, id, frame: 1, length, playing: true,
@@ -30503,6 +30503,7 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
       this.effectLoads = new Map();
       this.musicStarted = false;
       this.fallbackMusic = false;
+      this.fallbackGeneration = 0;
       this.sting = null;
       this.stingGain = null;
       this.stingBuffer = null;
@@ -30589,12 +30590,15 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
       }
       // play() settles asynchronously; music.paused stays true until then.
       this.fallbackMusic = true;
-      try {
-        Promise.resolve(this.music.play()).catch(() => { this.musicStarted = false; this.fallbackMusic = false; });
-      } catch (_) {
+      const generation = this.fallbackGeneration;
+      const failed = () => {
+        // pause() can reject this request after the next play() has begun.
+        if (generation !== this.fallbackGeneration) return;
         this.musicStarted = false;
         this.fallbackMusic = false;
-      }
+      };
+      try { Promise.resolve(this.music.play()).catch(failed); }
+      catch (_) { failed(); }
     }
 
     startBed() {
@@ -30877,6 +30881,8 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
         if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {});
         if (!this.music.paused || this.fallbackMusic) {
           this.musicWasPlaying = true;
+          this.fallbackGeneration++;
+          this.fallbackMusic = false;
           this.music.pause();
         }
         for (const a of this.effects) {
@@ -30898,9 +30904,7 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
       if (ctx) ctx.resume().catch(() => {});
       if (this.musicWasPlaying) {
         this.musicWasPlaying = false;
-        this.fallbackMusic = true;
-        try { Promise.resolve(this.music.play()).catch(() => { this.musicStarted = false; this.fallbackMusic = false; }); }
-        catch (_) { this.musicStarted = false; this.fallbackMusic = false; }
+        this.startFallbackMusic();
       }
     }
 
@@ -31015,6 +31019,7 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
         started: false,
         finalScore: '',
         tiles: new Map(),
+        tileBottom: null,
         anim: null,
         firstTurbo: true,
         pointerStatus: false,
@@ -31030,6 +31035,9 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
 
     static ensureTiles(g) {
       const bottom = Math.floor(g.bgY / CONFIG.cliffTileHeight);
+      // Only a change of row can add or retire tiles.
+      if (bottom === g.tileBottom) return;
+      g.tileBottom = bottom;
       for (let n = bottom; n <= bottom+1; n++) {
         if (g.tiles.has(n)) continue;
         const tile = {bonuses: []};
@@ -32679,6 +32687,8 @@ window.TURBO_AUDIO = {"1":"data:audio/mpeg;base64,//NAwAAAAAJYAUAAAAIAAAAEACGEBA
       return {x:(event.clientX-r.left)*W/r.width,y:(event.clientY-r.top)*H/r.height};
     }
     hitArea(x,y) {
+      // Captured pointer releases can arrive outside the canvas.
+      if (x < 0 || x >= W || y < 0 || y >= H) return null;
       if (x>563 && y<57) return 'sound';
       if (this.mode==='menu')
         return Math.hypot(x-101,y-116)<52 ? 'play' : null;

@@ -61,7 +61,7 @@ final class Store {
         }
 
         static Item of(JSONObject o) {
-            Item it = new Item(o.optString("id", null));
+            Item it = new Item(o.isNull("id") ? null : o.optString("id", null));
             it.text = o.optString("text", "");
             it.size = Math.max(8, Math.min(72, o.optInt("size", 22)));
             it.color = o.optInt("color", 0xFFFFFFFF);
@@ -70,7 +70,15 @@ final class Store {
             it.screen = Math.max(0, Math.min(2, o.optInt("screen", 0)));
             it.bold = o.optBoolean("bold", false);
             JSONArray a = o.optJSONArray("pos");
-            if (a != null) for (int i = 0; i < 8 && i < a.length(); i++) it.pos[i] = (float) a.optDouble(i, -1);
+            if (a != null) {
+                for (int i = 0; i + 1 < Math.min(it.pos.length, a.length()); i += 2) {
+                    double x = a.optDouble(i, -1), y = a.optDouble(i + 1, -1);
+                    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) {
+                        it.pos[i] = (float) x;
+                        it.pos[i + 1] = (float) y;
+                    }
+                }
+            }
             return it;
         }
 
@@ -87,10 +95,25 @@ final class Store {
         List<Item> l = new ArrayList<>();
         try {
             JSONArray a = new JSONArray(sp(c).getString("items", "[]"));
+            Set<String> ids = new HashSet<>();
+            boolean repaired = false;
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.optJSONObject(i);
-                if (o != null) l.add(Item.of(o));
+                if (o == null) continue;
+                Item it = Item.of(o);
+                if (!ids.add(it.id)) {
+                    o.remove("id");
+                    it = Item.of(o);
+                    ids.add(it.id);
+                }
+                if (!it.id.equals(o.opt("id"))) {
+                    o.put("id", it.id);
+                    repaired = true;
+                }
+                l.add(it);
             }
+            // The activity and service read independently. Keep their IDs in sync.
+            if (repaired) sp(c).edit().putString("items", a.toString()).apply();
         } catch (Exception ignored) {
         }
         return l;

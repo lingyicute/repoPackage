@@ -27,7 +27,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -52,12 +51,12 @@ public class TunnelService extends Service {
     /** 已被用户停止、但仍在优雅退出宽限期内的旧进程；它们可能仍占用着本地端口 */
     private static final Map<String, Process> stopping = new ConcurrentHashMap<>();
     /** 正在等待旧进程退出后再启动的隧道 */
-    private static final Set<String> pendingStarts = ConcurrentHashMap.newKeySet();
+    private static final Map<String, Runnable> pendingStarts = new ConcurrentHashMap<>();
     private static final Map<String, ArrayDeque<String>> logs = new ConcurrentHashMap<>();
     private static final Map<String, String> descriptions = new ConcurrentHashMap<>();
     private static volatile Listener listener;
 
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private static final Handler main = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wakeLock;
     /** 服务处于前台（通知有效）期间为 true；停止后禁止再发布通知，避免残留通知 */
     private volatile boolean active;
@@ -72,7 +71,7 @@ public class TunnelService extends Service {
 
     public static boolean isRunning(String id) {
         Process p = processes.get(id);
-        return (p != null && p.isAlive()) || pendingStarts.contains(id);
+        return (p != null && p.isAlive()) || pendingStarts.containsKey(id);
     }
 
     public static int runningCount() {
@@ -150,8 +149,10 @@ public class TunnelService extends Service {
     @Override
     public void onDestroy() {
         active = false;
+        for (Runnable start : pendingStarts.values()) main.removeCallbacks(start);
         pendingStarts.clear();
         for (Map.Entry<String, Process> e : processes.entrySet()) {
+            stopping.put(e.getKey(), e.getValue());
             terminate(e.getValue());
             appendLog(e.getKey(), "[服务销毁] 隧道已停止");
         }
@@ -162,38 +163,41 @@ public class TunnelService extends Service {
 
     // ------------------------------------------------------------ 进程管理
 
-    private void startTunnel(Tunnel t) {
-        startTunnel(t, 0);
+    private static Runnable takePendingStart(String id) {
+        Runnable start = pendingStarts.remove(id);
+        if (start != null) main.removeCallbacks(start);
+        return start;
     }
 
-    private void startTunnel(Tunnel t, int attempt) {
+    private void startTunnel(Tunnel t) {
         Process current = processes.get(t.id);
         if (current != null && current.isAlive()) return;
-        if (attempt == 0 && !pendingStarts.add(t.id)) return;
+        if (pendingStarts.containsKey(t.id)) return;
 
-        // 刚停止的旧进程还没退出时，本地端口可能尚未释放，且旧进程的读取线程
-        // 还会往日志里写内容。等它彻底结束后再启动（最长约 10 秒）。
-        if (stopping.containsKey(t.id)) {
-            if (attempt >= 50) {
+        // 旧进程的读线程收尾后立即重启；十秒后仍未收尾则取消。
+        // 回调归请求重启的服务实例所有，旧进程退出时原服务可能已经销毁。
+        if (current != null || stopping.containsKey(t.id)) {
+            Runnable resume = () -> {
                 pendingStarts.remove(t.id);
-                appendLog(t.id, "[错误] 旧的 cloudflared 进程迟迟未退出，已取消启动");
-                notifyChanged(t.id);
+                if (processes.containsKey(t.id) || stopping.containsKey(t.id)) {
+                    appendLog(t.id, "[错误] 旧的 cloudflared 进程迟迟未退出，已取消启动");
+                    notifyChanged(t.id);
+                } else {
+                    startTunnel(t);
+                }
+                updateNotification();
                 stopIfIdle();
-                return;
-            }
-            if (attempt == 0) notifyChanged(t.id);
-            main.postDelayed(() -> {
-                if (pendingStarts.contains(t.id)) startTunnel(t, attempt + 1);
-            }, 200);
+            };
+            pendingStarts.put(t.id, resume);
+            main.postDelayed(resume, 10_000);
+            notifyChanged(t.id);
             return;
         }
-        if (!pendingStarts.remove(t.id) && attempt > 0) return; // 等待期间被用户取消
 
         ArrayDeque<String> q = logs.computeIfAbsent(t.id, k -> new ArrayDeque<>());
         synchronized (q) {
             q.clear();
         }
-        descriptions.put(t.id, t.name + "  →  " + t.localAddress());
 
         File bin = new CloudflaredManager(this).getActiveBinary();
         if (bin == null) {
@@ -224,6 +228,7 @@ public class TunnelService extends Service {
             pb.environment().put("NO_AUTOUPDATE", "true");
             final Process p = pb.start();
             processes.put(t.id, p);
+            descriptions.put(t.id, t.name + "  →  " + t.localAddress());
 
             Thread reader = new Thread(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
@@ -237,10 +242,17 @@ public class TunnelService extends Service {
                 } catch (InterruptedException ignored) {
                 }
                 appendLog(t.id, "[退出] cloudflared 进程已结束，退出码 " + code);
-                processes.remove(t.id, p);
-                stopping.remove(t.id, p);
-                notifyChanged(t.id);
+                // 与 stopTunnel 在主线程串行移交进程，避免退出清理早于 stopping.put。
                 main.post(() -> {
+                    processes.remove(t.id, p);
+                    stopping.remove(t.id, p);
+                    descriptions.remove(t.id);
+                    Runnable resume = takePendingStart(t.id);
+                    if (resume != null) {
+                        resume.run();
+                        return;
+                    }
+                    notifyChanged(t.id);
                     if (!active) return;
                     updateNotification();
                     stopIfIdle();
@@ -257,7 +269,7 @@ public class TunnelService extends Service {
 
     private void stopTunnel(String id) {
         if (id == null) return;
-        pendingStarts.remove(id);
+        takePendingStart(id);
         Process p = processes.remove(id);
         if (p != null) {
             stopping.put(id, p);
@@ -283,11 +295,12 @@ public class TunnelService extends Service {
 
     private void stopAll() {
         List<String> ids = new ArrayList<>(processes.keySet());
+        ids.addAll(pendingStarts.keySet());
         for (String id : ids) stopTunnel(id);
     }
 
     private void stopIfIdle() {
-        if (runningCount() != 0 || !pendingStarts.isEmpty()) return;
+        if (!processes.isEmpty() || !pendingStarts.isEmpty()) return;
         // 带 startId 停止：若期间又收到了新的启动请求则不会停止，避免丢失该请求
         if (stopSelfResult(lastStartId)) {
             active = false;

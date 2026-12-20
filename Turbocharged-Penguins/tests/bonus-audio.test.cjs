@@ -801,3 +801,49 @@ test('muting silences overlapping decoded effects already playing', () => {
   audio.toggle();
   assert.deepEqual(levels(), [0.25, 0.75]);
 });
+
+test('a paused fallback play cannot undo a later resume', async () => {
+  for (const rejectWhileHidden of [true, false]) {
+    const first = deferred();
+    const {GameAudio, plays} = createAudio(null, n => n === 1 ? first.promise : Promise.resolve());
+    const audio = new GameAudio();
+    audio.audioContext = null;
+    audio.music.paused = true;
+    audio.music.pause = () => {};
+    audio.unlock();
+    audio.setHidden(true);
+    if (!rejectWhileHidden) audio.setHidden(false);
+    first.reject(new Error('play interrupted by pause'));
+    await nextTick();
+    if (rejectWhileHidden) audio.setHidden(false);
+    assert.equal(audio.musicStarted, true);
+    assert.equal(audio.fallbackMusic, true);
+    audio.unlock();
+    assert.equal(plays(), 2, 'no duplicate start on the next gesture');
+  }
+});
+
+test('tile upkeep runs only on row changes and handles backtracking and jumps', async () => {
+  const {Physics} = await createApp();
+  const g = Physics.createInitialGame(1);
+  let scans = 0;
+  g.tiles.keys = function () { scans++; return Map.prototype.keys.call(this); };
+  const visit = (y, rows) => {
+    g.bgY = y;
+    Physics.ensureTiles(g);
+    assert.deepEqual([...Map.prototype.keys.call(g.tiles)].sort((a, b) => a - b), rows);
+  };
+  visit(-80, [-1, 0]);
+  visit(-1, [-1, 0]);
+  visit(0, [-1, 0, 1]);
+  visit(444, [-1, 0, 1]);
+  assert.equal(scans, 2);
+  visit(445, [0, 1, 2]);
+  visit(444, [0, 1, 2]);
+  visit(30 * 445, [30, 31]);
+  assert.equal(g.dontfallToggle, true);
+  const next = Physics.createInitialGame(1);
+  next.bgY = g.bgY;
+  Physics.ensureTiles(next);
+  assert.deepEqual([...next.tiles.keys()], [30, 31]);
+});

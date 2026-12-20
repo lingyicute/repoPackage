@@ -62,6 +62,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     private String fg = "";
     private long lastQuery;
     private boolean screenOn = true;
+    private boolean foregroundReady;
     private int W, H, slot;
     private float density = 1f;
 
@@ -75,7 +76,9 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         public void run() {
             if (!running || !screenOn || !Store.wlOn(FloatService.this) || Store.edit(FloatService.this)) return;
             String next = foreground();
-            if (!fg.equals(next)) {
+            boolean refresh = !fg.equals(next) || (!foregroundReady && !syncPending);
+            foregroundReady = true;
+            if (refresh) {
                 fg = next;
                 sync();
             }
@@ -94,6 +97,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         public void onReceive(Context c, Intent i) {
             screenOn = Intent.ACTION_SCREEN_ON.equals(i.getAction());
             if (screenOn) schedule();
+            else if (Store.wlOn(c) && !Store.edit(c)) clearViews();
             updatePoll();
         }
     };
@@ -105,6 +109,8 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
 
     private void updatePoll() {
         h.removeCallbacks(poll);
+        // Keep the incremental query cursor, but wait for a fresh result before showing texts.
+        foregroundReady = false;
         if (running && screenOn && Store.wlOn(this) && !Store.edit(this)) {
             if (Store.wl(this).isEmpty()) {
                 fg = forgetForeground();
@@ -142,8 +148,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
             return START_NOT_STICKY;
         }
         if (TOGGLE.equals(a)) Store.setEdit(this, !Store.edit(this));
-        startFg();
-        return START_STICKY;
+        return startFg() ? START_STICKY : START_NOT_STICKY;
     }
 
     @Override
@@ -209,8 +214,8 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         }
         boolean edit = Store.edit(this);
         boolean wlOn = Store.wlOn(this);
-        if (!edit && wlOn && !hasUsage(this)) fg = forgetForeground();
-        boolean allowed = edit || !wlOn || (!fg.isEmpty() && Store.wl(this).contains(fg));
+        if (!edit && wlOn && foregroundReady && !hasUsage(this)) fg = forgetForeground();
+        boolean allowed = edit || !wlOn || (foregroundReady && !fg.isEmpty() && Store.wl(this).contains(fg));
         if (!allowed) {
             clearViews();
             return;
@@ -360,6 +365,27 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
             this.id = id;
         }
 
+        private void move(View v, WindowManager.LayoutParams lp, MotionEvent e) {
+            int i = e.findPointerIndex(pointerId);
+            if (i < 0) return;
+            // Before Android 10 only index zero has raw coordinates. Apply the local offset.
+            float rawX = Build.VERSION.SDK_INT >= 29 ? e.getRawX(i) : e.getRawX() + (e.getX(i) - e.getX());
+            float rawY = Build.VERSION.SDK_INT >= 29 ? e.getRawY(i) : e.getRawY() + (e.getY(i) - e.getY());
+            int x = clamp(sx + Math.round(rawX - dx), 0, W - v.getWidth());
+            int y = clamp(sy + Math.round(rawY - dy), 0, H - v.getHeight());
+            place(v, lp, x, y);
+        }
+
+        private void place(View v, WindowManager.LayoutParams lp, int x, int y) {
+            if (lp.x == x && lp.y == y) return;
+            lp.x = x;
+            lp.y = y;
+            try {
+                wm.updateViewLayout(v, lp);
+            } catch (Exception ignored) {
+            }
+        }
+
         @Override
         public boolean onTouch(View v, MotionEvent e) {
             WindowManager.LayoutParams lp = (WindowManager.LayoutParams) v.getLayoutParams();
@@ -376,32 +402,23 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
                     dy = e.getRawY();
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    // The no-argument raw coordinates always refer to index zero.
-                    if (!down || e.getPointerId(0) != pointerId) break;
-                    int x = clamp(sx + Math.round(e.getRawX() - dx), 0, W - v.getWidth());
-                    int y = clamp(sy + Math.round(e.getRawY() - dy), 0, H - v.getHeight());
-                    if (lp.x == x && lp.y == y) break;
-                    lp.x = x;
-                    lp.y = y;
-                    try {
-                        wm.updateViewLayout(v, lp);
-                    } catch (Exception ignored) {
-                    }
+                    if (down) move(v, lp, e);
                     break;
                 case MotionEvent.ACTION_CANCEL:
-                    if (!down) break;
-                    down = false;
-                    schedule();
-                    break;
                 case MotionEvent.ACTION_POINTER_UP:
                 case MotionEvent.ACTION_UP:
-                    if (!down || e.getPointerId(e.getActionIndex()) != pointerId) break;
+                    if (!down) break;
+                    boolean cancel = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                    if (!cancel && e.getPointerId(e.getActionIndex()) != pointerId) break;
                     down = false;
-                    // With other pointers still down, palm rejection arrives as a cancelled pointer-up.
-                    if (Build.VERSION.SDK_INT >= 33 && (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                    // Palm rejection can arrive as a cancelled pointer-up. A new drag may
+                    // start before the scheduled sync, so restore the origin immediately.
+                    if (cancel || (Build.VERSION.SDK_INT >= 33 && (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0)) {
+                        place(v, lp, sx, sy);
                         schedule();
                         break;
                     }
+                    move(v, lp, e);
                     if (width > 0 && height > 0 && (lp.x != sx || lp.y != sy)) {
                         // A display change may still be waiting for the delayed sync.
                         DisplayMetrics m = Store.real(FloatService.this);
@@ -470,12 +487,18 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
 
     // ---- notification ----
 
-    private void startFg() {
+    private boolean startFg() {
         Notification n = notif();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(1, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(1, n);
+            }
+            return true;
+        } catch (IllegalStateException | SecurityException denied) {
+            stopSelf();
+            return false;
         }
     }
 
