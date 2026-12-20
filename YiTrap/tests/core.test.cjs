@@ -9,7 +9,7 @@ const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 let script = scripts[scripts.length - 1][1];
 script = script.replace(
   /\binit\(\);\s*\}\)\(\);\s*$/,
-  'globalThis.core = { MODES, DIFF_ORDER, ALL_MODES, INF, isEdgeCell, hexNeighborsTable, endlessSpec, getModeSpec, bfsFromEdges, catPocketSize, openDegree, generateBoard, createStateFromBoard, shortestPrefixes, chooseCatMove, computeHint, applyPlayerMove, undoPlayerMove, endlessReward, mulberry32 };\n})();'
+  'globalThis.core = { MODES, DIFF_ORDER, ALL_MODES, INF, isEdgeCell, hexNeighborsTable, endlessSpec, getModeSpec, bfsFromEdges, catPocketSize, openDegree, generateBoard, createStateFromBoard, shortestPrefixes, chooseCatMove, computeHint, applyPlayerMove, undoPlayerMove, restoreHistory, endlessReward, mulberry32 };\n})();'
 );
 assert.ok(script.includes('globalThis.core'), '未能定位 init() 结尾以导出核心函数');
 
@@ -287,4 +287,140 @@ test('提示在多条最短路、绕路、封路和封闭口袋中选对格子�
     assert.equal(core.computeHint({ n: 9, cat: 40, blocked }), expected);
     assert.deepEqual(blocked, original);
   }
+});
+
+test('静音断开已排程的旋律，再开启只接通新音效', () => {
+  const buses = [];
+  const ui = { window: { AudioContext: class {
+    createGain() {
+      const bus = { gain: {}, connect() { this.live = true; }, disconnect() { this.live = false; } };
+      buses.push(bus);
+      return bus;
+    }
+  } } };
+  vm.runInNewContext(script.replace('globalThis.core =', `
+    syncSoundUI = toast = () => {};
+    sfxBlock = ensureAudio;
+    ensureAudio();
+    globalThis.toggle = toggleSound;
+    globalThis.core =`), ui);
+  assert.equal(buses[0].live, true);
+  ui.toggle();
+  assert.equal(buses[0].live, false);
+  ui.toggle();
+  assert.deepEqual(buses.map(b => b.live), [false, true]);
+});
+
+test('棋盘只保留一个 Tab 入口，并随方向键和直接聚焦更新', () => {
+  const events = {};
+  const cells = [];
+  const el = {
+    style: {}, dataset: {}, setAttribute() {}, appendChild() {}, replaceChildren() {},
+    addEventListener(k, fn) { events[k] = fn; },
+    querySelector: () => cells.find(c => c.tabIndex === 0)
+  };
+  const document = {
+    querySelector: () => el, createDocumentFragment: () => el, addEventListener() {},
+    createElement() {
+      return { ...el, dataset: {}, closest() { return this; }, focus() {
+        document.activeElement = this;
+        events.focusin({ target: this, currentTarget: el });
+      } };
+    }
+  };
+  const ui = { document, cells, performance, setInterval() {} };
+  vm.runInNewContext(script.replace('globalThis.core =', `
+    bindEvents();
+    G = { state: createStateFromBoard(generateBoard('expert', 42)) };
+    syncBoardDOM = () => {};
+    buildBoardDOM();
+    cells.push(...hexEls);
+    globalThis.core =`), ui);
+  const stops = () => cells.filter(c => c.tabIndex === 0).map(c => c.dataset.idx);
+  assert.deepEqual(stops(), ['84']);
+  cells[84].focus();
+  events.keydown({ key: 'ArrowDown', preventDefault() {} });
+  assert.deepEqual(stops(), ['97']);
+  cells[1].focus();
+  assert.deepEqual(stops(), ['1']);
+});
+
+test('续局只恢复连续合法的撤销记录，允许在旧脚印上落子', () => {
+  const board = core.generateBoard('medium', 42);
+  const s = core.createStateFromBoard(board);
+  core.applyPlayerMove(s, core.computeHint(s), () => 0);
+  core.applyPlayerMove(s, s.prevCat, () => 0);
+  const [first, last] = s.history;
+  const before = s.blocked.slice();
+  assert.deepEqual(core.restoreHistory(s, [first, last]), [first, last]);
+  assert.deepEqual(core.restoreHistory(s, [null, last]), [last]);
+  for (const bad of [null, { idx: board.fixed[0] }, { cat: -1 }, { prevCat: 999 }, { moves: 8 }]) {
+    const snap = bad && { ...last, ...bad };
+    assert.deepEqual(core.restoreHistory(s, [first, snap]), []);
+  }
+  assert.deepEqual(s.blocked, before);
+});
+
+test('封闭口袋提示与逐格封锁后重算连通区域一致', () => {
+  const rnd = core.mulberry32(8128);
+  for (const n of [9, 11, 13]) {
+    const cat = (n * n - 1) / 2;
+    const neighbors = core.hexNeighborsTable(n)[cat];
+    for (let sample = 0; sample < 40; sample++) {
+      const blocked = Uint8Array.from({ length: n * n }, (_, i) =>
+        core.isEdgeCell(Math.floor(i / n), i % n, n) || rnd() < sample / 50);
+      blocked[cat] = 0;
+      const original = blocked.slice();
+      let best = -1, score = -Infinity;
+      for (let i = 0; i < blocked.length; i++) {
+        if (blocked[i] || i === cat || !core.openDegree(n, blocked, cat)) continue;
+        blocked[i] = 1;
+        const value = -core.catPocketSize(n, blocked, cat) * 1000 + (neighbors.includes(i) ? 200 : 0);
+        blocked[i] = 0;
+        if (value > score) { best = i; score = value; }
+      }
+      assert.equal(core.computeHint({ n, cat, blocked }), best);
+      assert.deepEqual(blocked, original);
+    }
+  }
+});
+
+test('普通落子只在封锁前后各寻路一次，落点距离与重算一致', () => {
+  const ui = { searches: 0 };
+  vm.runInNewContext(script.replace('function bfsFromEdges(n, blocked) {', '$& searches++;'), ui);
+  const s = core.createStateFromBoard(core.generateBoard('medium', 17));
+  const result = ui.core.applyPlayerMove(s, core.computeHint(s), () => 0);
+  assert.equal(ui.searches, 2);
+  assert.equal(result.catDist, core.bfsFromEdges(s.n, s.blocked).dist[s.cat]);
+});
+
+test('无尽通关只保存一次计分后的状态，刷新只构建下一关', () => {
+  const saves = [];
+  const ui = {
+    builds: 0, performance, document: {}, clearTimeout() {}, setTimeout() {},
+    localStorage: {
+      setItem(k, raw) { if (k === 'yitrap-save') saves.push(JSON.parse(raw)); },
+      getItem(k) { return k === 'yitrap-save' ? JSON.stringify(saves.at(-1)) : null; }
+    }
+  };
+  vm.runInNewContext(script.replace('globalThis.core =', `
+    sfxBlock = sfxWin = celebrate = burstParticles = syncBoardDOM = renderHUD = closeMenu = () => {};
+    buildBoardDOM = () => { builds++; };
+    const state = createStateFromBoard(generateBoard('endless', 13));
+    G = { mode: 'endless', endlessLevel: 1, endlessScore: 0, endlessTraps: 0, state };
+    const neighbors = hexNeighborsTable(state.n)[state.cat];
+    for (const i of neighbors) state.blocked[i] = 1;
+    const last = neighbors.find(i => !state.fixedMap[i]);
+    state.blocked[last] = 0;
+    handleHexClick(last);
+    globalThis.restore = restoreOrStart;
+    globalThis.core =`), ui);
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].endlessScore, core.endlessReward(1, 9, 1));
+  assert.equal(saves[0].won, true);
+  ui.restore();
+  assert.equal(ui.builds, 1);
+  assert.equal(saves[1].endlessLevel, 2);
+  assert.equal(saves[1].endlessScore, saves[0].endlessScore);
+  assert.equal(saves[1].endlessTraps, 1);
 });

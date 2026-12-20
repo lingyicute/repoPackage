@@ -51,6 +51,21 @@ try {
     assert.deepEqual(await page.evaluate(() => ({ phase: window.yiqi.phase, removed: [...window.yiqi.game.removedPoints()], timer: window.yiqi.timerRunning })), { phase: 'scoring', removed: [10], timer: false });
   });
 
+  await test('restore visits a marked chain once and preserves neighboring live stones', async page => {
+    const result = await page.evaluate(() => {
+      const app = window.yiqi;
+      const proto = Object.getPrototypeOf(app.game);
+      const original = proto.groupAt;
+      let visits = 0;
+      proto.groupAt = function (...args) { visits++; return original.apply(this, args); };
+      try { app.restoreSession(); } finally { proto.groupAt = original; }
+      return { visits, removed: [...app.game.removedPoints()] };
+    });
+    assert.deepEqual(result, { visits: 1, removed: [10, 11] });
+  }, { save: { ...session, phase: 'scoring', removed: [10, 11], moves: [
+    { x: 1, y: 1 }, { x: 1, y: 2 }, { x: 2, y: 1 }, { x: -1, y: -1 }, { x: -1, y: -1 },
+  ] } });
+
   await test('legacy two-pass save restores scoring', async page => {
     assert.equal(await page.evaluate(() => window.yiqi.phase), 'scoring');
   }, { save: session });
@@ -60,6 +75,14 @@ try {
     await page.reload();
     assert.equal(await page.evaluate(() => window.yiqi.phase), 'play');
   }, { save: { ...session, phase: 'scoring' } });
+
+  await test('holding Enter on the pass button cannot pass for both players', async page => {
+    await page.focus('#btnPass');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    assert.deepEqual(await page.evaluate(() => [window.yiqi.phase, window.yiqi.game.moveNumber]), ['play', 1]);
+  });
 
   await test('resuming on AI turn schedules the AI', async page => {
     const calls = await page.evaluate(async () => {
@@ -149,23 +172,23 @@ try {
       return app.dialogOpen && document.querySelector('.dlg-title').textContent.includes('规则说明');
     }), true);
   });
-  await test('rolling NN history matches replay across captures, passes, undo and new branches', async page => {
+  await test('engine NN history matches replay across captures, passes, undo and new branches', async page => {
     const result = await page.evaluate(() => {
       const app = window.yiqi;
       const Game = app.game.constructor;
       let matched = true, replayedOnMove = 0;
       const verify = () => {
         const replay = new Game(app.game.size);
-        let prev = null, prev2 = null;
+        let prev, prev2;
         for (const move of app.game.moves) {
-          prev2 = prev; prev = replay.board.map(row => row.slice());
+          prev2 = prev; prev = replay.nnBoard();
           if (move.x === -1) replay.pass(); else replay.place(move.x, move.y);
         }
-        matched &&= JSON.stringify(app.lastAnalyzedBoards.prev) === JSON.stringify(prev)
-          && JSON.stringify(app.lastAnalyzedBoards.prev2) === JSON.stringify(prev2);
+        matched &&= JSON.stringify(app.game.nnBoard(1)) === JSON.stringify(prev)
+          && JSON.stringify(app.game.nnBoard(2)) === JSON.stringify(prev2);
       };
       for (const size of [9, 13, 19]) {
-        app.settings.boardSize = size; app.newGame();
+        app.settings.boardSize = size; app.newGame(); verify();
         for (const [x, y] of [[8,8], [0,0], [1,0], [8,7], [0,1], [-1,-1], [3,3]]) {
           let calls = 0;
           const place = Game.prototype.place;

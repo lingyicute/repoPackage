@@ -727,8 +727,20 @@ function rotCW(m){
   for(let y=0;y<n;y++){ o.push(new Array(n)); for(let x=0;x<n;x++){ o[y][x]=m[n-1-x][y]; } }
   return o;
 }
-const SHAPES={};
-TYPES.forEach(t=>{ const s=[BASE[t]]; for(let i=1;i<4;i++) s.push(rotCW(s[i-1])); SHAPES[t]=s; });
+const SHAPES={}, CELLS={};
+TYPES.forEach(t=>{
+  const s=[BASE[t]];
+  for(let i=1;i<4;i++) s.push(rotCW(s[i-1]));
+  SHAPES[t]=s;
+  /* 碰撞只检查四个实格，保留矩阵原点以匹配踢墙表。 */
+  CELLS[t]=s.map(m=>{
+    const cells=[];
+    for(let y=0;y<m.length;y++) for(let x=0;x<m[y].length;x++){
+      if(m[y][x]) cells.push({x,y});
+    }
+    return cells;
+  });
+});
 
 /* SRS 踢墙表（x 向右为正，y 向上为正，落库时会取反 y） */
 const KICKS_JLSTZ={
@@ -841,15 +853,11 @@ function showedBest(d){
 }
 
 function collide(type,rot,x,y){
-  const m=SHAPES[type][rot];
-  for(let r=0;r<m.length;r++){
-    for(let c=0;c<m[r].length;c++){
-      if(!m[r][c]) continue;
-      const bx=x+c, by=y+r;
-      if(bx<0||bx>=COLS||by>=ROWS) return true;
-      if(by<0) continue;
-      if(G.board[by][bx]) return true;
-    }
+  const cells=CELLS[type][rot];
+  for(let i=0;i<cells.length;i++){
+    const bx=x+cells[i].x, by=y+cells[i].y;
+    if(bx<0||bx>=COLS||by>=ROWS) return true;
+    if(by>=0&&G.board[by][bx]) return true;
   }
   return false;
 }
@@ -935,25 +943,19 @@ function doHold(){
 }
 function lockPiece(){
   const cur=G.cur; if(!cur||G.status!=='playing') return;
-  const m=SHAPES[cur.type][cur.rot];
-  /* 本游戏没有隐藏行：任何占用格锁在顶界外都结束，不能悄悄丢弃半个方块。
-     先检查整块，再写棋盘，避免终局时只写入一部分。 */
-  for(let r=0;r<m.length;r++){
-    for(let c=0;c<m[r].length;c++){
-      if(m[r][c]&&cur.y+r<0){ gameOver(); return; }
-    }
-  }
-  for(let r=0;r<m.length;r++){
-    for(let c=0;c<m[r].length;c++){
-      if(!m[r][c]) continue;
-      const by=cur.y+r, bx=cur.x+c;
-      if(by<0||by>=ROWS||bx<0||bx>=COLS) continue;   /* 防御：越界格子不写入，避免 G.board[by] 为 undefined 而抛错 */
-      G.board[by][bx]=cur.type;
-    }
+  /* 实格按行排列；首格越顶时整块都不能写入。 */
+  const cells=CELLS[cur.type][cur.rot];
+  const top=cur.y+cells[0].y, bottom=cur.y+cells[cells.length-1].y;
+  if(top<0){ gameOver(); return; }
+  for(const cell of cells){
+    const by=cur.y+cell.y, bx=cur.x+cell.x;
+    if(by>=ROWS||bx<0||bx>=COLS) continue;
+    G.board[by][bx]=cur.type;
   }
   G.cur=null; G.canHold=true; G.dropAcc=0; G.lockAcc=0; G.lockResets=0;
+  /* 上一次消行已完成，只有这次写入的行可能填满。 */
   const rows=[];
-  for(let r=0;r<ROWS;r++){
+  for(let r=top;r<=bottom&&r<ROWS;r++){
     let full=true;
     for(let c=0;c<COLS;c++){ if(!G.board[r][c]){ full=false; break; } }
     if(full) rows.push(r);
@@ -1018,6 +1020,11 @@ function newGame(diff){
   lastTs=0;
   G.status='playing';
   hideOverlay();
+  if(toastEl){
+    clearTimeout(toastTimer);
+    toastEl.classList.remove('show');
+    toastEl.textContent='';
+  }
   refreshBest(G.diff);
   while(G.next.length<3) G.next.push(nextType());
   spawn();
@@ -1176,11 +1183,14 @@ function fitTopbarPill(){
   const overlap=pillRight+gap>toolsLeft+0.5;       /* 留半像素容差，避免取整抖动 */
   if(pill.hidden!==overlap) pill.hidden=overlap;   /* 只在结论变化时写 DOM */
 }
-function sizeAll(){
+function fitCanvases(){
   if(boardCv&&boardCv.style) boardCv.style.aspectRatio=COLS+' / '+ROWS;
   fitBoardBox();
   fitTopbarPill();
-  fit(boardCv); fit(holdCv); fit(nextCv); render(); renderPreviews();
+  fit(boardCv); fit(holdCv); fit(nextCv);
+}
+function sizeAll(){
+  fitCanvases(); render(); renderPreviews();
 }
 
 /* ---------- 绘制 ---------- */
@@ -1953,11 +1963,15 @@ function init(){
   C=themeColors();
   syncThemeColor();          /* 首屏就把 meta theme-color 校正为当前主题的背景色 */
   updatePauseBtn();
-  if(!G.board.length) G.board=newBoard();
 
   if(!initialized){
     initialized=true;
     /* 主题 / 配色 / 菜单 */
+    const scheme=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)');
+    if(scheme&&scheme.addEventListener) scheme.addEventListener('change',function(e){
+      const choice=LS.get('yitetris.theme',null);
+      if(choice!=='dark'&&choice!=='light') setTheme(e.matches?'dark':'light',false);
+    });
     const themeBtn=$('themeBtn');
     if(themeBtn) themeBtn.addEventListener('click',function(){ setTheme(theme==='dark'?'light':'dark'); });
     if(paletteBtn) paletteBtn.addEventListener('click',function(){ togglePop('palette'); });
@@ -2044,7 +2058,7 @@ function init(){
   }
 
   /* 尺寸自适应 */
-  sizeAll();
+  fitCanvases();
   newGame(G.diff);
 }
 

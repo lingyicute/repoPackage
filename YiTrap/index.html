@@ -373,7 +373,6 @@
       contain: layout style;
     }
     .hex:focus-visible { outline: none; z-index: 4; }
-    .hex:focus-visible .hex-shape { stroke: var(--primary); stroke-width: 5.5; }
     .hex-svg {
       display: block;
       width: 93%;
@@ -472,6 +471,12 @@
       stroke-width: 4.5;
       stroke-dasharray: none;
       fill: color-mix(in srgb, var(--error) 35%, var(--hex-edge));
+    }
+
+    #hexBoard .hex:focus-visible .hex-shape {
+      stroke: var(--primary);
+      stroke-dasharray: none;
+      stroke-width: 5.5;
     }
 
     /* Cat Entity */
@@ -1299,12 +1304,12 @@
         return prefixes;
       }
 
-      function chooseCatMove(n, blocked, catIdx, ai, rnd = Math.random) {
+      function chooseCatMove(n, blocked, catIdx, ai, rnd = Math.random, paths) {
         const nb = hexNeighborsTable(n);
         const cand = nb[catIdx].filter(v => !blocked[v]);
         if (cand.length === 0) return -1;
 
-        const { dist, ways } = bfsFromEdges(n, blocked);
+        const { dist, ways } = paths ?? bfsFromEdges(n, blocked);
         let minDist = INF;
         for (const m of cand) {
           if (dist[m] < minDist) minDist = dist[m];
@@ -1404,19 +1409,48 @@
         return bestList[(rnd() * bestList.length) | 0];
       }
 
+      function enclosedHint(nb, blocked, cat) {
+        // 以猫为根。若子树不能绕过 u 回到祖先，封住 u 就能一并隔离整棵子树。
+        const order = new Int32Array(nb.length);
+        const low = new Int32Array(nb.length);
+        let clock = 0, best = -1, bestScore = -1;
+        function visit(u, parent) {
+          order[u] = low[u] = ++clock;
+          let cut = 0;
+          for (const v of nb[u]) {
+            if (blocked[v] || v === parent) continue;
+            if (order[v]) {
+              low[u] = Math.min(low[u], order[v]);
+            } else {
+              visit(v, u);
+              low[u] = Math.min(low[u], low[v]);
+              if (low[v] >= order[u]) cut += clock - order[v] + 1;
+            }
+          }
+          if (u === cat) return;
+          // 每次封锁都少一格；额外隔离格数相同时，先选邻格，再选编号较小的格子。
+          const score = cut * 2 + Number(nb[cat].includes(u));
+          if (score > bestScore || (score === bestScore && u < best)) {
+            bestScore = score;
+            best = u;
+          }
+        }
+        visit(cat, -1);
+        return best;
+      }
+
       function computeHint(state) {
         const { n, blocked, cat } = state;
         const N = n * n;
         const nb = hexNeighborsTable(n);
-        const before = bfsFromEdges(n, blocked);
-        const enclosed = before.dist[cat] >= INF;
-
         const moves = nb[cat].filter(v => !blocked[v]);
-        if (moves.length === 1) return moves[0];
+        if (moves.length <= 1) return moves[0] ?? -1;
+        const before = bfsFromEdges(n, blocked);
+        if (before.dist[cat] >= INF) return enclosedHint(nb, blocked, cat);
 
         // 分别统计各最短首步的路径，保留原来按最强首步评分的规则。
         const routes = [];
-        if (!enclosed && before.ways[cat] < MAX_WAYS) {
+        if (before.ways[cat] < MAX_WAYS) {
           for (const m of moves) {
             if (before.dist[m] === before.dist[cat] - 1) {
               routes.push([m, shortestPrefixes(nb, before.dist, m)]);
@@ -1431,34 +1465,27 @@
           blocked[idx] = 1;
 
           let score = 0;
-          if (enclosed) {
-            // 已封锁出口：尽量缩小连通口袋，优先贴近小猫封堵
+          let minChildDist = before.dist[cat] - 1;
+          let maxChildWays = 0;
+          for (const [m, prefixes] of routes) {
+            const lost = (prefixes.get(idx) || 0) * before.ways[idx];
+            maxChildWays = Math.max(maxChildWays, before.ways[m] - lost);
+          }
+          // 所有最短首步都失效或路径数已截断，才重新搜索绕路。
+          if (!maxChildWays) {
+            const after = bfsFromEdges(n, blocked);
+            minChildDist = after.dist[cat] - 1;
+            for (const m of moves) {
+              if (after.dist[m] === minChildDist) maxChildWays = Math.max(maxChildWays, after.ways[m]);
+            }
+          }
+          if (!maxChildWays) {
             const pocket = catPocketSize(n, blocked, cat);
-            const isAdj = nb[cat].includes(idx) ? 1 : 0;
-            score = -pocket * 1000 + isAdj * 200;
+            score = 1e11 - pocket * 100;
           } else {
-            let minChildDist = before.dist[cat] - 1;
-            let maxChildWays = 0;
-            for (const [m, prefixes] of routes) {
-              const lost = (prefixes.get(idx) || 0) * before.ways[idx];
-              maxChildWays = Math.max(maxChildWays, before.ways[m] - lost);
-            }
-            // 所有最短首步都失效或路径数已截断，才重新搜索绕路。
-            if (!maxChildWays) {
-              const after = bfsFromEdges(n, blocked);
-              minChildDist = after.dist[cat] - 1;
-              for (const m of moves) {
-                if (after.dist[m] === minChildDist) maxChildWays = Math.max(maxChildWays, after.ways[m]);
-              }
-            }
-            if (!maxChildWays) {
-              const pocket = catPocketSize(n, blocked, cat);
-              score = 1e11 - pocket * 100;
-            } else {
-              const isAdj = nb[cat].includes(idx) ? 1 : 0;
-              const isEdge = isEdgeCell((idx / n) | 0, idx % n, n) ? 1 : 0;
-              score = minChildDist * 100000 - Math.min(maxChildWays, 9999) * 12 + isAdj * 40 - isEdge * 5;
-            }
+            const isAdj = nb[cat].includes(idx) ? 1 : 0;
+            const isEdge = isEdgeCell((idx / n) | 0, idx % n, n) ? 1 : 0;
+            score = minChildDist * 100000 - Math.min(maxChildWays, 9999) * 12 + isAdj * 40 - isEdge * 5;
           }
 
           blocked[idx] = 0;
@@ -1486,14 +1513,15 @@
         state.blocked[idx] = 1;
         state.moves++;
 
-        const catCand = hexNeighborsTable(state.n)[state.cat].filter(v => !state.blocked[v]);
-        if (catCand.length === 0) {
+        if (!openDegree(state.n, state.blocked, state.cat)) {
           state.over = true;
           state.won = true;
           return { result: 'win', movedTo: -1, sealedNow: hadExit };
         }
 
-        const nextCat = chooseCatMove(state.n, state.blocked, state.cat, state.board.ai, rnd);
+        // 猫移动不改变封锁格，选步与落点距离共用同一次搜索。
+        const paths = bfsFromEdges(state.n, state.blocked);
+        const nextCat = chooseCatMove(state.n, state.blocked, state.cat, state.board.ai, rnd, paths);
         state.prevCat = state.cat;
         state.cat = nextCat;
 
@@ -1505,12 +1533,11 @@
           return { result: 'escape', movedTo: nextCat };
         }
 
-        const afterCatBfs = bfsFromEdges(state.n, state.blocked);
         return {
           result: 'continue',
           movedTo: nextCat,
-          catDist: afterCatBfs.dist[state.cat],
-          sealedNow: hadExit && afterCatBfs.dist[state.cat] >= INF
+          catDist: paths.dist[state.cat],
+          sealedNow: hadExit && paths.dist[state.cat] >= INF
         };
       }
 
@@ -1709,6 +1736,8 @@
           if (!AC) return null;
           try { audioCtx = new AC({ latencyHint: 'interactive' }); }
           catch (_) { try { audioCtx = new AC(); } catch (_) { return null; } }
+        }
+        if (!audioMaster) {
           audioMaster = audioCtx.createGain();
           audioMaster.gain.value = 0.85;
           audioMaster.connect(audioCtx.destination);
@@ -1830,6 +1859,7 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'hex' + (edge ? ' is-edge' : '');
+            btn.tabIndex = idx === G.state.cat ? 0 : -1;
             btn.dataset.idx = String(idx);
             btn.dataset.r = String(r);
             btn.dataset.c = String(c);
@@ -1884,7 +1914,7 @@
           const paw = idx === s.prevCat && !blocked && !isCat;
           const hint = idx === hintIdx;
           const exit = idx === s.escapedExit;
-          const key = (blocked ? 1 : 0) | (fixed ? 2 : 0) | (isCat ? 4 : 0) | (isOpen ? 8 : 0) | (paw ? 16 : 0) | (hint ? 32 : 0) | (exit ? 64 : 0);
+          const key = (blocked ? 1 : 0) | (fixed ? 2 : 0) | (isCat ? 4 : 0) | (isOpen ? 8 : 0) | (paw ? 16 : 0) | (hint ? 32 : 0) | (exit ? 64 : 0) | (isCat && s.over ? 128 : 0);
           if (cellKeys[idx] === key) continue;
           cellKeys[idx] = key;
 
@@ -1900,7 +1930,7 @@
 
           const stateLabel = isCat ? '小猫当前位置' : (blocked ? (fixed ? '初始路障' : '已封锁') : (isEdgeCell(r, c, n) ? '边界出口空地' : '空地'));
           el.setAttribute('aria-label', `第 ${r + 1} 行第 ${c + 1} 列，${stateLabel}`);
-          el.setAttribute('aria-disabled', String(!isOpen && !isCat));
+          el.setAttribute('aria-disabled', String(s.over || blocked));
         }
 
         const cr = (s.cat / n) | 0, cc = s.cat % n;
@@ -1908,9 +1938,6 @@
         catEl.style.setProperty('--col', String(cc));
         catEl.style.setProperty('--odd', String(cr & 1));
 
-        const { dist } = bfsFromEdges(n, s.blocked);
-        const d = dist[s.cat];
-        catEl.classList.toggle('mood-cornered', !s.over && d >= INF);
         catEl.classList.toggle('is-trapped', s.over && s.won);
         catEl.classList.toggle('is-escaped', s.over && !s.won);
       }
@@ -1966,7 +1993,7 @@
       }
 
       let prevVal1 = '';
-      function renderHUD() {
+      function renderHUD(catDist) {
         const s = G.state;
         const m = MODES[G.mode];
         const isEndless = G.mode === 'endless';
@@ -2001,12 +2028,9 @@
         }
 
         // Info row
-        let blockedTotal = 0;
-        for (let i = 0; i < s.blocked.length; i++) if (s.blocked[i]) blockedTotal++;
-        $('#blockedCount').textContent = String(blockedTotal - s.board.fixed.length);
-
-        const { dist } = bfsFromEdges(s.n, s.blocked);
-        const d = dist[s.cat];
+        $('#blockedCount').textContent = String(s.moves);
+        const d = s.over ? 0 : (catDist ?? bfsFromEdges(s.n, s.blocked).dist[s.cat]);
+        catEl.classList.toggle('mood-cornered', !s.over && d >= INF);
         const distWrap = $('#distWrap');
         const pill = $('#statusPill');
 
@@ -2143,6 +2167,33 @@
         startNewGame('endless', { level: G.endlessLevel + 1, score: G.endlessScore, traps: G.endlessTraps });
       }
 
+      // 从当前局面反推每次落子。保留可撤销的后缀，不让损坏的旧记录影响续局。
+      function restoreHistory(state, history) {
+        if (!Array.isArray(history) || state.over) return [];
+        const { n, fixedMap } = state;
+        const nb = hexNeighborsTable(n);
+        const blocked = state.blocked.slice();
+        let { cat, prevCat, moves } = state;
+        let i = history.length;
+        while (i && moves > 0) {
+          const snap = history[i - 1];
+          if (!snap || snap.moves !== moves - 1 || snap.cat !== prevCat) break;
+          const { idx } = snap;
+          if (!Number.isInteger(idx) || !blocked[idx] || fixedMap[idx]) break;
+          if (blocked[cat] || blocked[prevCat] || !nb[prevCat]?.includes(cat)) break;
+          if (isEdgeCell((prevCat / n) | 0, prevCat % n, n)) break;
+          blocked[idx] = 0;
+          if (moves === 1) {
+            if (snap.prevCat !== -1 || prevCat !== state.board.catStart) break;
+          } else if (!nb[prevCat].includes(snap.prevCat) || blocked[snap.prevCat]) break;
+          cat = prevCat;
+          prevCat = snap.prevCat;
+          moves--;
+          i--;
+        }
+        return history.slice(i);
+      }
+
       function restoreOrStart() {
         const saved = loadJSON(STORAGE.save, null);
         if (saved && MODES[saved.mode] && Number.isInteger(saved.seed)) {
@@ -2158,10 +2209,10 @@
             }
             if (Number.isInteger(saved.cat) && saved.cat >= 0 && saved.cat < N) state.cat = saved.cat;
             if (Number.isInteger(saved.prevCat) && saved.prevCat >= -1 && saved.prevCat < N) state.prevCat = saved.prevCat;
-            if (Array.isArray(saved.history)) state.history = saved.history;
-            state.moves = saved.moves || 0;
+            state.moves = state.blocked.reduce((sum, cell) => sum + cell, 0) - board.fixed.length;
             state.over = !!saved.over;
             state.won = !!saved.won;
+            state.history = restoreHistory(state, saved.history);
             state.escapedExit = Number.isInteger(saved.escapedExit) ? saved.escapedExit : -1;
 
             G = {
@@ -2175,15 +2226,13 @@
             lastSave = JSON.stringify(saved);
             elapsedMs = saved.elapsedMs || 0;
             timerStarted = (state.moves > 0 || elapsedMs > 0) && !state.over;
-            buildBoardDOM();
-            renderHUD();
-            if (state.over) {
-              // 之前结束但未开始下一局：直接重新开新局比卡在旧结算更好，或轻提示
-              if (canAdvance()) {
-                advanceEndless();
-              } else {
-                startNewGame(prefs.mode || saved.mode);
-              }
+            if (canAdvance()) {
+              advanceEndless();
+            } else if (state.over) {
+              startNewGame(prefs.mode || saved.mode);
+            } else {
+              buildBoardDOM();
+              renderHUD();
             }
             return;
           } catch (_) {}
@@ -2222,14 +2271,11 @@
         }
 
         syncBoardDOM();
-        renderHUD();
+        if (res.result === 'win') return onWin();
+        renderHUD(res.catDist);
         persistGame();
-
-        if (res.result === 'win') {
-          onWin();
-        } else if (res.result === 'escape') {
-          onEscape();
-        } else if (res.sealedNow) {
+        if (res.result === 'escape') return onEscape();
+        if (res.sealedNow) {
           sfxSealed();
           toast('出口已全部封锁！继续收缩包围圈吧');
         }
@@ -2339,8 +2385,6 @@
           if (recScore) bests.endless.bestScore = G.endlessScore;
           if (G.endlessLevel > (bests.endless.bestLevel || 0)) bests.endless.bestLevel = G.endlessLevel;
           saveJSON(STORAGE.best, bests);
-          renderHUD();
-          persistGame();
 
           resultTimer = setTimeout(() => showDialog({
             icon: ICON_FAIL,
@@ -2553,6 +2597,11 @@
 
       function toggleSound() {
         prefs.sound = !prefs.sound;
+        // 已排程的音符留在旧总线上，重新开启时不再播放。
+        if (!prefs.sound && audioMaster) {
+          audioMaster.disconnect();
+          audioMaster = null;
+        }
         saveJSON(STORAGE.prefs, prefs);
         syncSoundUI();
         if (prefs.sound) sfxBlock();
@@ -2598,6 +2647,15 @@
           const btn = e.target.closest('.hex');
           if (!btn) return;
           handleHexClick(+btn.dataset.idx);
+        });
+
+        // Tab 只停一次，返回棋盘时回到上次聚焦的格子。
+        $('#hexBoard').addEventListener('focusin', e => {
+          const cell = e.target.closest('.hex');
+          if (!cell || cell.tabIndex === 0) return;
+          const prev = e.currentTarget.querySelector('.hex[tabindex="0"]');
+          if (prev) prev.tabIndex = -1;
+          cell.tabIndex = 0;
         });
 
         // 棋盘方向键焦点移动

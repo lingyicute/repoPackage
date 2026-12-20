@@ -1090,3 +1090,75 @@ test('board grid paths survive movement but refresh for skin and size changes', 
     return [moved / cells, changed / cells, paths.size / cells];
   }), [1, 2, 3]);
 });
+
+test('restarting clears the previous game toast and its live region', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const {G, finishClear, newGame} = __YT;
+    G.status = 'clearing'; G.cur = null; G.clear = {rows: [13], t: 0};
+    finishClear();
+    const toast = document.getElementById('toast');
+    const shown = toast.classList.contains('show');
+    newGame();
+    return [shown, toast.classList.contains('show'), toast.textContent];
+  }), [true, false, '']);
+});
+
+test('system theme changes apply until the player chooses a theme', async () => {
+  async function systemTheme(colorScheme) {
+    await page.evaluate(() => {
+      const media = matchMedia('(prefers-color-scheme: dark)');
+      window.schemeChanged = new Promise(resolve => media.addEventListener('change', () => resolve(), {once: true}));
+    });
+    await page.emulateMedia({colorScheme});
+    await page.evaluate(() => window.schemeChanged);
+    return page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('yitetris.theme')]);
+  }
+  assert.deepEqual(await systemTheme('dark'), ['dark', null]);
+  await page.locator('#themeBtn').click();
+  await systemTheme('light');
+  assert.deepEqual(await systemTheme('dark'), ['light', '"light"']);
+});
+
+test('collision agrees with occupied matrix cells across walls, ceiling, floor and blocks', async () => {
+  assert.equal(await page.evaluate(() => {
+    const {G, SHAPES, CONST: {ROWS, COLS}, collide} = __YT;
+    G.board[0][5] = 'T'; G.board[7][2] = 'I'; G.board[ROWS - 1][COLS - 1] = 'O';
+    for (const [type, rotations] of Object.entries(SHAPES)) {
+      for (const [rot, matrix] of rotations.entries()) {
+        for (let y = -matrix.length; y <= ROWS; y++) {
+          for (let x = -matrix.length; x <= COLS; x++) {
+            const blocked = matrix.some((row, r) => row.some((cell, c) => cell &&
+              (x + c < 0 || x + c >= COLS || y + r >= ROWS || G.board[y + r]?.[x + c])));
+            if (collide(type, rot, x, y) !== blocked) return {type, rot, x, y};
+          }
+        }
+      }
+    }
+    return null;
+  }), null);
+});
+
+test('a vertical I can complete separated rows at both ends of the piece', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const {G, CONST: {ROWS}, hardDrop, finishClear} = __YT;
+    G.cur = {type: 'I', rot: 1, x: -2, y: 0};
+    for (const y of [ROWS - 4, ROWS - 1]) G.board[y].fill('J', 1);
+    hardDrop();
+    const rows = G.clear.rows.map(y => ROWS - y);
+    finishClear();
+    return [rows, G.lines, G.board.slice(-2).map(row => row[0])];
+  }), [[4, 1], 2, ['I', 'I']]);
+});
+
+test('initialization paints the board and previews only after spawning', async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const paints = {board: 0, holdCv: 0, nextCv: 0};
+    for (const id of Object.keys(paints)) {
+      const ctx = document.getElementById(id).getContext('2d');
+      const clear = ctx.clearRect.bind(ctx);
+      ctx.clearRect = (...args) => { paints[id]++; clear(...args); };
+    }
+    __YT.init();
+    return paints;
+  }), {board: 1, holdCv: 1, nextCv: 1});
+});
