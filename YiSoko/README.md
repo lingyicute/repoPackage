@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-orange.svg" alt="License: AGPL-3.0"></a>
-  <a href="index.html"><img src="https://img.shields.io/badge/Single%20File-about%2096%20KB-blue" alt="Single File about 96 KB"></a>
+  <a href="index.html"><img src="https://img.shields.io/badge/Single%20File-about%20115%20KB-blue" alt="Single File about 115 KB"></a>
   <a href="https://github.com/lingyicute/YiSoko"><img src="https://img.shields.io/badge/Dependencies-Zero-brightgreen" alt="Zero Dependencies"></a>
   <a href="https://github.com/lingyicute/YiSoko"><img src="https://img.shields.io/badge/Ads%20%26%20Trackers-Zero-brightgreen" alt="No Ads No Tracking"></a>
   <a href="https://github.com/lingyicute/YiSoko"><img src="https://img.shields.io/github/stars/lingyicute/YiSoko?style=flat&color=yellow" alt="GitHub Stars"></a>
@@ -43,7 +43,7 @@ Sokoban games tend to ship either a fixed handful of hand-made levels you finish
   - Levels are generated **backwards** (see below), so a solution is known by construction — and it is replayed and verified before the level is shown.
   - Never a dead-end opening, never a "sorry, this one is impossible".
 - **🎯 Four Difficulties, Split by Box Count**
-  - **简单 Easy** 2 boxes · 7×7 · **中等 Medium** 3 boxes · 8×8 · **困难 Hard** 5 boxes · 9×9 · **专家 Expert** 7 boxes · 10×10.
+  - **简单 Easy** 2 boxes · 7×7 · **中等 Medium** 3 boxes · 7×7 · **困难 Hard** 5 boxes · 7×7 · **专家 Expert** 7 boxes · 8×8.
   - Typical shortest solutions grow from ~5–13 pushes (Easy) to ~25–40 pushes (Expert).
   - The last difficulty you played is remembered.
 - **🙂 A Solid-Circle Smiley for a Porter**
@@ -55,9 +55,9 @@ Sokoban games tend to ship either a fixed handful of hand-made levels you finish
 - **🧠 Helpful, Not Hand-Holding**
   - **Unlimited undo** (`Z`), **restart** the same level (`R`), or roll a **new one** (`N`).
   - **3 hints per level**: an A\* solver computes the next push from *your current position* and puts an arrow on the box.
-  - **Deadlock warning**: the moment a box is frozen in a corner or against a wall, the game tells you so you can undo instead of pushing on in vain.
+  - **Deadlock warning**: when a box is frozen in a corner, against a wall, or by other boxes, or when no push can get a box off a dead square, the game tells you so you can undo instead of pushing on in vain.
 - **📊 Records**
-  - **Fewest moves per difficulty** plus a solved counter, shown above the board and in the "How to play & records" dialog.
+  - **Fewest moves per difficulty** plus a solved counter: the current difficulty's best is shown above the board, and the full per-difficulty table lives in the "How to play & records" dialog.
   - A **"new record"** callout on the result screen, and a button to wipe all records.
   - The timer starts on your first move and pauses while the tab is hidden.
 - **🎨 Material You & Polished Design**
@@ -82,11 +82,11 @@ Instead of scattering boxes and checking afterwards, the generator **plays the g
 
 ### 2. A Solver That Answers From Wherever You Are
 
-Hints can't just replay the generator's solution once you have wandered off it, so YiSoko ships a real solver: a **push-level, weighted A\*** over `(box positions, normalised player region)`. The heuristic is the precomputed **push distance from every cell to the nearest goal** (computed by a reverse BFS), which doubles as a **dead-square map**: cells from which a box can never be delivered are pruned immediately. The search runs in ~14 ms slices between animation frames, so the page never freezes — even on a 7-box Expert board.
+Hints can't just replay the generator's solution once you have wandered off it, so YiSoko ships a real solver: a **push-level, weighted A\*** over `(box positions, normalised player region)`. The heuristic is a **minimum-cost matching of boxes to distinct goals**, using precomputed per-goal push distances (reverse BFS). A separate nearest-goal push-distance map serves as a **dead-square map**: cells from which a box can never reach any goal are pruned immediately. The search runs in ~14 ms slices, yielding to the event loop between slices, so the page never freezes — even on a 7-box Expert board.
 
 ### 3. Deadlocks Detected the Moment They Happen
 
-Besides dead squares, YiSoko recognises **freeze deadlocks**: a box that cannot move along either axis because of walls, dead squares, or other boxes that are themselves frozen. Everything that is still on the generator's solution path is covered by tests to never be flagged, so the warning has no false alarms.
+Besides dead squares, YiSoko recognises **freeze deadlocks** (a box that cannot move along either axis because of walls, dead squares, or other boxes that are themselves frozen), positions where the player can no longer reach a box to push into a non-dead cell, and boards where the boxes can no longer be matched one-to-one with the goals. Tests cover every position along the generator's solution path — and the solver's own solutions — to ensure they are never flagged, so the warning has no false alarms.
 
 ### 4. Zero-Dependency, Zero-Network Architecture
 
@@ -154,7 +154,7 @@ There is no bundler and no dependency to install: `index.html` *is* the artifact
 
 ### Regenerating the embedded font subset
 
-The page embeds a ~43 KB subset (about 360 glyphs) of the 1.25 MB "Nebulove" typeface instead of linking it from a CDN, which is what keeps the "zero network requests" promise. When you add or change **user-visible text**, regenerate the subset — otherwise the new characters are simply not in the font and fall back to a system font:
+The page embeds a ~44 KB subset (about 370 glyphs) of the 1.25 MB "Nebulove" typeface instead of linking it from a CDN, which is what keeps the "zero network requests" promise. When you add or change **user-visible text**, regenerate the subset — otherwise the new characters are simply not in the font and fall back to a system font:
 
 ```bash
 pip install fonttools brotli
@@ -165,8 +165,9 @@ python3 scripts/subset_font.py --all-text          # conservative mode: keep eve
 python3 scripts/subset_font.py --extra-chars glyphs.txt   # add characters from a text file
 ```
 
-- The script downloads the source typeface from the [Nebulove](https://github.com/lingyicute/Nebulove) repository (or use `--ttf` to point at a local copy), and by default only collects text that is actually rendered — comments, CSS and script-internal text are ignored.
+- The script downloads the source typeface from the [Nebulove](https://github.com/lingyicute/Nebulove) repository (or use `--ttf` to point at a local copy). By default it drops HTML comments, `<style>` blocks and JavaScript comments, while script string contents still count because user-visible UI text lives in them.
 - It is **idempotent**: re-running it on an unchanged page produces no diff, and it replaces the previously generated comment block rather than stacking a new one.
+- The [Font Subset workflow](.github/workflows/subset.yml) runs the same script on pushes to `main` that touch `index.html`, the script, or the workflow itself (and when run manually), and commits only when the glyph set actually changes.
 
 <br>
 
