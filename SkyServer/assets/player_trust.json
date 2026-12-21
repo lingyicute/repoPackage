@@ -1,0 +1,130 @@
+{
+  "trust_tier_defs": [
+    {
+      "id": "player:1",
+      "tier": 1,
+      "xp": 0,
+      "greeting": "",
+      "tier_up": "",
+      "ability_name": "",
+      "tier_npc": "",
+      "tier_personality": "",
+      "tier_type": "player",
+      "required_quests": []
+    },
+    {
+      "id": "player:2",
+      "tier": 2,
+      "xp": 200,
+      "greeting": "",
+      "tier_up": "",
+      "ability_name": "",
+      "tier_npc": "",
+      "tier_personality": "",
+      "tier_type": "player",
+      "required_quests": []
+    },
+    {
+      "id": "player:3",
+      "tier": 3,
+      "xp": 600,
+      "greeting": "",
+      "tier_up": "",
+      "ability_name": "",
+      "tier_npc": "",
+      "tier_personality": "",
+      "tier_type": "player",
+      "required_quests": []
+    },
+    {
+      "id": "player:4",
+      "tier": 4,
+      "xp": 1200,
+      "greeting": "",
+      "tier_up": "",
+      "ability_name": "",
+      "tier_npc": "",
+      "tier_personality": "",
+      "tier_type": "player",
+      "required_quests": []
+    },
+    {
+      "id": "player:5",
+      "tier": 5,
+      "xp": 2000,
+      "greeting": "",
+      "tier_up": "",
+      "ability_name": "",
+      "tier_npc": "",
+      "tier_personality": "",
+      "tier_type": "player",
+      "required_quests": []
+    },
+    {
+      "id": "player:6",
+      "tier": 6,
+      "xp": 3000,
+      "greeting": "",
+      "tier_up": "",
+      "ability_name": "",
+      "tier_npc": "",
+      "tier_personality": "",
+      "tier_type": "player",
+      "required_quests": []
+    },
+    {
+      "id": "player:7",
+      "tier": 7,
+      "xp": 4600,
+      "greeting": "",
+      "tier_up": "",
+      "ability_name": "",
+      "tier_npc": "",
+      "tier_personality": "",
+      "tier_type": "player",
+      "required_quests": []
+    }
+  ],
+  "trust_activity_defs": [
+    {
+      "trust_activity": "gameroom_eden_run",
+      "type": "player",
+      "activity_group": "player_eden_run_symmetric",
+      "trust_delta": 100,
+      "party_type": "gameroom",
+      "validation_level": ""
+    },
+    {
+      "trust_activity": "player_daily_quest",
+      "type": "player",
+      "activity_group": "player_interaction",
+      "trust_delta": 6,
+      "party_type": "party",
+      "validation_level": ""
+    },
+    {
+      "trust_activity": "player_heart_gift",
+      "type": "player",
+      "activity_group": "player_gift",
+      "trust_delta": 100,
+      "party_type": "pair",
+      "validation_level": ""
+    },
+    {
+      "trust_activity": "player_light",
+      "type": "player",
+      "activity_group": "player_gift",
+      "trust_delta": 20,
+      "party_type": "pair",
+      "validation_level": ""
+    },
+    {
+      "trust_activity": "player_unlock",
+      "type": "player",
+      "activity_group": "player_unlock",
+      "trust_delta": 200,
+      "party_type": "pair",
+      "validation_level": ""
+    }
+  ]
+}

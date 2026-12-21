@@ -1,0 +1,47 @@
+name: Publish SkyUpdater info
+on:
+  workflow_run:
+    workflows: ['Patch client APK']
+    types: [completed]
+    branches: [main]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: sky-info
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Publish verified run manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          name="updater-info-$ATTEMPT"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?name=$name" --jq .total_count)
+          if [[ $count == 0 ]]; then
+            echo '没有可分发的签名构建。'
+            exit 0
+          fi
+          gh run download "$RUN" -n "$name" -D "$RUNNER_TEMP/manifest"
+          file="$RUNNER_TEMP/manifest/info"
+          read -r stamp rest < "$file"
+          [[ $stamp =~ ^[1-9][0-9]{9}$ ]]
+          if [[ -f updater/info ]]; then
+            read -r previous rest < updater/info
+            [[ $previous < $stamp ]] || exit 0
+          fi
+          install -Dm644 "$file" updater/info
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f updater/info
+          git commit -m "chore: 更新安装清单 $stamp"
+          git push origin HEAD:main

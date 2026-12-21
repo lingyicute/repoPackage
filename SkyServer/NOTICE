@@ -1,0 +1,14 @@
+Third-party code
+================
+
+room/ is originally derived from XYSKY-UDP (that-sky-project, commit
+d38cb30458585cb391b6d5b2fa0aebf7087ed8af).
+
+Dependencies:
+  - ws (MIT): WebSocket server
+
+Project code is licensed under AGPL-3.0; see LICENSE.
+
+Bundled font: Nebulove, Copyright (C) 2026 lingyicute.
+Source: https://github.com/lingyicute/Nebulove (2f614508b5b62391f04e521e9097e9441d64f9af)
+Non-commercial project embedding only; see assets/nebulove/LICENSE.
