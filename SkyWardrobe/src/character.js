@@ -64,7 +64,14 @@ export class Character {
   // 选回当前穿搭也要让在途的换装请求失效。
   cancelWear(slot) {
     if (!slot) this.actToken++;
-    for (const key of slot ? [slot] : SLOT_ORDER) this.tokens[key] = (this.tokens[key] ?? 0) + 1;
+    for (const key of slot ? [slot] : SLOT_ORDER) {
+      this.tokens[key] = (this.tokens[key] ?? 0) + 1;
+      const item = this.parts.get(key)?.item;
+      if (item) {
+        retryTexture(item.diffuse);
+        retryTexture(item.light);
+      }
+    }
   }
 
   /**
@@ -121,16 +128,9 @@ export class Character {
     const before = this.parts.size;
     const requests = SLOT_ORDER.map((slot) => {
       const item = worn[slot];
-      if (item && !item.none) {
-        if (this.parts.get(slot)?.item !== item) return this.wear(slot, item);
-        // 保留未变的网格，仍要取消在途替换，并重试上下文恢复失败的贴图。
-        this.cancelWear(slot);
-        retryTexture(item.diffuse);
-        retryTexture(item.light);
-        return true;
-      }
+      if (!item || item.none) this.#unmount(slot);
+      else if (this.parts.get(slot)?.item !== item) return this.wear(slot, item);
       this.cancelWear(slot);
-      this.#unmount(slot);
       return true;
     });
     if (this.parts.size !== before) this.#refresh();

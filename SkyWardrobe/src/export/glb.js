@@ -1,6 +1,6 @@
 // 带骨骼的 GLB：顶点保持游戏原始坐标系，绑定姿势 = 部件本身的绑定姿势，骨骼层级用 MMD 基础骨架（腰/上半身/首/頭/手/足…）
 // 加上光遇的附加骨骼，导进 Blender 可以直接摆姿势。
-import { floats, loadParts, loadRig, invert, multiply, translation, concat, download, srgbToLinear } from './common.js';
+import { floats, loadParts, loadRig, invert, multiply, translation, download, srgbToLinear } from './common.js';
 import { MODEL_SCALE } from '../config.js';
 import { buildSkeleton } from './skeleton.js';
 
@@ -19,7 +19,7 @@ class GlbWriter {
   length = 0;
 
   #view(bytes) {
-    // 快照中的数据不再修改，保留字节视图，最后合并文件时才复制。
+    // 快照中的数据不再修改，保留字节视图，直接交给 Blob。
     const buf = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const padding = pad4(buf.length) - buf.length;
     this.json.bufferViews.push({ buffer: 0, byteOffset: this.length, byteLength: bytes.byteLength });
@@ -75,7 +75,7 @@ class GlbWriter {
     head.setUint32(12, jsonPadded.length, true); head.setUint32(16, 0x4e4f534a, true);
     const binHead = new DataView(new ArrayBuffer(8));
     binHead.setUint32(0, this.length, true); binHead.setUint32(4, 0x004e4942, true);
-    return concat([new Uint8Array(head.buffer), jsonPadded, new Uint8Array(binHead.buffer), ...this.chunks]);
+    return [head, jsonPadded, binHead, ...this.chunks];
   }
 }
 

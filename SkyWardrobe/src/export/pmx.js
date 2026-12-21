@@ -1,6 +1,6 @@
 // MMD PMX 2.0（zip：model.pmx + 贴图 PNG）。顶点 = 绑定姿势，骨架同 GLB，权重一律写 BDEF4
 // （mmd_tools 对 BDEF1/BDEF2 的读取和规范有出入，统一用 BDEF4 最稳）。
-import { bakePart, loadParts, loadRig, zip, download } from './common.js';
+import { bakePart, loadParts, loadRig, zipChunks, download } from './common.js';
 import { buildSkeleton } from './skeleton.js';
 
 function writer(initial = 65536) {
@@ -48,7 +48,8 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   const textureFiles = new Map(); // texture → 文件名
   const materials = [];
   const materialOf = new Map();
-  const baked = [];
+  const ordered = [];
+  let vertexCount = 0, indexCount = 0;
   for (const { mesh, mat: m, png } of parts) {
     let file = null;
     if (png) {
@@ -58,20 +59,21 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
     const key = (file ?? '') + '|' + m.color.join(',') + '|' + (m.transparent ? m.opacity : 1);
     if (!materialOf.has(key)) {
       materialOf.set(key, materials.length);
-      materials.push({ name: 'mat_' + materials.length, color: m.color, alpha: m.transparent ? m.opacity : 1, file, tris: 0 });
+      materials.push({ name: 'mat_' + materials.length, color: m.color, alpha: m.transparent ? m.opacity : 1, file, indexCount: 0 });
     }
     const mat = materialOf.get(key);
-    baked.push({ mesh, mat, b: bakePart(mesh, null, liftY) });
+    const { index, attributes } = mesh.geometry;
+    materials[mat].indexCount += index.count;
+    vertexCount += attributes.position.count;
+    indexCount += index.count;
+    ordered.push({ mesh, mat });
   }
-  baked.sort((a, b) => a.mat - b.mat);
-  for (const p of baked) materials[p.mat].tris += p.b.idx.length / 3;
+  ordered.sort((a, b) => a.mat - b.mat);
 
-  const vertexCount = baked.reduce((n, p) => n + p.b.count, 0);
   // 面索引是无符号数，按合并后的顶点总数选宽度。
   const vertexBytes = vertexCount <= 65536 ? 2 : 4;
   // 骨骼索引有符号，-1 表示没有父骨。计入 IK 和附加骨骼后再选宽度。
   const boneBytes = bones.length <= 128 ? 1 : bones.length <= 32768 ? 2 : 4;
-  const indexCount = baked.reduce((n, p) => n + p.b.idx.length, 0);
   // BDEF4 每顶点 12 个浮点数、1 个类型字节、4 个骨骼索引和 1 个边缘倍率。
   // 给骨架和材质等预留 16 KiB，不够时 writer 仍会扩容。
   const vertexStride = 53 + 4 * boneBytes;
@@ -89,7 +91,9 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   w.u32(vertexCount);
   const base = [];
   let offset = 0;
-  for (const { mesh, b } of baked) {
+  // 按部件烘焙并写入，面索引仍从原网格读取，不保留整套顶点副本。
+  for (const { mesh } of ordered) {
+    const b = bakePart(mesh, null, liftY);
     base.push(offset);
     offset += b.count;
     const bi = mesh.geometry.getAttribute('boneIndices')?.array;
@@ -125,8 +129,8 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
 
   // 面
   w.u32(indexCount);
-  baked.forEach(({ b }, k) => {
-    const off = base[k], idx = b.idx;
+  ordered.forEach(({ mesh }, k) => {
+    const off = base[k], idx = mesh.geometry.index.array;
     for (let j = 0; j < idx.length; j++) vertexIndex(off + idx[j]);
   });
 
@@ -148,7 +152,7 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
     w.u32(0xffffffff); w.u8(0);                 // 无球面贴图
     w.u8(1); w.u8(1);                           // 共享 toon 1
     w.str('');
-    w.u32(m.tris * 3);
+    w.u32(m.indexCount);
   }
 
   // 骨骼
@@ -177,5 +181,5 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   w.u32(0); w.u32(0);                           // 刚体 / 约束
 
   const files = [{ name: 'model.pmx', data: w.out() }, ...[...textureFiles.values()].map((t) => ({ name: t.file, data: t.data }))];
-  download(zip(files), 'sky-outfit-pmx.zip', 'application/zip');
+  download(zipChunks(files), 'sky-outfit-pmx.zip', 'application/zip');
 }

@@ -136,19 +136,32 @@ async function bitmapToPng(bmp) {
 
 /** 贴图转 PNG 字节。.png 资源直接取原文件，webp 走 canvas 转一次 */
 const pngCache = new Map();
+const PNG_HEADER = [137, 80, 78, 71, 13, 10, 26, 10];
+const PNG_END = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]; // IEND
+
 function texturePng(tex) {
   const rel = tex.userData?.url;
   if (!rel) return Promise.resolve(null);
-  if (!pngCache.has(rel)) {
+  // null 标记失败项：重试时绕过浏览器和 Service Worker 中可能损坏的副本。
+  const cached = pngCache.get(rel);
+  if (!cached) {
     const p = (async () => {
-      const res = await fetch(assetUrl(rel));
+      const res = await fetch(assetUrl(rel), { cache: cached === null ? 'reload' : 'default' });
       if (!res.ok) throw new Error(`贴图加载失败 ${res.status}: ${rel}`);
+      // 以流水线生成的扩展名为准。经画布重编码会丢失全透明像素的 RGB。
+      if (rel.endsWith('.png')) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (!PNG_HEADER.every((v, i) => bytes[i] === v) ||
+            !PNG_END.every((v, i) => bytes[bytes.length - PNG_END.length + i] === v)) {
+          throw new Error('PNG 贴图不完整');
+        }
+        return bytes;
+      }
       const blob = await res.blob();
-      if (blob.type === 'image/png') return new Uint8Array(await blob.arrayBuffer());
       const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
       try { return await bitmapToPng(bmp); } finally { bmp.close(); }
     })();
-    p.catch(() => pngCache.delete(rel));
+    p.catch(() => pngCache.set(rel, null));
     pngCache.set(rel, p);
   }
   return pngCache.get(rel);
@@ -223,7 +236,7 @@ const crc32 = (u8) => {
   return (c ^ 0xffffffff) >>> 0;
 };
 
-export function zip(files) {
+export function zipChunks(files) {
   const enc = new TextEncoder();
   const chunks = [], central = [];
   let offset = 0;
@@ -246,19 +259,13 @@ export function zip(files) {
   ev.setUint32(0, 0x06054b50, true);
   ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
   ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
-  return concat([...chunks, ...central, end]);
+  return [...chunks, ...central, end];
 }
 
-export function concat(chunks) {
-  const out = new Uint8Array(chunks.reduce((s, c) => s + c.length, 0));
-  let p = 0;
-  for (const c of chunks) { out.set(c, p); p += c.length; }
-  return out;
-}
-
-export function download(data, name, type) {
+// Blob 会按顺序读取各视图的有效区间，不必先复制到整包大小的临时数组。
+export function download(chunks, name, type) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.href = URL.createObjectURL(new Blob(chunks, { type }));
   a.download = name;
   document.body.append(a);
   a.click();

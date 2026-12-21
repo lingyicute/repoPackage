@@ -108,3 +108,32 @@ test('网格解析失败后刷新旧副本，刷新断网后仍可重试', async
   assert.equal(await loadGeometry(url), geo);
   assert.deepEqual(modes, ['default', 'reload', 'reload']);
 });
+
+test('重选当前身体或取消整套换装时重试恢复失败的贴图，不替换网格', async (t) => {
+  const { loadTexture, restoreTextures } = await import('../src/assets.js');
+  const c = setup();
+  const body = { ...item('same'), diffuse: 't/same.webp' };
+  globalThis.document.createElement = () => ({});
+  globalThis.createImageBitmap = async () => ({ width: 8, height: 8, close() {} });
+  assert.ok(await c.wear('body', body));
+  const mesh = c.parts.get('body').mesh;
+  const tex = await loadTexture(body.diffuse);
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    attempts++;
+    if (attempts < 3) throw new Error('offline');
+    return new Response('image');
+  });
+  tex.onUpdate();
+  await restoreTextures();
+  tex.onUpdate();
+  c.cancelWear('body');
+  await new Promise(setImmediate);
+  assert.equal(attempts, 2);
+  c.cancelWear();
+  await new Promise(setImmediate);
+  assert.equal(attempts, 3);
+  assert.equal(tex.image.width, 8);
+  assert.ok(tex.onUpdate);
+  assert.equal(c.parts.get('body').mesh, mesh);
+});
