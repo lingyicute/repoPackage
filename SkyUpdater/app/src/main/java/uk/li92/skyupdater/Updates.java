@@ -9,7 +9,6 @@ import java.util.zip.*;
 
 final class Updates {
     static final String INFO = "https://skyupdater.92li.uk/info";
-    private static final String PREFIX = "https://ghproxy.io/https://github.com/lingyicute/TODO9/releases/download/";
     private static final long MAX_APK = 0xffffffffL;
     private static final int BUFFER = 256 * 1024;
     final long latest;
@@ -48,10 +47,9 @@ final class Updates {
         hash = head[head.length - 1];
         require(hash.matches("[0-9a-f]{64}"));
         parts = Arrays.copyOfRange(head, 2, head.length - 1);
-        for (String url : parts) require(url.startsWith(PREFIX));
         for (int i = 1; i < rows.length; i++) {
             String[] row = rows[i].trim().split("\\s+");
-            require(row.length == 3 && row[1].startsWith(PREFIX) && row[2].matches("[0-9a-f]{64}"));
+            require(row.length == 3 && row[2].matches("[0-9a-f]{64}"));
             long from = timestamp(row[0]);
             require(from < latest && patches.put(from, row) == null);
         }

@@ -35,6 +35,14 @@ class AndroidResourceTests(unittest.TestCase):
         config = ET.parse(MAIN / 'res/xml/network_security_config.xml').getroot()
         self.assertEqual(config.find('base-config').attrib['cleartextTrafficPermitted'], 'false')
 
+    def test_in_app_logo_is_not_the_adaptive_launcher_icon(self):
+        # An adaptive icon shown in an ImageView is masked by the system; on some
+        # older ROMs the mask is square/absent and the full-bleed background shows.
+        layout = (MAIN / 'res/layout/activity_main.xml').read_text(encoding='utf-8')
+        self.assertNotIn('@mipmap/ic_launcher', layout)
+        self.assertIn('@drawable/ic_launcher', layout)
+        self.assertTrue((MAIN / 'res/drawable-nodpi/ic_launcher.png').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()
