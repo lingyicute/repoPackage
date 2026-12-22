@@ -107,8 +107,9 @@ emote_sequences, video_defs, radiance_spawn_defs, messages
 | --- | --- |
 | `/account/get_currency`、`/account/add_currency` | 固定返回 `{"currency":{"candles":9999,"heart":520,"prestige":920}}` |
 | `/account/wing_buffs/get` | 固定返回 `{"result":"ok","wing_buffs":[...]}`，含 399 项 `w0..w398`（`collected: true, deposited: false, last_conversion: 0, deposit_id: 0`） |
-| `/account/get_outfit` | 未保存过返回 `{"result":"should_sync"}`；已保存返回 `{"result":"ok","set_outfit":{...}}`（含 `wing_count: 399` 及扁平化槽位） |
-| `/account/set_outfit` | 请求 `{ outfit }`（JSON 小于 20,000 字节），返回 `{"result":"ok","set_outfit":{...}}`；若好友可见外观变化则向在线好友推送 `friends_updated` |
+| `/account/get_outfit` | 未保存过返回 `{"result":"should_sync"}`；已保存返回 `{"result":"ok","set_outfit":{...}}`（标准 10 槽 `outfit` 结构，同星盘/远端装扮） |
+| `/account/set_outfit` | 请求 `{ outfit }`（JSON 小于 20,000 字节），按标准 10 槽结构归一化并保存，返回 `{"result":"ok","set_outfit":{...}}`；若可见外观变化则向在线好友推送 `friends_updated` |
+| `/account/get_remote_outfit` | 请求 `{ target }`（目标玩家 UUID），返回 `{"get_remote_outfit":{...}}`（标准 10 槽 `outfit` 结构，未保存过或互相拉黑时返回默认装扮，未知账号返回 `404`） |
 | `/account/get_rank` | `{"set_rank":{"social":0,"is_shepherd":false,"is_beginner":false}}` |
 | `/account/get_checkpoints` | 返回 `DayEnd`（`level_id: 1190972738, level_hash: 0, bst_id: 0, states: [], join_only: false, is_furthest: true`） |
 | `/service/status/api/v1/add_unlock` | 请求 `{ name, ack }`，按账号持久化并返回 `{"result":"ok","update_status_unlocks":[...]}` |
@@ -131,7 +132,7 @@ emote_sequences, video_defs, radiance_spawn_defs, messages
 | `/account/get_forge_rates`、`/account/ack_forge_rate_reset` | 返回 9 项熔炼速率，并按账号持久化 `reset_acknowledged` |
 | `/account/get_achievement_stats`、`/account/set_achievement_stats` | 按 `type` 更新并持久化统计数值与时间戳 |
 | `/account/get_event_schedule` | 返回 `event_schedule: { server_time, valid_until, base_time: 1587366000, events: [] }` |
-| `/account/get_latest_build_version`、`/account/get_vars`、`/account/get_motd`、`/account/get_surveys` | 返回 0.35.6（`433304`）默认配置与实时 `motd_timestamp` |
+| `/account/get_latest_build_version`、`/account/get_vars`、`/account/get_motd`、`/account/get_surveys` | 返回 0.35.6（`433304`）默认配置与实时 `motd_timestamp`；`vars` 中所有值必须为 JSON 字符串（键 ≤ 31 字节、值 ≤ 63 字节） |
 | `/account/get_player_info` | 返回 `{"result":"success","user":<uuid>,"id":<uuid>,"alias":<name>}` |
 | `/starwatch/auth/api/v1/auth`、`/service/auth/api/v1/token` | 返回占位凭证与 `status: "OK"` |
 | `/account/get_level_pickups` | 返回 `{ level, pickups: [], global_pickups: [], pickup_emitters: [] }` |
@@ -182,7 +183,7 @@ emote_sequences, video_defs, radiance_spawn_defs, messages
 
 ### 账号 WebSocket（`wss://<host>/account/ws`）
 
-- 收到文本 `"ping"` 回复 `"pong"`。
+- 支持 WebSocket Ping/Pong 控制帧；收到 JSON `{"type":"ping"}` 回复 `{"type":"pong"}`。
 - 服务端推送 JSON 事件（均含顶层 `type` 字段）：
   - `accept_invite`：`{ type, token_id, friend_id, nickname }`
   - `friends_updated`：`{ type }`

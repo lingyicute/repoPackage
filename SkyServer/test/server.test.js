@@ -101,7 +101,6 @@ test('console creates users, login response, fixed values, outfit, unlocks, frie
   assert.equal(fr.friends, undefined)
   assert.deepEqual(fr.set_friends.map(f => f.friend_id), [id('bob')])
   assert.equal(fr.set_friends[0].nickname, 'bob'); assert.equal(fr.set_friends[0].rank.is_beginner, false)
-  assert.equal(fr.set_friends[0].outfit.wing_count, 399)
   // Bob has never logged in. Both cache fill and single lookup need real item IDs.
   const defaults = fr.set_friends[0].outfit
   assert.deepEqual([defaults.body.id, defaults.wing.id, defaults.hair.id, defaults.mask.id],
@@ -110,6 +109,9 @@ test('console creates users, login response, fixed values, outfit, unlocks, frie
   const bob = { headers: as, body: { friend_id: id('bob') } }
   assert.deepEqual((await call(single, bob)).json.friend_statue.outfit, defaults)
   assert.deepEqual((await call('/account/get_friend_statues', { headers: as })).json.set_friend_statues[0].outfit, defaults)
+  assert.deepEqual((await call('/account/get_remote_outfit', { headers: as, body: { target: id('bob') } })).json, { get_remote_outfit: defaults })
+  assert.equal((await call('/account/get_remote_outfit', { headers: as, body: { target: '00000000-0000-0000-0000-000000000000' } })).status, 404)
+  assert.equal((await call('/account/get_remote_outfit', { body: { target: id('bob') } })).status, 401)
   const { abilities, hints } = fr.set_friends[0]
   assert.deepEqual(hints, [])
   assert.equal(abilities.length, 75)
@@ -123,9 +125,9 @@ test('console creates users, login response, fixed values, outfit, unlocks, frie
   assert.deepEqual((await call('/account/get_currency', { headers: as })).json, { currency: { candles: 9999, heart: 520, prestige: 920 } })
   assert.equal((await call('/account/get_rank', { headers: as })).json.set_rank.is_beginner, false)
 
-  // get_outfit starts as should_sync; requests use `outfit`; response uses `set_outfit`.
+  // get_outfit starts as should_sync; requests use `outfit`; response uses `set_outfit` in 0x1abc0bc shape.
   assert.deepEqual((await call('/account/get_outfit', { headers: as })).json, { result: 'should_sync' })
-  const sent = { body: { id: 3691343236, tex: 0, pat: 0, mask: 0, dye: '(none,none)' }, wing: { id: 2245279351, tex: 0, pat: 0, mask: 0, dye: '(none,none)' },
+  const sent = { body: { id: 9501707, tex: 1, pat: 2, mask: 3, dye: '(red,blue)' }, wing: { id: 2245279351, tex: 0, pat: 0, mask: 0, dye: '(none,none)' },
     hat: { id: 7, tex: 0, pat: 0, mask: 0, dye: '(none,none)' }, toolbelt: [2035109393], toolbeltSlot: 0, height: 0.5, scale: 1, voice: 2, attitude: 0, seed: 3, refreshversion: 4 }
   const set = (await call('/account/set_outfit', { headers: as, body: { outfit: sent } })).json
   for (const outfit of [null, [], { attitude: {} }, { mask: '光'.repeat(7000) }]) {
@@ -133,14 +135,14 @@ test('console creates users, login response, fixed values, outfit, unlocks, frie
   }
   assert.deepEqual((await call('/account/get_outfit', { headers: as })).json, set)
   assert.equal(set.result, 'ok'); assert.equal(set.outfit, undefined)
-  assert.equal(set.set_outfit.body.id, 3691343236); assert.equal(set.set_outfit.wing.id, 2245279351)
-  assert.deepEqual(set.set_outfit.hat, { id: 7 }); assert.deepEqual(set.set_outfit.prop, { id: 0 }); assert.deepEqual(set.set_outfit.arms, { id: 0 })
-  assert.equal(set.set_outfit.refreshVersion, 4); assert.equal(set.set_outfit.voice, 2); assert.equal(set.set_outfit.seed, 3)
-  assert.equal(set.set_outfit.height, 0.5); assert.equal(set.set_outfit.attitude, '0'); assert.equal(set.set_outfit.wing_count, 399)
+  assert.deepEqual(set.set_outfit.body, sent.body); assert.equal(set.set_outfit.wing.id, 2245279351)
+  assert.equal(set.set_outfit.hat.id, defaults.hat.id); assert.equal(set.set_outfit.prop.id, defaults.prop.id)
+  assert.equal(set.set_outfit.refreshversion, 4); assert.equal(set.set_outfit.voice, 2); assert.equal(set.set_outfit.seed, 3)
+  assert.equal(set.set_outfit.height, 0.5); assert.equal(set.set_outfit.scale, 1); assert.equal(set.set_outfit.attitude, 0)
   const got = (await call('/account/get_outfit', { headers: as })).json
-  assert.equal(got.result, 'ok'); assert.deepEqual(got.set_outfit.wing, { id: 2245279351 }); assert.equal(got.set_outfit.wing_count, 399)
+  assert.equal(got.result, 'ok'); assert.deepEqual(got.set_outfit, set.set_outfit)
   const changed = (await call('/account/set_outfit', { headers: as, body: { outfit: { wing: { id: 9 } } } })).json
-  assert.equal(changed.result, 'ok'); assert.equal(changed.set_outfit.wing.id, 9)
+  assert.equal(changed.result, 'ok'); assert.deepEqual(changed.set_outfit, defaults)
 
   // every outfit/constellation item is unlocked; the captured response has no unlocks_version
   async function catalog (key, total, version) {
@@ -188,7 +190,7 @@ test('console creates users, login response, fixed values, outfit, unlocks, frie
   const statue = (await call('/account/get_friend_statues', { headers: cs, body: { max: 150, sort_ver: 1 } })).json.set_friend_statues[0]
   assert.deepEqual(statue.abilities, abilities)
   assert.deepEqual(acc.update_friends[0].abilities, abilities)
-  assert.equal(statue.nickname, '晨星'); assert.equal(statue.outfit.wing_count, 399)
+  assert.equal(statue.nickname, '晨星')
   // Alice's last save contains only an unknown wing. Don't expose an empty model.
   assert.deepEqual(statue.outfit, defaults)
   const dress = { id: 9501707, tex: 1, pat: 2, mask: 3, dye: '(red,blue)' }
@@ -201,6 +203,16 @@ test('console creates users, login response, fixed values, outfit, unlocks, frie
   assert.deepEqual(detail.outfit, expected)
   assert.deepEqual((await call('/account/get_friend_statues', { headers: cs })).json.set_friend_statues[0], detail)
   assert.deepEqual((await call('/account/get_friends', { headers: cs })).json.set_friends[0].outfit, expected)
+  assert.deepEqual((await call('/account/get_remote_outfit', { headers: cs, body: { target: a.id } })).json, { get_remote_outfit: expected })
+  // Blocking hides the real remote outfit behind default slots, never zeros.
+  await call('/account/set_friend_block', { headers: cs, body: { friend: a.id, blocked: true } })
+  assert.deepEqual((await call('/account/get_remote_outfit', { headers: cs, body: { target: a.id } })).json, { get_remote_outfit: defaults })
+  await call('/account/set_friend_block', { headers: cs, body: { friend: a.id, blocked: false } })
+  // Strangers (non-friends) in the same room also query get_remote_outfit; viewing Bob never consumes his should_sync.
+  const bLogin = await webLogin('bob', 'secret12'), bs = { 'x-session-token': bLogin.session }
+  assert.deepEqual((await call('/account/get_outfit', { headers: bs })).json, { result: 'should_sync' })
+  assert.deepEqual((await call('/account/get_remote_outfit', { headers: cs, body: { target: bLogin.id } })).json, { get_remote_outfit: defaults })
+  assert.deepEqual((await call('/account/get_outfit', { headers: bs })).json, { result: 'should_sync' })
   const trust = (await call('/service/trust/api/v1/get', { headers: cs, body: { players: [a.id, id('bob')] } })).json
   assert.deepEqual(trust.players.map(x => [x.target_player, x.tier, x.xp]), [[a.id, 7, 4600]])
   const disk = JSON.parse(readFileSync(process.env.SKY_DATA))
@@ -346,7 +358,15 @@ test('captured service and static shapes', async () => {
   const login = await webLogin('olduser', 'secret12'), as = { 'x-session-token': login.session }
   assert.equal((await call('/account/get_latest_build_version', { method: 'GET' })).json.latest_build_version, 433304)
   const vars = (await call('/account/get_vars', { method: 'GET' })).json.vars
-  assert.equal(typeof vars, 'object'); assert.equal(vars.chat_server_enabled, 1)
+  assert.equal(typeof vars, 'object')
+  assert.equal(vars.chat_server_enabled, '1')
+  assert.equal(vars.push_notifications_enabled, '1')
+  assert.equal(vars.story_space_reroute_override, '')
+  for (const [k, v] of Object.entries(vars)) {
+    assert.equal(typeof v, 'string', `var ${k} must be a JSON string for 0xf5ac00`)
+    assert.ok(Buffer.byteLength(k) <= 31, `var key ${k} exceeds 31 bytes`)
+    assert.ok(Buffer.byteLength(v) <= 63, `var value ${k} exceeds 63 bytes`)
+  }
   const motd = (await call('/account/get_motd', { method: 'GET' })).json
   assert.equal(motd.motd_version, 433304); assert.ok(Array.isArray(motd.motd_buttons)); assert.ok(motd.motd_timestamp > 0)
   assert.deepEqual((await call('/account/device_capabilities/lookup', { headers: as })).json, { device_capabilities: null })

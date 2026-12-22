@@ -190,17 +190,7 @@ const login = (name, pw, ip) => {
   return null
 }
 
-const flatOutfit = o => {
-  const slot = k => ({ id: Number.isFinite(o?.[k]?.id) ? o[k].id : 0 })
-  const num = k => Number.isFinite(o?.[k]) ? o[k] : 0
-  return {
-    wing: slot('wing'), voice: num('voice'), seed: num('seed'), scale: num('scale'), refreshVersion: num('refreshversion'),
-    prop: slot('prop'), neck: slot('neck'), misc: slot('misc'), mask: slot('mask'), legs: slot('legs'), horn: slot('horn'),
-    height: num('height'), hat: slot('hat'), hair: slot('hair'), feet: slot('feet'), face: slot('face'), body: slot('body'),
-    attitude: String(o?.attitude ?? 0), arms: slot('arms'), wing_count: FIXED.wings
-  }
-}
-const outfitOf = u => ({ ...statueOutfit(u.outfit), wing_count: FIXED.wings })
+const outfitOf = u => statueOutfit(u.outfit)
 const currencyOf = () => ({ candles: FIXED.candles, heart: FIXED.heart, prestige: FIXED.prestige })
 const forgeRates = u => DEFAULTS.forge_rates.map(r => ({ ...r, reset_acknowledged: !!u.forge_acks?.[r.source_type] }))
 function loginResponse (u, device) {
@@ -271,7 +261,7 @@ const ROUTES = {
       serverTime: { requestStartMillis: t, requestEndMillis: t } })
   },
   '/service/auth/api/v1/token': ctx => raw({ host: 'live.sky.resources.cdn.thatgamecompany.com', prefix: '', status: 'OK', token: hmac(`resources:${ctx.token}`).slice(0, 32) }),
-  '/account/get_outfit': ctx => raw(ctx.user.outfit ? { result: 'ok', set_outfit: flatOutfit(ctx.user.outfit) } : { result: 'should_sync' }),
+  '/account/get_outfit': ctx => raw(ctx.user.outfit ? { result: 'ok', set_outfit: statueOutfit(ctx.user.outfit) } : { result: 'should_sync' }),
   '/account/set_outfit': ctx => {
     const o = ctx.body.outfit
     const invalid = { status: 400, body: { error: 'bad_request' } }
@@ -280,12 +270,19 @@ const ROUTES = {
     try {
       if (Buffer.byteLength(JSON.stringify(o)) >= 20000) return invalid
     } catch { return invalid }
-    const set_outfit = flatOutfit(o)
     const before = statueOutfit(ctx.user.outfit)
-    ctx.user.outfit = o
+    const set_outfit = statueOutfit(o)
+    ctx.user.outfit = set_outfit
     save()
-    if (!isDeepStrictEqual(before, statueOutfit(o))) refreshStatues(ctx.user)
+    if (!isDeepStrictEqual(before, set_outfit)) refreshStatues(ctx.user)
     return raw({ result: 'ok', set_outfit })
+  },
+  '/account/get_remote_outfit': ctx => {
+    const id = typeof ctx.body.target === 'string' ? ctx.body.target.toLowerCase() : ''
+    if (!Object.hasOwn(db.users, id)) return { status: 404, body: { error: 'not_found' } }
+    const target = db.users[id]
+    const blocked = !!(ctx.user.contacts[id]?.blocked || target.contacts[ctx.user.id]?.blocked)
+    return raw({ get_remote_outfit: statueOutfit(blocked ? undefined : target.outfit) })
   },
   '/account/userdata': ctx => {
     const { time = 0, version = 3, data } = ctx.body
