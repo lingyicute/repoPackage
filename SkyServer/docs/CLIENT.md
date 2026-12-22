@@ -24,7 +24,7 @@
 ### DEX 分布与服务器主机名【已证实】
 
 - `classes1.dex` 与 `classes2.dex` 不含 `com/tgc/sky` 类，业务代码集中在 `classes3.dex`（`com/tgc/sky` 共 385 个类）。
-- 账号主机写死于 `BuildConfig.SKY_SERVER_HOSTNAME = "live.radiance.thatgamecompany.com"`（在 `classes3.dex` 字符串池中排序位于 `"live"` 与 `"liveAppstore"` 之间，长 33 字节）。Java 层 REST、WebSocket（`/account/ws`）及网页登录 URL 均由该字段拼接并固定走 `https://<host>:443`，原生层亦通过 JNI 读取该字段。
+- 账号主机写死于 `BuildConfig.SKY_SERVER_HOSTNAME = "live.radiance.thatgamecompany.com"`（在 `classes3.dex` 字符串池中排序位于 `"live"` 与 `"liveAppstore"` 之间，长 33 字节）。REST 与网页登录 URL 直接由该字段拼接并固定走 `https://<host>:443`；原生层通过 JNI 读取该字段后，会另外在首个 `.` 处插入 `.ws`（生成 `live.ws.<domain>`）作为 `/account/ws` 连接主机。
 - **`OAuth.StartFlow` / `OAuth$5.shouldOverrideUrlLoading` / `OAuth.OnAccountSuccess`**：
   - `OAuth.StartFlow` 使用 WebView 打开 `https://<host>/account/auth/oauth_signin?type=<Type>&token=<推送token>`（类型字符串由 `systemAccountTypeToString` 映射为 `Steam`、`Apple`、`Nintendo`、`Huawei`、`Sony`、`Twitch`、`Facebook`、`Google` 等）。
   - 导航 URL 以 `https://<host>/account/auth/oauth_redirect` 开头时，客户端拦截导航并使用 `HttpURLConnection` **自行额外 GET 一次该地址**，按 JSON 解析 `id`、`alias`、`token`（缺任一字段即判登录失败），WebView 本身不展示该 JSON。
@@ -59,7 +59,7 @@
   - `support`：`http://%s.support.radiance.thatgamecompany.com/admin/players/player/%s/change/`，格式化调用点 `0x239fd68`（`snprintf(buf, 0x100, fmt, env, player_id)`）。
   - `otp_create`：`https://%s.radiance.thatgamecompany.com/starwatch/auth/api/v1/otp/create`。
   - `otp_revoke`：`https://%s.radiance.thatgamecompany.com/starwatch/auth/api/v1/otp/revoke`。
-- 通用主机拼接模板引用：`https://%s`（引用 `0xf29cec`、`0xf2a7a8`）、`https://%s/account/ws`（引用 `0xf90168`）。
+- 通用主机拼接模板引用：`https://%s`（引用 `0xf29cec`、`0xf2a7a8`）、`https://%s/account/ws`（引用 `0xf90168`）。两处 `AccountServerClient` 主机初始化函数（`0xf29c7c`、`0xf2a6d4`）在将账号主机写入 `+0x30` 后，都会按首个 `.` 拆分并在 `+0xb0` 经 `0xd139c0`（`strlcat`）插入 `".ws"`（`0x4c8399`，调用点 `0xf29cd8` 与 `0xf2a794`），随后 `0x1ad52cc → 0xf90018` 将 `+0xb0` 填入 `https://%s/account/ws`。
 - 周边商店模板位于 `0x5212a7`（78 字节）：`https://www.thatskyshop.com/%s?utm_source=game&utm_campaign=game&utm_medium=%s`，引用 `0x25ce7f0`、`0x25ce948`、`0x25cf44c` 经 `0x2ae3de0` 格式化后打开；相关字符串有 `OpenThatSkyShopBST`（`0x4b01d3` → `0x25ceedc`）、`system_thatskyshop_00`（`0x49ba17` → `0x25cebcc`）、`UiMenuThatSkyShop`（`0x59d2d5` → `0x1888e2c`）。
 
 ### 设置菜单构造【已证实】

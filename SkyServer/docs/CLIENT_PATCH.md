@@ -32,6 +32,7 @@
   - `otp_create` → `<origin>/starwatch/auth/api/v1/otp/create`
   - `otp_revoke` → `<origin>/starwatch/auth/api/v1/otp/revoke`
   - `--shop-url`（可选）→ 覆写 `0x5212a7` 处的 78 字节 ThatSkyShop 模板槽位。
+- 校验两处 `AccountServerClient` WebSocket 主机拼接区间（`[0xf29ca0, 0xf29cf4)`、`[0xf2a75c, 0xf2a7b0)`）的 SHA-256 指纹后，将其中插入 `".ws"` 的两处 `BL 0xd139c0`（`0xf29cd8`、`0xf2a794`）改为 `NOP`（`0xd503201f`），使 `/account/ws` 与 REST 共用同一 `<host>`，不再访问 `live.ws.<domain>`。
 
 ---
 

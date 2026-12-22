@@ -134,6 +134,17 @@ def read_pair(data: bytes, segments: Segments, pc: int) -> tuple[int, int]:
     return adrp, add
 
 
+# ARM64 433304: (label, range start VA, range end VA, BL-to-NOP VA, SHA-256).
+# Both AccountServerClient host setup paths splice ".ws" after the first '.' of
+# BuildConfig.SKY_SERVER_HOSTNAME into +0xb0 (used for https://%s/account/ws at
+# 0x1ad52cc -> 0xf90018). NOPing the ".ws" strlcat keeps WS on the same host.
+WS_SUBDOMAIN_NOPS = (
+    ("ws_subdomain_1", 0xF29CA0, 0xF29CF4, 0xF29CD8,
+     "9c525a18a958f7b6c75d21d5ca8ef20c3b4e733c764a9032b5dece6fa940a5e0"),
+    ("ws_subdomain_2", 0xF2A75C, 0xF2A7B0, 0xF2A794,
+     "daa24f07aa0b56b0fa37b51a6405f060a37c9d6ac8a34b95081ea452fa7d210c"),
+)
+
 # ARM64 433304: (resource key, instruction VA, continuation VA, SHA-256).
 # Cover the skipped block AND the first two instructions at its destination.
 SETTINGS_SKIPS = (
@@ -207,6 +218,12 @@ def verify_library(data: bytes, redirects=DEFAULT_REDIRECTS) -> dict:
                 f"{red.pc:#x}: points at {target:#x}, expected the {red.expected!r} string "
                 f"at {segments.va_of(expected_off):#x}")
         report["checks"].append({"redirect": hex(red.pc), "target_va": target})
+    for label, pc_start, pc_end, nop_pc, expected in WS_SUBDOMAIN_NOPS:
+        start = segments.offset_of(pc_start)
+        end = segments.offset_of(pc_end - 1) + 1
+        if end - start != pc_end - pc_start or hashlib.sha256(data[start:end]).hexdigest() != expected:
+            raise PatchError(f"{label}: unexpected WS host splice at {pc_start:#x} (expected ARM64 433304)")
+        report["checks"].append({"ws_subdomain": label, "offset": segments.offset_of(nop_pc), "pc": nop_pc})
     for key, pc, target, expected in SETTINGS_SKIPS + HIT_SKIPS:
         start = segments.offset_of(pc)
         end = segments.offset_of(target + 7) + 1
@@ -325,6 +342,11 @@ def build_patched_library(data: bytes, host: str, redirects=DEFAULT_REDIRECTS) -
 
     # Forward branches to the verified original continuations.
     segments = Segments(data)
+    for label, _start, _end, nop_pc, _ in WS_SUBDOMAIN_NOPS:
+        off = segments.offset_of(nop_pc)
+        struct.pack_into("<I", library, off, 0xD503201F)  # AArch64 NOP
+        changes.append({"type": "ws_subdomain_nop", "label": label, "offset": off,
+                        "pc": nop_pc, "instruction": "0xd503201f"})
     for key, pc, target, _ in SETTINGS_SKIPS + HIT_SKIPS:
         off = segments.offset_of(pc)
         branch = 0x14000000 | ((target - pc) // 4)  # AArch64 B imm26, relative to PC

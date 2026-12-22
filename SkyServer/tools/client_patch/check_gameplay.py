@@ -27,7 +27,9 @@ def check(original):
                          (0x233a988, 0x2bfce20), (0x2bfce30, 0x233a98c)]:
             assert word(data, pc) == 0x14000000 | (((dest - pc) // 4) & 0x3ffffff)
         assert word(data, 0x233eea0) == (0xd503201f if free else word(original, 0x233eea0))
-    for pc in (0x1fe5908, 0x1fe5dbc, 0x15a2d20, 0x15a2e54, 0x15e8608, 0x233a818, 0x233a988, 0x2bfce00):
+        for pc in (0xf29cd8, 0xf2a794):
+            assert word(data, pc) == 0xd503201f
+    for pc in (0xf29cd8, 0xf2a794, 0x1fe5908, 0x1fe5dbc, 0x15a2d20, 0x15a2e54, 0x15e8608, 0x233a818, 0x233a988, 0x2bfce00):
         bad = bytearray(original)
         bad[pc - 0x4000] ^= 1
         try:
