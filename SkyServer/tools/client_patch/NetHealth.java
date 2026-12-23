@@ -1,7 +1,12 @@
 package com.tgc.sky.ui;
 
 import android.app.Activity;
+import android.content.Context;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -25,6 +30,7 @@ final class NetHealth {
     private static final long WINDOW_MS = 60_000L;
     private static final long LOSS_TIMEOUT_MS = 2_000L;
     private static final long TICK_MS = 500L;
+    private static final long MIN_SHOW_MS = 10_000L;
     private static final String STACK_TAG = "sky_overlay_stack";
     private static final int GREEN = 0xff4ade80;
     private static final int YELLOW = 0xfffacc15;
@@ -35,11 +41,18 @@ final class NetHealth {
     private static final ArrayDeque<Probe> PROBES = new ArrayDeque<>();
     private static Activity foreground;
     private static TextView view;
+    private static Typeface cachedTypeface;
+    private static ConnectivityManager.NetworkCallback networkCallback;
+    private static boolean networkRegistered;
     private static int mode = MODE_AUTO;
     private static long activeSession;
     private static boolean connected;
+    private static boolean roomFailed;
+    private static boolean systemOffline;
     private static boolean hasRtt;
     private static int lastRttMs;
+    private static boolean autoShown;
+    private static long holdUntil;
     private static boolean ticking;
     private static boolean relayoutPending;
 
@@ -47,7 +60,7 @@ final class NetHealth {
         @Override public void run() {
             ticking = false;
             refresh();
-            if (connected || !PROBES.isEmpty()) scheduleTick();
+            if (shouldTick() && foreground != null && !foreground.isFinishing()) scheduleTick();
         }
     };
 
@@ -63,6 +76,21 @@ final class NetHealth {
             this.seq = seq;
             this.sentAt = sentAt;
         }
+    }
+
+    static Typeface typeface(Activity activity) {
+        if (cachedTypeface != null) return cachedTypeface;
+        try {
+            int font = activity.getResources().getIdentifier("lato_regular", "font", activity.getPackageName());
+            if (font != 0) {
+                Typeface face = activity.getResources().getFont(font);
+                if (face != null) {
+                    cachedTypeface = face;
+                    return face;
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return Typeface.DEFAULT;
     }
 
     static LinearLayout overlayStack(Activity activity) {
@@ -90,13 +118,16 @@ final class NetHealth {
                 removeView();
                 foreground = activity;
             }
+            registerNetwork(activity);
             refresh();
+            if (shouldTick()) scheduleTick();
         });
     }
 
     static void pause(Activity activity) {
         UI.post(() -> {
             if (foreground != activity) return;
+            unregisterNetwork(activity);
             removeView();
             foreground = null;
         });
@@ -106,7 +137,11 @@ final class NetHealth {
         UI.post(() -> {
             foreground = activity;
             mode = nextMode;
+            autoShown = false;
+            holdUntil = 0L;
+            registerNetwork(activity);
             refresh();
+            if (shouldTick()) scheduleTick();
         });
     }
 
@@ -118,8 +153,10 @@ final class NetHealth {
         UI.post(() -> {
             activeSession = sessionId;
             connected = true;
+            roomFailed = false;
+            hasRtt = false;
             refresh();
-            scheduleTick();
+            if (shouldTick()) scheduleTick();
         });
     }
 
@@ -128,7 +165,7 @@ final class NetHealth {
             if (activeSession != sessionId) return;
             PROBES.addLast(new Probe(sessionId, seq, sentAt));
             refresh();
-            scheduleTick();
+            if (shouldTick()) scheduleTick();
         });
     }
 
@@ -167,14 +204,90 @@ final class NetHealth {
                 activeSession = 0L;
                 connected = false;
             }
+            if (failed) {
+                roomFailed = true;
+                hasRtt = false;
+            }
             refresh();
+            if (shouldTick()) scheduleTick();
         });
+    }
+
+    private static boolean shouldTick() {
+        return connected || !PROBES.isEmpty() || (mode == MODE_AUTO && autoShown);
     }
 
     private static void scheduleTick() {
         if (ticking) return;
         ticking = true;
         UI.postDelayed(TICK, TICK_MS);
+    }
+
+    private static boolean queryOffline(Context context) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return true;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static void registerNetwork(Activity activity) {
+        Context app = activity.getApplicationContext();
+        systemOffline = queryOffline(app);
+        if (networkRegistered) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    UI.post(() -> {
+                        systemOffline = queryOffline(app);
+                        refresh();
+                    });
+                }
+
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    UI.post(() -> {
+                        systemOffline = caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                        refresh();
+                    });
+                }
+
+                @Override public void onLost(Network network) {
+                    UI.post(() -> {
+                        Network active = cm.getActiveNetwork();
+                        systemOffline = (active == null || active.equals(network)) || queryOffline(app);
+                        refresh();
+                    });
+                }
+
+                @Override public void onUnavailable() {
+                    UI.post(() -> {
+                        systemOffline = true;
+                        refresh();
+                    });
+                }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            networkCallback = cb;
+            networkRegistered = true;
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static void unregisterNetwork(Activity activity) {
+        if (!networkRegistered || networkCallback == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) activity.getApplicationContext()
+                    .getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(networkCallback);
+        } catch (RuntimeException ignored) {}
+        networkCallback = null;
+        networkRegistered = false;
     }
 
     private static void refresh() {
@@ -203,13 +316,31 @@ final class NetHealth {
         if (connected && oldestPendingAge > 750L) {
             latencyMs = Math.max(latencyMs, (int) oldestPendingAge);
         }
+        boolean offline = systemOffline || (!connected && roomFailed);
+        boolean unhealthy = offline || (connected && (latencyMs > 750 || lossPct > 0));
         boolean visible;
         if (mode == MODE_ON) {
+            autoShown = false;
+            holdUntil = 0L;
             visible = true;
         } else if (mode == MODE_OFF) {
+            autoShown = false;
+            holdUntil = 0L;
             visible = false;
         } else {
-            visible = connected && (latencyMs > 750 || lossPct > 0);
+            if (unhealthy) {
+                if (!autoShown && foreground != null && !foreground.isFinishing()) {
+                    autoShown = true;
+                    holdUntil = now + MIN_SHOW_MS;
+                }
+                visible = true;
+            } else if (autoShown && now < holdUntil) {
+                visible = true;
+            } else {
+                autoShown = false;
+                holdUntil = 0L;
+                visible = false;
+            }
         }
         if (foreground == null || foreground.isFinishing()) return;
         if (!visible) {
@@ -219,8 +350,23 @@ final class NetHealth {
         ensureView(foreground);
         if (view == null) return;
         syncLayout();
-        view.setText(formatStatus(latencyMs, lossPct));
+        view.setText(offline ? formatOffline(systemOffline) : formatStatus(latencyMs, lossPct));
         view.setVisibility(View.VISIBLE);
+        if (shouldTick()) scheduleTick();
+    }
+
+    private static CharSequence formatOffline(boolean sysOffline) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        sb.append("延迟: ");
+        int latStart = sb.length();
+        sb.append(sysOffline ? "离线" : "断开");
+        sb.setSpan(new ForegroundColorSpan(RED), latStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        sb.append("   丢包: ");
+        int lossStart = sb.length();
+        sb.append("100%");
+        sb.setSpan(new ForegroundColorSpan(RED), lossStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
     }
 
     private static CharSequence formatStatus(int latencyMs, int lossPct) {
@@ -250,6 +396,7 @@ final class NetHealth {
         bg.setColor(0x880d1422);
         bg.setCornerRadii(new float[]{0, 0, r, r, r, r, 0, 0});
         view = new TextView(activity);
+        view.setTypeface(typeface(activity));
         view.setBackground(bg);
         view.setTextColor(0xffffffff);
         view.setTextSize(14);
@@ -282,8 +429,12 @@ final class NetHealth {
                 sp.topMargin = wantTop;
                 stack.setLayoutParams(sp);
             }
+            int maxWidth = Math.round(decor.getWidth() * .42f);
+            if (stack.getChildCount() > 0 && stack.getChildAt(0) != view && stack.getChildAt(0) instanceof TextView) {
+                ((TextView) stack.getChildAt(0)).setMaxWidth(maxWidth);
+            }
             if (view != null) {
-                view.setMaxWidth(Math.round(decor.getWidth() * .42f));
+                view.setMaxWidth(maxWidth);
                 LinearLayout.LayoutParams vp = (LinearLayout.LayoutParams) view.getLayoutParams();
                 boolean lyricsVisible = stack.getChildCount() > 1 && stack.getChildAt(0) != view
                         && stack.getChildAt(0).getVisibility() == View.VISIBLE;

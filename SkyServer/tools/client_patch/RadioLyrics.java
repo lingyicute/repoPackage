@@ -17,7 +17,7 @@ final class RadioLyrics {
     private final TreeMap<Integer,String> lines = new TreeMap<>();
     private final int offset;
     private TextView view;
-    private String shown = "";
+    private String shown;
 
     RadioLyrics(String lrc) {
         Matcher adjustment = OFFSET.matcher(lrc);
@@ -38,8 +38,9 @@ final class RadioLyrics {
 
     void update(Activity activity, int position) {
         Map.Entry<Integer,String> entry = lines.floorEntry(position + offset);
-        String text = entry == null ? "" : entry.getValue();
-        if (shown.equals(text)) return;
+        String raw = entry == null ? "" : entry.getValue();
+        String text = raw.isEmpty() ? "♫ 广播中" : "♫ " + raw;
+        if (text.equals(shown)) return;
         shown = text;
         if (view == null) {
             float dp = activity.getResources().getDisplayMetrics().density;
@@ -49,25 +50,26 @@ final class RadioLyrics {
             bg.setColor(0x880d1422);
             bg.setCornerRadii(new float[]{0,0,r,r,r,r,0,0});
             view = new TextView(activity);
+            view.setTypeface(NetHealth.typeface(activity));
             view.setBackground(bg);
             view.setTextColor(0xffffffff);
             view.setTextSize(14);
             view.setMaxLines(3);
             view.setPadding(pad, pad, 2 * pad, pad);
             ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
-            view.setMaxWidth(Math.round(decor.getWidth() * .42f));
+            if (decor.getWidth() > 0) view.setMaxWidth(Math.round(decor.getWidth() * .42f));
             LinearLayout stack = NetHealth.overlayStack(activity);
             stack.addView(view, 0, new LinearLayout.LayoutParams(-2, -2));
         }
         view.setText(text);
-        view.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        view.setVisibility(View.VISIBLE);
         NetHealth.onLyricsChanged();
     }
 
     void remove() {
         if (view != null && view.getParent() instanceof ViewGroup) ((ViewGroup)view.getParent()).removeView(view);
         view = null;
-        shown = "";
+        shown = null;
         NetHealth.onLyricsChanged();
     }
 }

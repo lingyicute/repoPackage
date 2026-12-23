@@ -125,7 +125,7 @@ public final class RoomHttp extends WebSocketListener {
             ws = CLIENT.newWebSocket(request, this);
             // OkHttp queues sends during Upgrade, preserving JoinGame as its own message.
             while (!stopped) {
-                if (ws.queueSize() + batch.size() > LIMIT || !ws.send(ByteString.of(batch.toByteArray()))) return;
+                if (ws.queueSize() + batch.size() > LIMIT || !ws.send(ByteString.of(batch.toByteArray()))) { stop(true); return; }
                 joinSent = true;
                 batch.reset();
                 append(in, batch);

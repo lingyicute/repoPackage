@@ -111,3 +111,31 @@ class RadioTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<11I', code), (
             0xb9400289, 0x528ea9aa, 0x72ad2e6a, 0x6b0a013f, 0x540000c1,
             0x900150a9, 0xbd4a5121, 0x1e2e1002, 0x1e213841, 0x1e210800, 0x147ab131))
+
+
+class OverlayContractTest(unittest.TestCase):
+    def test_overlay_font_lyrics_debounce_and_offline_contracts(self):
+        here = Path(__file__).resolve().parent
+        chat = (here / 'ChatCommands.java').read_text(encoding='utf-8')
+        health = (here / 'NetHealth.java').read_text(encoding='utf-8')
+        lyrics = (here / 'RadioLyrics.java').read_text(encoding='utf-8')
+        room = (here / 'RoomHttp.java').read_text(encoding='utf-8')
+
+        self.assertIn('"/health auto".equals(text)', chat)
+        self.assertIn('NetHealth.MODE_AUTO', chat)
+
+        self.assertIn('"♫ 广播中"', lyrics)
+        self.assertIn('"♫ " + raw', lyrics)
+        self.assertNotIn('View.GONE', lyrics)
+        self.assertIn('setTypeface(NetHealth.typeface(activity))', lyrics)
+
+        self.assertIn('MIN_SHOW_MS = 10_000L', health)
+        self.assertIn('getIdentifier("lato_regular", "font"', health)
+        self.assertIn('setTypeface(typeface(activity))', health)
+        self.assertIn('ConnectivityManager', health)
+        self.assertIn('roomFailed = true', health)
+        self.assertIn('holdUntil = 0L', health)
+        self.assertIn('holdUntil = now + MIN_SHOW_MS', health)
+        self.assertIn('shouldTick()', health)
+
+        self.assertIn('stop(true);', room)

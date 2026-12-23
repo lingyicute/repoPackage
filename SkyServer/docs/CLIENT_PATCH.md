@@ -45,7 +45,7 @@
 - **启动与同进程校验**：`teleport_picker.py` 在 `GameActivity.onResume()` 注入 `RoomHttp.start()`，在 Android 抽象 Unix 命名空间监听 `r%010d`（自身 PID）。接受连接后通过 `LocalSocket.getPeerCredentials().getPid()` 与原生侧 `SO_PEERCRED` 双向核对对端 PID 等于当前进程，名称不作为凭证。
 - **WSS 客户端**：复用 `classes3.dex` 内置 `okhttp3.OkHttpClient`（编译期通过 `teleport_picker.py` 的 `room_stubs` 提供签名，不重复打入 OkHttp/Okio），禁用重定向、禁用失败重连、配置 `pingInterval = 6s`、`connectTimeout = 5s`、`readTimeout = 10s`，固定连接 `wss://<BuildConfig.SKY_SERVER_HOSTNAME>:443/room/ws`。
 - **分批与流控**：`upload` 线程首帧读取并发送单条 `JoinGame`，随后在有待读数据时合批打包（单条上限 `256 KiB` / `4096` 条）；若 `ws.queueSize() + batch.size() > 256 KiB` 则关闭 IPC。`onMessage(WebSocket, ByteString)` 校验下行批长与每条长度（`3..0x2103`），零字节保活帧在 IPC 转为 2 字节 `0x0000`；异常时直接关闭 IPC，不重放或回退 ENet。
-- **联机探测与网络状态悬浮窗（`NetHealth.java`）**：`onOpen` 且首条 `JoinGame` 入队后，每 `1000 ms` 发送一条文本探测帧 `p:<seq>`，`onMessage(WebSocket, String)` 收到回显计算往返延迟并维护 60 秒滑动窗口（超时 `2000 ms` 或异常断线判丢包）。`NetHealth` 复用 `RadioLyrics` 的左上方半透明胶囊样式并共享纵向容器置于歌词下方：默认当延迟 `> 750 ms` 或丢包 `> 0%` 时显示，两项均恢复后隐藏；按延迟（`<500` 绿、`500..750` 黄、`>750` 红）与丢包（`0%` 绿、`1..3%` 黄、`>3%` 红）着色。
+- **联机探测与网络状态悬浮窗（`NetHealth.java`）**：`onOpen` 且首条 `JoinGame` 入队后，每 `1000 ms` 发送一条文本探测帧 `p:<seq>`，`onMessage(WebSocket, String)` 收到回显计算往返延迟并维护 60 秒滑动窗口（超时 `2000 ms` 或异常断线判丢包）；`RoomHttp` 建连失败（`onFailure`）及发送队列异常也会以 `failed = true` 通知 `NetHealth`。`NetHealth` 同时通过 `ConnectivityManager.registerDefaultNetworkCallback` 与 `getActiveNetwork` 检查感知系统完全断网，并在断网或房间连接未恢复时显示红色 `延迟: 离线/断开   丢包: 100%`；自动模式（`MODE_AUTO`）具备 10 秒防抖保持（一旦显示则至少保持 10 秒，到期且网络恢复后隐藏）。悬浮窗复用 `RadioLyrics` 的左上方半透明胶囊样式并共享纵向容器置于歌词下方，双方共用 `NetHealth.typeface` 加载并缓存 `font/lato_regular`（`Nebulove.ttf`）；按延迟（`<500` 绿、`500..750` 黄、`>750` 红）与丢包（`0%` 绿、`1..3%` 黄、`>3%` 红）着色。
 
 ### 原生层 ENet 槽位替换与统计 ABI（`room_http.c` / `room_http.py`）
 
@@ -100,7 +100,7 @@
   - `"/tp"` / `"/dr"`：弹出 `TeleportPicker` 原生暗色搜索列表框；点选后提交内部动作指令 `\u0001tp <Map> <Entrance>` / `\u0001dr <Slot>`，取消以 `("", false, true)` 关闭；
   - `"/tp <Map> <Entrance>"`：在 Java 层核对 `TeleportMaps` 地图名存在性与入口字符 `[A-Za-z0-9_]{1,64}`，合法时转为 `\u0001tp ...` 提交原生层执行，非法参数直接静默关闭；
   - `"/dr 0|1|2|3|8"`：在 Java 层校验槽位后转为 `\u0001dr <Slot>` 提交原生层，其余 `/dr` 参数静默关闭；
-  - `"/health on"` / `"/health off"`（及 `"/health auto"`）：纯 Java 层控制 `NetHealth` 网络状态悬浮窗常开、常关或恢复自动阈值显示；
+  - `"/health on"` / `"/health off"` / `"/health auto"`：纯 Java 层控制 `NetHealth` 网络状态悬浮窗常开、常关或重置保持计时并恢复默认自动阈值显示；
   - 其余未知 `/` 命令以及裸 `\u0001` 输入均直接在 Java 层静默关闭，不再传入原生聊天链路。
 
 ### 原生执行桥接（`private_actions.py`）
@@ -118,7 +118,7 @@
 - **Java 控制与播放（`Radio.java`、`RadioIO.java`、`RadioLyrics.java`）**：
   - `teleport_picker.py` 在 `OAuth.OnAccountSuccess` 注入 `Radio.login(idToken)` 计算 `SHA-256("radio:" + idToken)`；在 `GameActivity.onResume` / `onPause` 注入前后台生命周期回调。
   - 独立单线程池 `CONTROL` 轮询 `POST /radio/poll`（超时 6s/12s，15s 失联判 `failed`）；`MEDIA` 线程通过 `HttpsURLConnection`（禁止非 HTTPS、限制 4 跳重定向、上限 64 MiB、不转发 `X-Radio-Key`）下载至私有缓存并交 `MediaPlayer.prepareAsync()` 后立即删除临时文件。
-  - 通过单调时钟 `SystemClock.elapsedRealtime()` 与半 RTT 中点对齐起播时间 `start = midpoint + (at - now)`，在 `start - 800ms` 至 `start` 之间用 `ValueAnimator` 将衰减量平滑升至 `1.0`（结束或停止时 900 ms 淡出回 `0`）；晚于 `start + 80ms` 时自动 `seekTo`；`RadioLyrics` 解析标准及多标签/偏移 LRC 并在屏幕左上悬浮显示。
+  - 通过单调时钟 `SystemClock.elapsedRealtime()` 与半 RTT 中点对齐起播时间 `start = midpoint + (at - now)`，在 `start - 800ms` 至 `start` 之间用 `ValueAnimator` 将衰减量平滑升至 `1.0`（结束或停止时 900 ms 淡出回 `0`）；晚于 `start + 80ms` 时自动 `seekTo`；`RadioLyrics` 解析标准及多标签/偏移 LRC 并在屏幕左上以 `NetHealth.typeface`（`Nebulove`）悬浮显示：存在有效歌词时显示 `"♫ <歌词>"`，无歌词、空白间奏行或尚未到达首句时机时显示 `"♫ 广播中"`。
 - **原生 FMOD 混音钩子（`radio_mixer.py`、`radio_gain.c`）**：
   - `radio_mixer.py` 验证 `0xdf5944..0xdf5b58` 与末尾 RW `PT_LOAD` 段（原 `p_vaddr + p_memsz == 0x384aa50`）后，将 `p_memsz` 扩 4 字节（内核自动零初始化为 `0.0f`），在 `/tp` 表尾 `0xe36014` 写入混音钩子并修改 `0xdf5b50` 的 `BL` 指向该处：仅当通道名前 4 字节为 `"Musi"`（`0x6973754d`）时执行 `s0 *= (1.0 - duck)`，再尾跳回原 `VCA::setVolume` PLT（`0x2ce2500`）。
   - `radio_gain.c` 由 Android NDK（ARM64 API 26，`16 KiB` 页对齐）编译为 `lib/arm64-v8a/libradio_gain.so`，`Java_com_tgc_sky_ui_Radio_duck` 通过 `dl_iterate_phdr` 校验 `libBootloader.so` 新 `p_memsz == 0x384aa54` 后原子写入衰减浮点值。
@@ -128,7 +128,7 @@
 ## 8. 字体、贴图、启动画面与汉化资源
 
 - **星念你字体嵌入（`nebulove.py`）**：
-  - 校验 `assets/nebulove/Nebulove.ttf` SHA-256 后，直接替换 `res/font/lato_{regular,light,italic,light_italic}.ttf`。
+  - 校验 `assets/nebulove/Nebulove.ttf` SHA-256 后，直接替换 `res/font/lato_{regular,light,italic,light_italic}.ttf`（悬浮窗与弹窗选择器均通过 `lato_regular` 引用该字体；内置字库不含 `♫` 等音乐符号，显示时由 Android 系统字体自动回退）。
   - 重烘焙 7 个 Slug v7 字库（`Latin`、`Latin-Bold`、`Chinese-Uni-1..4`、`Chinese-Remaining`）：保留原字形 ID 与无对应/无轮廓字形；中文与符号在原横向步进内等比居中缩放，ASCII 字母与数字改用 Nebulove 原生横向步进与比例，并将主轮廓同步写入 `Latin`/`Latin-Bold` 的描边表、清零对应左字形 `+0x64` 字偶调整索引字段（不破坏共享字偶数组）。
 - **KTX 贴图重建（`make_texture_ktx.py`）**：
   - 保留原包 KTX1 220 字节头（含色彩空间 `0x9278` / `0x9279` 与 Kram 元数据），以 Lanczos / 双线性等比居中至目标尺寸后调用 `EtcTool` 编码：Steam 与 Local 登录徽标使用各自模板输出 `512×512`，`UILogo.ktx` 使用 `--premultiply` 输出 `2048×2048`。

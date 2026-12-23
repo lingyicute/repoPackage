@@ -48,6 +48,12 @@
 - 在 `TextField.submitText(TextView)` 中，编辑器动作 `0` 或 `4` 触发文本提交：读取 `getText().toString()` 后调用 `GameActivity.onKeyboardCompleteNative(text, callback, callback)`，随后清空输入框并置位 `m_submitted`；未提交直接关闭时传入 `("", callback, true)`。
 - 原生 JNI 入口 `0xd279ec` 检查含 NUL 的 UTF-8 长度不超过 512 字节：回调模式走 `0xd29974`，普通提交走 `0xd28ac0`，关闭走 `0xd26f28`。
 
+### 字体资源、清单配置与权限【已证实】
+
+- `AndroidManifest.xml` 声明包名为 `com.tgc.sky.android`、`minSdkVersion = 26`（Android 8.0），并已包含 `android.permission.INTERNET` 与 `android.permission.ACCESS_NETWORK_STATE`。
+- `resources.arsc`（包 `0x7f`）与 `com.tgc.sky.R$font` 定义了 5 个字体资源：`lato`（`0x7f090000` → `res/font/lato.xml`）、`lato_italic`（`0x7f090001`）、`lato_light`（`0x7f090002`）、`lato_light_italic`（`0x7f090003`）、`lato_regular`（`0x7f090004` → `res/font/lato_regular.ttf`）。
+- `com.tgc.sky.ui.text.Markup.GetTypefaceWithFallback` 与 `DefaultFont` 在富文本渲染时显式读取 `R$font.lato*` 并叠加 `assets/fonts/{notosans_sc_regular,notosans_kr_regular,kinuta_marumaru}.data` 回退；普通 `android.widget.TextView` 若未调用 `setTypeface`，会直接使用系统默认字体而不会自动套用 `lato_regular`。
+
 ---
 
 ## 3. 原生硬编码地址、设置菜单与玩法逻辑（`libBootloader.so`）
