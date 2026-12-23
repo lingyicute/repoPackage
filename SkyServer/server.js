@@ -2,7 +2,7 @@
 // One process runs the account API (HTTP/WS), the admin console and the WebSocket game room.
 import { radio } from './radio.js'
 import { isDeepStrictEqual } from 'node:util'
-import { statueOutfit } from './outfit.js'
+import { statueOutfit, validateOutfitInput, parseAdminOutfit } from './outfit.js'
 import { magic } from './magic.js'
 import { createServer } from 'node:http'
 import { createServer as createHttps } from 'node:https'
@@ -264,12 +264,7 @@ const ROUTES = {
   '/account/get_outfit': ctx => raw(ctx.user.outfit ? { result: 'ok', set_outfit: statueOutfit(ctx.user.outfit) } : { result: 'should_sync' }),
   '/account/set_outfit': ctx => {
     const o = ctx.body.outfit
-    const invalid = { status: 400, body: { error: 'bad_request' } }
-    if (!o || typeof o !== 'object' || Array.isArray(o)) return invalid
-    if (o.attitude != null && !['number', 'string'].includes(typeof o.attitude)) return invalid
-    try {
-      if (Buffer.byteLength(JSON.stringify(o)) >= 20000) return invalid
-    } catch { return invalid }
+    if (!validateOutfitInput(o)) return { status: 400, body: { error: 'bad_request' } }
     const before = statueOutfit(ctx.user.outfit)
     const set_outfit = statueOutfit(o)
     ctx.user.outfit = set_outfit
@@ -438,7 +433,10 @@ const ADMIN_PW = env.SKY_ADMIN_PASSWORD || randomBytes(9).toString('base64url') 
 if (ADMIN_PW.length < 10) throw new Error('SKY_ADMIN_PASSWORD must be at least 10 characters')
 const okPw = p => typeof p === 'string' && p.length >= 8 && p.length <= MAX_PW
 const view = () => ({
-  users: Object.values(db.users).map(u => ({ id: u.id, name: u.name, online: levelOf(u.id) != null })),
+  users: Object.values(db.users).map(u => ({
+    id: u.id, name: u.name, online: levelOf(u.id) != null,
+    hasOutfit: !!u.outfit, friendCount: Object.keys(u.contacts).length, whenCreated: u.when_created
+  })),
   friends: Object.keys(db.users).flatMap(a => friendsOf(a).filter(b => a < b).map(b => [a, b]))
 })
 let kick = () => {} // replaced once the room is up; disconnects a player by uuid
@@ -456,6 +454,31 @@ const ADMIN = {
   'POST /admin/api/radio': body => broadcast.publish(body, Object.keys(db.users)),
   'DELETE /admin/api/radio': () => broadcast.stop(),
   'GET /admin/api/state': () => view(),
+  'GET /admin/api/outfit': (_b, q) => {
+    requireUser(q.id)
+    const u = db.users[q.id]
+    return { id: u.id, name: u.name, saved: !!u.outfit, outfit: statueOutfit(u.outfit) }
+  },
+  'POST /admin/api/outfit': b => {
+    requireUser(b.id)
+    const parsed = parseAdminOutfit(b.outfit ?? b)
+    if (!parsed) throw new Error('无效的装扮定义：需要包含完整 10 槽位的合法装扮 JSON')
+    const u = db.users[b.id]
+    const before = statueOutfit(u.outfit)
+    const after = statueOutfit(parsed)
+    u.outfit = after
+    if (!isDeepStrictEqual(before, after)) refreshStatues(u)
+    return { id: u.id, name: u.name, saved: true, outfit: after }
+  },
+  'DELETE /admin/api/outfit': b => {
+    requireUser(b.id)
+    const u = db.users[b.id]
+    const before = statueOutfit(u.outfit)
+    delete u.outfit
+    const after = statueOutfit(undefined)
+    if (!isDeepStrictEqual(before, after)) refreshStatues(u)
+    return { id: u.id, name: u.name, saved: false, outfit: after }
+  },
   'POST /admin/api/user': b => {
     if (typeof b.name !== 'string' || !/^[\w.-]{3,32}$/.test(b.name) || !okPw(b.password)) throw new Error('用户名 3-32 位字母数字_.-；密码 8-128 位')
     if (Object.values(db.users).some(u => u.name.toLowerCase() === b.name.toLowerCase())) throw new Error('用户名已存在')
@@ -513,7 +536,11 @@ async function handle (req, res) {
       if (locked(key)) return send(res, 429, 'too many failures, try later', 'text/plain')
       if (!eq(pw, ADMIN_PW)) { if (pw) strike(key, 10); return send(res, 401, 'login required', 'text/plain', { 'www-authenticate': 'Basic realm="sky admin"' }) }
       bad.delete(key)
-      if (path === '/admin') return send(res, 200, adminPage, 'text/html')
+      if (path === '/admin') {
+        const nonce = randomBytes(16).toString('base64')
+        const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' https://musicdb.92li.uk; img-src 'self' https://musicdb.92li.uk data:; media-src https://musicdb.92li.uk; base-uri 'none'; form-action 'self'`
+        return send(res, 200, adminPage(nonce), 'text/html', { 'content-security-policy': csp })
+      }
       const fn = ADMIN[`${req.method} ${path}`]
       if (!fn) return send(res, 404, { error: 'not_found' })
       if (req.method !== 'GET' && String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') return send(res, 415, { error: 'json_only' }) // cross-site forms cannot send this content type
@@ -521,7 +548,7 @@ async function handle (req, res) {
       if (body === null) return send(res, 413, { error: 'body_too_large' })
       if (!body) return send(res, 400, { error: 'bad_request' })
       let out
-      try { out = fn(body) } catch (e) { return send(res, 400, { error: e.message }) }
+      try { out = fn(body, Object.fromEntries(url.searchParams)) } catch (e) { return send(res, 400, { error: e.message }) }
       if (req.method !== 'GET' && path !== '/admin/api/radio') save()
       return send(res, 200, out ?? { ok: true })
     }

@@ -20,15 +20,22 @@ export function radio (online, clock = Date.now) {
     }
     if (states.every(s => s === 'done')) stop('播放结束')
   }
+  const cleanMeta = v => typeof v === 'string' ? Array.from(v.replace(/[\x00-\x1f\x7f]/g, '').trim()).slice(0, 120).join('') : ''
   function status () {
     update()
     if (!show) return { phase: reason }
     const states = [...show.audience.values()]
     const phase = !show.at ? '等待下载' : clock() < show.at ? '等待起播' : '播放中'
-    return { phase, total: states.length,
-      ready: states.filter(s => s !== 'waiting').length, done: states.filter(s => s === 'done').length }
+    const out = {
+      phase, total: states.length,
+      ready: states.filter(s => s !== 'waiting').length,
+      done: states.filter(s => s === 'done').length
+    }
+    if (show.title) out.title = show.title
+    if (show.artist) out.artist = show.artist
+    return out
   }
-  function publish ({ url, lrc = '' }, ids) {
+  function publish ({ url, lrc = '', title = '', artist = '' }, ids) {
     update()
     if (show) throw new Error('请先停止当前广播')
     if (typeof url !== 'string' || url.length > 4096 || !URL.canParse(url) || !/^https:\/\//i.test(url) || /[\s\\]/.test(url)) throw new Error('请填写 HTTPS 歌曲直链')
@@ -37,7 +44,11 @@ export function radio (online, clock = Date.now) {
     if (typeof lrc !== 'string' || Buffer.byteLength(lrc) > 48 * 1024) throw new Error('请上传不超过 48 KiB 的 UTF-8 LRC')
     const audience = new Map(ids.filter(online).map(id => [id, 'waiting']))
     if (!audience.size) throw new Error('没有在线玩家')
-    show = { id: randomUUID(), url: src.href, lrc, audience, deadline: clock() + 180_000 }
+    show = {
+      id: randomUUID(), url: src.href, lrc,
+      title: cleanMeta(title), artist: cleanMeta(artist),
+      audience, deadline: clock() + 180_000
+    }
     return status()
   }
   function poll (uid, { id, state }) {

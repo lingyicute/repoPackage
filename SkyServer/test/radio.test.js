@@ -74,3 +74,12 @@ test('failure after playback starts does not interrupt the other listener', () =
   assert.equal(r.poll('a', { id, state: 'playing' }).cmd, 'play')
   assert.equal(r.status().total, 1)
 })
+
+test('optional song metadata is sanitized and shown in status without leaking to poll', () => {
+  const r = radio(() => true)
+  r.publish({ url: track.url, title: '  7\n\x00  ', artist: '陈奕迅' }, ['a'])
+  assert.equal(r.status().title, '7')
+  assert.equal(r.status().artist, '陈奕迅')
+  const dl = r.poll('a', {})
+  assert.deepEqual(Object.keys(dl).sort(), ['cmd', 'id', 'lrc', 'url'])
+})
