@@ -187,7 +187,7 @@ def build(apk_in: Path, apk_out: Path, host: str, *, dex=None, arsc=None,
                     raise ValueError(f"expected one APK entry: {entry}")
                 replacements[entry] = archive.read(entry)
         # Use the actual UI-customized library, before host/gameplay edits.
-        actions_lib = private_actions.patch(replacements[entry], levels, radio=radio_so is not None)
+        actions_lib = private_actions.patch(replacements[entry], radio=radio_so is not None)
         actions_lib = room_http.patch(actions_lib)
         replacements[entry], patch_report = patch_bootloader.build_patched_library(actions_lib, host)
 

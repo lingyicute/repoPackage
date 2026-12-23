@@ -17,7 +17,7 @@ class D8OutputTest(unittest.TestCase):
         self.decoded = Path(tmp.name)
         self.ui = self.decoded / 'com/tgc/sky/ui'
         self.ui.mkdir(parents=True)
-        self.classes = ['TeleportPicker', 'TeleportMaps', 'Radio', 'RadioIO',
+        self.classes = ['ChatCommands', 'NetHealth', 'TeleportPicker', 'TeleportMaps', 'Radio', 'RadioIO',
                         'RadioLyrics', 'RoomHttp', 'Radio$$ExternalSyntheticLambda0', 'TeleportPicker$1']
         for name in self.classes:
             (self.ui / (name + '.smali')).touch()

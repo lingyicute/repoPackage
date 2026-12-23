@@ -37,15 +37,10 @@ public final class TeleportPicker implements TextWatcher {
     private boolean completed;
 
     public static void submit(GameActivity game, String text, boolean callback) {
-        boolean dress = "/dr".equals(text);
-        if (callback || (!dress && !"/tp".equals(text))) {
-            game.onKeyboardCompleteNative(text, callback, callback);
-            return;
-        }
-        if (!game.isFinishing()) new TeleportPicker(game, dress).show();
+        ChatCommands.submit(game, text, callback);
     }
 
-    private TeleportPicker(GameActivity activity, boolean wardrobe) {
+    TeleportPicker(GameActivity activity, boolean wardrobe) {
         dress = wardrobe;
         game = activity;
         // Generated columns: Chinese name, level ID, default 0, named entrances...
@@ -92,7 +87,7 @@ public final class TeleportPicker implements TextWatcher {
         search.addTextChangedListener(this);
     }
 
-    private void show() {
+    void show() {
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         dialog.show();
@@ -111,12 +106,12 @@ public final class TeleportPicker implements TextWatcher {
 
     private void choose(int index) {
         if (dress) {
-            finish("/dr " + index);
+            finish("\u0001dr " + index);
             dialog.dismiss();
             return;
         }
         if (selected != null) {
-            finish("/tp " + selected[1] + " " + selected[index]);
+            finish("\u0001tp " + selected[1] + " " + selected[index]);
             dialog.dismiss();
             return;
         }

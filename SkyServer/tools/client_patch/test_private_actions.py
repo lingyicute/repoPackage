@@ -32,15 +32,11 @@ class Chat(unittest.TestCase):
                     archive.writestr(f'assets/Data/Levels/{name}/Objects.level.bin', b'')
             cls.destinations = actions.apk_levels(apk)
         asm = actions.Ks(actions.KS_ARCH_ARM64, actions.KS_MODE_LITTLE_ENDIAN)
-        cls.dress = bytes(asm.asm(actions.DRESS, addr=actions.DRESS_PC)[0])
         cls.start = 0xe35cd4
-        cls.code = actions.assemble_chat(asm, cls.start, cls.destinations)
+        cls.code = actions.assemble_chat(asm, cls.start)
 
     def test_catalog_bounds(self):
         self.assertEqual(self.destinations, set(self.maps))
-        # A lookup reading even one word past the table would accept this ID.
-        self.code += struct.pack('<I', actions.level_id('AssetOnly'))
-        self.assertEqual(self.send('/tp AssetOnly 0'), ['discard'])
 
     def test_missing_map(self):
         with TemporaryDirectory() as tmp:
@@ -56,8 +52,6 @@ class Chat(unittest.TestCase):
         cpu.mem_map(0x10000, 0x20000)
         cpu.mem_map(0xe35000, 0x2000)
         cpu.mem_write(self.start, self.code)
-        cpu.mem_map(actions.DRESS_PC & ~4095, 4096)
-        cpu.mem_write(actions.DRESS_PC, self.dress)
         cpu.reg_write(SP, 0x30000)
         for addr, ptr in [(0x13740, 0x21000), (0x21048, 0x22000), (0x22010, 0x21000)]:
             cpu.mem_write(addr, struct.pack('<Q', ptr))
@@ -109,10 +103,10 @@ class Chat(unittest.TestCase):
         lib = bytearray(0xa000)
         lib[:6] = b'\x7fELF\x02\x01'
         struct.pack_into('<Q', lib, 32, 64)
-        struct.pack_into('<HH', lib, 54, 56, 6)
+        struct.pack_into('<HH', lib, 54, 56, 5)
         for i, (off, va, size) in enumerate([(0x1000, 0x5c5000, 4096),
                 (0x2000, 0xe35000, 16384), (0x6000, 0x14cb000, 4096),
-                (0x7000, 0x2bfc000, 4096), (0x8000, 0x1bf8000, 4096), (0x9000, 0x19f5000, 4096)]):
+                (0x7000, 0x1bf8000, 4096), (0x8000, 0x19f5000, 4096)]):
             struct.pack_into('<IIQQQQQQ', lib, 64 + 56*i, 1, 5, off, va, 0, size, size, 4096)
         struct.pack_into('<i', lib, 0x1c38 + 14*4, 0xe35cd0 - 0xe355bc)
         offset = actions.Segments(lib).offset_of
@@ -157,7 +151,7 @@ class Chat(unittest.TestCase):
     def test_picker_commands(self):
         for name, (_, points) in picker.catalog().items():
             for point in points:
-                text = f'/tp {name} {point}'
+                text = f'\x01tp {name} {point}'
                 self.assertEqual(self.send(text), [name, 'White', '' if point == '0' else point, 'dispatch', 'sent'], text)
 
     def test_picker_hook(self):
@@ -172,19 +166,20 @@ class Chat(unittest.TestCase):
 
     def test_dress(self):
         for slot in (0, 1, 2, 3, 8):
-            self.assertEqual(self.send(f'/dr {slot}'), [slot, 'open', 'discard'])
-        for text in ('/dr', '/dr ', '/dr 4', '/dr 80', '/dr 2 ', '/dr -1'):
+            self.assertEqual(self.send(f'\x01dr {slot}'), [slot, 'open', 'discard'])
+        for text in ('\x01dr', '\x01dr ', '\x01dr 4', '\x01dr 80', '\x01dr 2 ', '\x01dr -1'):
             self.assertEqual(self.send(text), ['discard'])
-        self.assertEqual(self.send('/dr 2', busy=True), ['discard'])
-        self.assertEqual(self.send('/dress'), ['normal'])
+        self.assertEqual(self.send('\x01dr 2', busy=True), ['discard'])
+        self.assertEqual(self.send('/dress'), ['discard'])
 
     def test_chat(self):
-        for text in ('你好', 'hello', 'x/tp Dawn 0', '/tpa'):
+        for text in ('你好', 'hello', 'x/tp Dawn 0'):
             self.assertEqual(self.send(text), ['normal'])
 
-    def test_invalid(self):
-        for text in ('/tp', '/tp dawn 0', '/tp Dawn ', '/tp Dawn', '/tp Dawn 0 extra', '/tp Dawn ' + 'x'*65):
-            self.assertEqual(self.send(text), ['discard'])
+    def test_slash_and_ctrl_guard(self):
+        for text in ('/', '/tp', '/tp Dawn 0', '/dr 2', '/health on', '/tpa',
+                     '\x01', '\x01tp', '\x01tp ', '\x01tp Dawn', '\x01tp Dawn ', '\x01tp Dawn ' + 'x'*65):
+            self.assertEqual(self.send(text), ['discard'], text)
 
 
 if __name__ == '__main__':

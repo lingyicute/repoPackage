@@ -48,10 +48,12 @@ public final class Radio {
 
     public static void resume(Activity activity) {
         foreground = activity;
+        NetHealth.resume(activity);
         restart();
     }
 
     public static void pause(Activity activity) {
+        NetHealth.pause(activity);
         if (foreground != activity) return;
         foreground = null;
         restart();

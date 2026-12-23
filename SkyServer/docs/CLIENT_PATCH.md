@@ -44,7 +44,8 @@
 
 - **启动与同进程校验**：`teleport_picker.py` 在 `GameActivity.onResume()` 注入 `RoomHttp.start()`，在 Android 抽象 Unix 命名空间监听 `r%010d`（自身 PID）。接受连接后通过 `LocalSocket.getPeerCredentials().getPid()` 与原生侧 `SO_PEERCRED` 双向核对对端 PID 等于当前进程，名称不作为凭证。
 - **WSS 客户端**：复用 `classes3.dex` 内置 `okhttp3.OkHttpClient`（编译期通过 `teleport_picker.py` 的 `room_stubs` 提供签名，不重复打入 OkHttp/Okio），禁用重定向、禁用失败重连、配置 `pingInterval = 6s`、`connectTimeout = 5s`、`readTimeout = 10s`，固定连接 `wss://<BuildConfig.SKY_SERVER_HOSTNAME>:443/room/ws`。
-- **分批与流控**：`upload` 线程首帧读取并发送单条 `JoinGame`，随后在有待读数据时合批打包（单条上限 `256 KiB` / `4096` 条）；若 `ws.queueSize() + batch.size() > 256 KiB` 则关闭 IPC。`onMessage` 校验下行批长与每条长度（`3..0x2103`），零字节保活帧在 IPC 转为 2 字节 `0x0000`；异常时直接关闭 IPC，不重放或回退 ENet。
+- **分批与流控**：`upload` 线程首帧读取并发送单条 `JoinGame`，随后在有待读数据时合批打包（单条上限 `256 KiB` / `4096` 条）；若 `ws.queueSize() + batch.size() > 256 KiB` 则关闭 IPC。`onMessage(WebSocket, ByteString)` 校验下行批长与每条长度（`3..0x2103`），零字节保活帧在 IPC 转为 2 字节 `0x0000`；异常时直接关闭 IPC，不重放或回退 ENet。
+- **联机探测与网络状态悬浮窗（`NetHealth.java`）**：`onOpen` 且首条 `JoinGame` 入队后，每 `1000 ms` 发送一条文本探测帧 `p:<seq>`，`onMessage(WebSocket, String)` 收到回显计算往返延迟并维护 60 秒滑动窗口（超时 `2000 ms` 或异常断线判丢包）。`NetHealth` 复用 `RadioLyrics` 的左上方半透明胶囊样式并共享纵向容器置于歌词下方：默认当延迟 `> 750 ms` 或丢包 `> 0%` 时显示，两项均恢复后隐藏；按延迟（`<500` 绿、`500..750` 黄、`>750` 红）与丢包（`0%` 绿、`1..3%` 黄、`>3%` 红）着色。
 
 ### 原生层 ENet 槽位替换与统计 ABI（`room_http.c` / `room_http.py`）
 
@@ -92,19 +93,23 @@
 
 ## 6. 聊天本地指令、弹窗选择器与就地衣柜
 
-### 原生分派补丁（`private_actions.py`）
+### Java 层命令路由（`ChatCommands.java` / `TeleportPicker.java`）
 
-- **腾出代码空洞**：将 `NewToSky` 状态 14（`0xe35cd0`）直接跳至 `0xe38348` 并简化结尾直达 `0xe38954`，跳过首次进图问答弹窗，保留 `ShowMOTD` 与状态 15 写入，腾出 `[0xe35cd4, 0xe36044)` 供 `/tp` 与混音钩子使用。
-- **聊天截获（`0x14cb3c8`）**：
-  - 精确匹配裸 `/tp` 或非法 `/tp` 参数直接跳 `0x14cb49c` 静默丢弃；
-  - 匹配 `/tp <Map> <Entrance>`：对 `<Map>` 实时计算 32 位 FNV-1a 并二分/线性扫描内嵌的地图 ID 表（由 `docs/MAPS.md` 中在 APK 内存在对应 `Objects.level.bin` 的地图生成），校验入口字符合法（`[A-Za-z0-9_]` 且长度 ≤ 64）后构造白光传送目标（`0` 转为空串）跳至 `0x14cb494`；
-  - 非 `/tp` 跳转至 `0x2bfcd00`（原零填充区）：精确匹配 `/dr 0|1|2|3|8` 后校验 `[x19+0x18] → [+0x740] → [+0x48]` 衣柜管理器与菜单状态（编号 `< 0x3b`、`+0x469 == 255`、当前未激活），在栈上构造配置结构体（`showAllPurchased = 1`、主槽位 `0/1/2/3/8`、允许子页）调 `0x1bf88a0` 与 `0x19f5514`，走 `0x14cb494` 外的静默退出 `0x14cb49c`；裸 `/dr` 或其余 `/dr ` 均丢弃；
-  - 其余普通聊天执行被替换的原 `BL 0xf2f070` 并返回 `0x14cb3cc`。
+- 从 `docs/MAPS.md` 解析地图与入口生成 `TeleportMaps.java`，同 `ChatCommands.java`、`NetHealth.java`、`TeleportPicker.java`、`RoomHttp.java`、`Radio*.java` 经 `javac --release 8` 与 `d8 --min-api 26` 编译后反汇编合并至 `smali-out/com/tgc/sky/ui/`（不打入编译用 `GameActivity` 与 `BuildConfig` 桩）。
+- 在 `TextField.submitText(TextView)` 将 `GameActivity.onKeyboardCompleteNative` 替换为 `TeleportPicker.submit` → `ChatCommands.submit(GameActivity, String, boolean)`，统一在 Java 层过滤并处理全部 `/` 命令：
+  - `"/tp"` / `"/dr"`：弹出 `TeleportPicker` 原生暗色搜索列表框；点选后提交内部动作指令 `\u0001tp <Map> <Entrance>` / `\u0001dr <Slot>`，取消以 `("", false, true)` 关闭；
+  - `"/tp <Map> <Entrance>"`：在 Java 层核对 `TeleportMaps` 地图名存在性与入口字符 `[A-Za-z0-9_]{1,64}`，合法时转为 `\u0001tp ...` 提交原生层执行，非法参数直接静默关闭；
+  - `"/dr 0|1|2|3|8"`：在 Java 层校验槽位后转为 `\u0001dr <Slot>` 提交原生层，其余 `/dr` 参数静默关闭；
+  - `"/health on"` / `"/health off"`（及 `"/health auto"`）：纯 Java 层控制 `NetHealth` 网络状态悬浮窗常开、常关或恢复自动阈值显示；
+  - 其余未知 `/` 命令以及裸 `\u0001` 输入均直接在 Java 层静默关闭，不再传入原生聊天链路。
 
-### Android 弹窗选择器（`teleport_picker.py` / `TeleportPicker.java`）
+### 原生执行桥接（`private_actions.py`）
 
-- 从 `docs/MAPS.md` 解析地图与入口生成 `TeleportMaps.java`，同 `TeleportPicker.java`、`RoomHttp.java`、`Radio*.java` 经 `javac --release 8` 与 `d8 --min-api 26` 编译后反汇编合并至 `smali-out/com/tgc/sky/ui/`（不打入编译用 `GameActivity` 与 `BuildConfig` 桩）。
-- 在 `TextField.submitText(TextView)` 替换 `GameActivity.onKeyboardCompleteNative` 为 `TeleportPicker.submit(GameActivity, String, boolean)`：仅当非回调输入且文本精确等于 `"/tp"` 或 `"/dr"` 时弹出原生暗色搜索列表框；点选结果后以 `(command, false, false)` 提交至原生层，取消以 `("", false, true)` 关闭。
+- **腾出代码空洞**：将 `NewToSky` 状态 14（`0xe35cd0`）直接跳至 `0xe38348` 并简化结尾直达 `0xe38954`，跳过首次进图问答弹窗，保留 `ShowMOTD` 与状态 15 写入，腾出 `[0xe35cd4, 0xe36044)` 供最小化原生动作桥接与混音钩子使用（不再占用 `0x2bfcd00` 空洞，也不再在 `.so` 内嵌地图哈希表）。
+- **内部动作执行（`0x14cb3c8`）**：
+  - 匹配 `\x01tp <Map> <Entrance>` 时拆分地图名与入口名，构造白光传送目标（`0` 转为空串）跳至 `0x14cb494`；
+  - 匹配 `\x01dr <Slot>` 时校验 `[x19+0x18] → [+0x740] → [+0x48]` 衣柜管理器与菜单状态（编号 `< 0x3b`、`+0x469 == 255`、当前未激活），构造配置结构体（`showAllPurchased = 1`、主槽位 `0/1/2/3/8`、允许子页）调 `0x1bf88a0` 与 `0x19f5514`，走静默退出 `0x14cb49c`；
+  - 首字节为 `/` 或 `\x01` 的兜底非法输入跳 `0x14cb49c` 静默丢弃；其余普通聊天执行被替换的原 `BL 0xf2f070` 并返回 `0x14cb3cc`.
 
 ---
 

@@ -57,7 +57,7 @@ async function serve (t, allow = () => true) {
     const peer = { got: [], closed: false, ws }
     ws.on('close', () => { peer.closed = true })
     ws.on('message', (data, binary) => {
-      assert.ok(binary)
+      if (!binary) return
       for (const packet of unpack(data, 3)) peer.got.push(...frames(packet))
     })
     peer.write = async body => {
@@ -412,4 +412,19 @@ test('WS room: extended upstream ACK restores a quiet Avatar after the entire lo
   assert.deepEqual([...body.subarray(0, 3)], [3, 2, 0])
   assert.notEqual(body[3], seq)
   assert.deepEqual(new SnapshotReader().read(body.subarray(3)).data, Buffer.of(alice.id, 4, 0, 0, 0, 9, 8, 7, 6))
+})
+
+test('WS room: text latency probe echoes after join and rejects invalid text', async t => {
+  const { connect } = await serve(t)
+  const peer = connect()
+  await join(peer, '00000000-0000-4000-8000-00000000000c')
+  await until(() => peer.got.some(frame => frame.id === PacketIds.EnterGame))
+  const replies = []
+  peer.ws.on('message', (data, binary) => {
+    if (!binary) replies.push(data.toString('utf8'))
+  })
+  peer.ws.send('p:42')
+  await until(() => replies.includes('p:42'))
+  peer.ws.send('bad')
+  await until(() => peer.closed)
 })

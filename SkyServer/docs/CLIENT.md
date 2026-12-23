@@ -97,6 +97,9 @@
 - **FMOD 用户混音**：`assets/Data/Audio/Fmod/fmodandroid/MasterBankGold.strings.bank` 包含 `vca:/Instrument`、`Master`、`Music`、`SFX`、`Video`，其中 `vca:/Music` GUID 为 `c2144d57-9724-42c9-959b-16e6b0766de8`。
   - `0xdf5908..0xdf5b68` 遍历用户混音通道（`x27` 索引，`x20` 步长 96，指向不含 `vca:/` 前缀的通道名，`[x20-8]` 为缓存 VCA，`0xdf5afc` 调 `System::getVCAByID`，`[x20-32]` 为浮点音量平方值）；`0xdf5b50` 调用 PLT `0x2ce2500`（`VCA::setVolume`，GOT `0x2e93168`）；`0xdfd1b4` 为 `Bus::setVolume`。
   - 最后一个可读写（`PF_R | PF_W`）`PT_LOAD` 段原始内存末地址（`p_vaddr + p_memsz`）为 `0x384aa50`。
+- **原生房间统计回调与网络校时【已证实】**：
+  - `0x1add2dc` 采样活动 `Host`（`+0x38` peers、`+0x40` peerCount、`+0x2b20` connectedPeers）与主 `Peer`（`+0x48` state == 5）中的 `Peer+0xd8`（`uint32` `roundTripTime`，毫秒）及 `Peer+0x94`（`uint32` `packetLoss`，按 `2^-16` 即 `0x37800000` 缩放为浮点）。
+  - `0x1ae8a00` 发送 `NetTimePing`（`PacketId = 12`）并向 `"net time"` 统计上报大小（`0x1add790` / `0x1ae5f80`）。
 - **本地聊天命令入口与衣柜菜单**：
   - 本地发送函数 `0x14cb3c8` 中：`x19` 为聊天管理器，`x20` 为事件上下文，`x22+0xe8` 为本地发送队列文本，`x21` 在提交路径中作为暂存寄存器；`0x14cb3c8` 原指令为 `BL 0xf2f070`（取事件类型，返回至 `0x14cb3cc`），成功发送出口 `0x14cb494`（将 `x20` 作为待启动事件），静默丢弃出口 `0x14cb49c`。
   - 原生传送构建：`0x14aacf0`、`0x1752e30`、`0x1752e04` 与字符串赋值 `0xe0e108`/`0xe234d4` 可构造白光传送目标（`x19+0x18 → +0x528 → +0x6280` 写入目标入口名）。

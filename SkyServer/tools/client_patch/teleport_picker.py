@@ -82,11 +82,11 @@ def payload_files(decoded):
         # implementations. Keep the implementations, not the annotation library.
         if f.parent == annotations:
             continue
-        if f.parent != ui or not f.name.startswith(('Teleport', 'Radio', 'RoomHttp')):
+        if f.parent != ui or not f.name.startswith(('ChatCommands', 'NetHealth', 'Teleport', 'Radio', 'RoomHttp')):
             raise ValueError(f'unexpected D8 output: {f}')
         files.append(f)
-    required = {'TeleportPicker.smali', 'TeleportMaps.smali', 'Radio.smali',
-                'RadioIO.smali', 'RadioLyrics.smali', 'RoomHttp.smali'}
+    required = {'ChatCommands.smali', 'NetHealth.smali', 'TeleportPicker.smali', 'TeleportMaps.smali',
+                'Radio.smali', 'RadioIO.smali', 'RadioLyrics.smali', 'RoomHttp.smali'}
     if not required <= {f.name for f in files}:
         raise ValueError('missing picker or radio classes')
     return files
@@ -111,9 +111,11 @@ def room_stubs(work):
         'okhttp3.WebSocket': """interface WebSocket {
             long queueSize();
             boolean send(okio.ByteString bytes);
+            boolean send(String text);
             void cancel();
         }""",
         'okhttp3.WebSocketListener': """abstract class WebSocketListener {
+            public void onOpen(WebSocket ws, Response response) {}
             public abstract void onMessage(WebSocket ws, okio.ByteString bytes);
             public abstract void onMessage(WebSocket ws, String text);
             public abstract void onFailure(WebSocket ws, Throwable error, Response response);
@@ -164,7 +166,7 @@ def build(root, android, d8, baksmali):
         data.write_text('package com.tgc.sky.ui; final class TeleportMaps { static final String[] ROWS = {\n'
                         + ',\n'.join(lines) + '\n}; }', encoding='utf-8')
         subprocess.run(['javac', '--release', '8', '-encoding', 'UTF-8', '-classpath', android,
-                        '-d', work, stub, config, data, *room_stubs(work), HERE / 'TeleportPicker.java', HERE / 'RoomHttp.java',
+                        '-d', work, stub, config, data, *room_stubs(work), HERE / 'ChatCommands.java', HERE / 'NetHealth.java', HERE / 'TeleportPicker.java', HERE / 'RoomHttp.java',
                         *sorted(HERE.glob('Radio*.java'))], check=True)
         classes = sorted((work / PACKAGE / 'ui').glob('*.class'))
         subprocess.run([d8, '--min-api', '26', '--lib', android, '--output', work, *classes], check=True)

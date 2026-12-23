@@ -3,13 +3,18 @@ package com.tgc.sky.ui;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import com.tgc.sky.BuildConfig;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -21,12 +26,23 @@ import okio.ByteString;
 // supplied in a handoff, a redirect or a room packet.
 public final class RoomHttp extends WebSocketListener {
     private static final int LIMIT = 256 * 1024;
+    private static final AtomicLong NEXT_SESSION = new AtomicLong(1);
+    private static final ScheduledExecutorService PROBES = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "room-probe");
+        t.setDaemon(true);
+        return t;
+    });
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
         .pingInterval(6, TimeUnit.SECONDS).build();
     private static LocalServerSocket listener;
     private final LocalSocket socket;
+    private final long sessionId = NEXT_SESSION.getAndIncrement();
+    private long nextSeq = 1;
+    private ScheduledFuture<?> probeTask;
+    private WebSocket activeWs;
+    private volatile boolean joinSent;
     private volatile boolean stopped;
 
     private RoomHttp(LocalSocket socket) { this.socket = socket; }
@@ -63,12 +79,29 @@ public final class RoomHttp extends WebSocketListener {
         }
     }
 
-    private synchronized void stop() {
+    private void stop() { stop(false); }
+
+    private synchronized void stop(boolean failed) {
         if (stopped) return;
         stopped = true;
+        if (probeTask != null) {
+            probeTask.cancel(false);
+            probeTask = null;
+        }
+        activeWs = null;
+        NetHealth.onDisconnected(sessionId, failed);
         try { socket.shutdownInput(); } catch (IOException ignored) {}
         try { socket.shutdownOutput(); } catch (IOException ignored) {}
         try { socket.close(); } catch (IOException ignored) {}
+    }
+
+    private synchronized void sendProbe() {
+        if (stopped || !joinSent || activeWs == null) return;
+        long seq = nextSeq++;
+        long sentAt = SystemClock.elapsedRealtime();
+        if (activeWs.send("p:" + seq)) {
+            NetHealth.onProbeSent(sessionId, seq, sentAt);
+        }
     }
 
     private static void append(DataInputStream in, ByteArrayOutputStream batch) throws IOException {
@@ -93,6 +126,7 @@ public final class RoomHttp extends WebSocketListener {
             // OkHttp queues sends during Upgrade, preserving JoinGame as its own message.
             while (!stopped) {
                 if (ws.queueSize() + batch.size() > LIMIT || !ws.send(ByteString.of(batch.toByteArray()))) return;
+                joinSent = true;
                 batch.reset();
                 append(in, batch);
                 for (int i = 1; i < 4096 && batch.size() <= LIMIT - 0x2122 && in.available() >= 2; i++)
@@ -104,6 +138,15 @@ public final class RoomHttp extends WebSocketListener {
             stop();
             if (ws != null) ws.cancel();
         }
+    }
+
+    @Override public void onOpen(WebSocket ws, Response response) {
+        synchronized (this) {
+            if (stopped) return;
+            activeWs = ws;
+            probeTask = PROBES.scheduleAtFixedRate(this::sendProbe, 300, 1000, TimeUnit.MILLISECONDS);
+        }
+        NetHealth.onConnected(sessionId);
     }
 
     @Override public void onMessage(WebSocket ws, ByteString message) {
@@ -121,11 +164,24 @@ public final class RoomHttp extends WebSocketListener {
                 i += 2 + n;
             }
             socket.getOutputStream().write(batch.length == 0 ? new byte[2] : batch);
-        } catch (IOException | RuntimeException ignored) { stop(); }
+        } catch (IOException | RuntimeException ignored) { stop(true); }
     }
 
-    @Override public void onMessage(WebSocket ws, String text) { stop(); }
+    @Override public void onMessage(WebSocket ws, String text) {
+        if (stopped) return;
+        if (text != null && text.startsWith("p:")) {
+            try {
+                long seq = Long.parseLong(text.substring(2));
+                if (seq > 0) {
+                    NetHealth.onProbeAck(sessionId, seq, SystemClock.elapsedRealtime());
+                    return;
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        stop(true);
+    }
+
     @Override public void onClosing(WebSocket ws, int code, String reason) { stop(); }
     @Override public void onClosed(WebSocket ws, int code, String reason) { stop(); }
-    @Override public void onFailure(WebSocket ws, Throwable error, Response response) { stop(); }
+    @Override public void onFailure(WebSocket ws, Throwable error, Response response) { stop(true); }
 }

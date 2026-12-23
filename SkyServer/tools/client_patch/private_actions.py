@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""ARM64 run-3 only. Apply after --private-ui and before host redirection."""
+"""ARM64 run-3 only. Apply after --private-ui and before host redirection.
+
+All '/' command filtering, parsing and validation live in Java (ChatCommands).
+The native bootloader only executes pre-validated internal triggers (\x01tp,
+\x01dr) on the game thread, with a minimal '/' / '\x01' guard.
+"""
 import argparse
 import hashlib
 from pathlib import Path
@@ -14,11 +19,8 @@ except ImportError as exc:
 from patch_bootloader import Segments
 from teleport_picker import catalog
 
-# Verify the dispatch table reader, all repurposed instructions and both exits.
-DRESS_PC = 0x2bfcd00  # zero padding after RET at 2bfcc04, before 2bfd000
-DRESS_SIZE = 0x100
+# Verify the wardrobe functions, repurposed NewToSky instructions and chat hook.
 BLOCKS = [
-    (DRESS_PC, DRESS_PC + DRESS_SIZE, hashlib.sha256(bytes(DRESS_SIZE)).hexdigest()),
     (0x1bf88a0, 0x1bf89bc, 'c18aeac72e25d68224281ea842fbced8ca2b3af82fdb3ac5d0aeed4e71d3c441'),
     (0x19f5514, 0x19f5530, '44ffe5502e1b17434df3a017614d36ba64ffaa4cfa26b437ebc347b180947719'),
     (0xe35598, 0xe355d8, 'b8b88cb3b0268a62059b8cf5a1d895346a15372c7c60f9b3a88e2ccc4df53e64'),
@@ -28,54 +30,41 @@ BLOCKS = [
 ]
 
 
-def level_id(name):
-    value = 0x811c9dc5
-    for b in name.encode('ascii'):
-        value = ((value ^ b) * 0x1000193) & 0xffffffff
-    return value
-
-
 # At 14cb3c8: x19 = chat manager, x20 = event context, x22 + e8 = local
 # queue text. No extra frame. x21 is scratch in the replaced send path.
-# Only the original BL is displaced. Never pass a received message here.
+# Only the original BL is displaced; normal path leaves x0 untouched.
 CHAT = '''
     add x9, x22, #0xe8
     ldr w10, [x9]
-    mov w11, #0x742f
-    movk w11, #0x70, lsl #16
-    cmp w10, w11
-    b.eq discard
+    mov w11, #0x7401
     movk w11, #0x2070, lsl #16
     cmp w10, w11
-    b.ne normal
+    b.eq tp_parse
+    mov w11, #0x6401
+    movk w11, #0x2072, lsl #16
+    cmp w10, w11
+    b.eq dress
+    and w10, w10, #0xff
+    cmp w10, #47
+    b.eq discard
+    cmp w10, #1
+    b.eq discard
+    bl #0xf2f070
+    b #0x14cb3cc
+tp_parse:
     add x9, x9, #4
-    mov w10, #0x9dc5
-    movk w10, #0x811c, lsl #16
-    mov w11, #0x193
-    movk w11, #0x100, lsl #16
     mov w12, #0
 map_loop:
     ldrb w13, [x9], #1
     cmp w13, #32
     b.eq map_done
     cbz w13, discard
-    eor w10, w10, w13
-    mul w10, w10, w11
     add w12, w12, #1
     cmp w12, #64
     b.lo map_loop
     b discard
 map_done:
-    adr x11, maps
-    mov w14, #{count}
-lookup:
-    ldr w13, [x11], #4
-    cmp w13, w10
-    b.eq found
-    subs w14, w14, #1
-    b.ne lookup
-    b discard
-found:
+    cbz w12, discard
     mov x21, x9
     ldrb w10, [x9]
     cbz w10, discard
@@ -83,16 +72,6 @@ found:
 point_loop:
     ldrb w10, [x9], #1
     cbz w10, ready
-    cmp w10, #95
-    b.eq next_char
-    sub w13, w10, #48
-    cmp w13, #9
-    b.ls next_char
-    orr w10, w10, #32
-    sub w10, w10, #97
-    cmp w10, #25
-    b.hi discard
-next_char:
     subs w11, w11, #1
     b.ne point_loop
     b discard
@@ -132,56 +111,35 @@ ready:
     mov w1, #1
     bl #0x1752e04
     b #0x14cb494
-discard:
-    b #0x14cb49c
-normal:
-    b #{dress}
-white:
-    .word 0x74696857, 0x65
-maps:
-    nop
-'''
-
-
-# Non-/tp local submissions. The normal path must leave x0 unchanged.
-# Use only the fields read by OutfitSelect::configure; no world object or
-# region is registered. x21 survives both calls; SP remains 16-byte aligned.
-DRESS = """
-    mov w11, #0x642f
-    movk w11, #0x72, lsl #16
-    cmp w10, w11
-    b.eq reject
-    movk w11, #0x2072, lsl #16
-    cmp w10, w11
-    b.ne chat
+dress:
     ldrh w12, [x9, #4]
     sub w12, w12, #48
     cmp w12, #3
     b.ls allowed
     cmp w12, #8
-    b.ne reject
+    b.ne discard
 allowed:
     ldr x8, [x19, #0x18]
-    cbz x8, reject
+    cbz x8, discard
     ldr x8, [x8, #0x740]
-    cbz x8, reject
+    cbz x8, discard
     ldr x21, [x8, #0x48]
-    cbz x21, reject
+    cbz x21, discard
     ldr x8, [x21, #0x10]
-    cbz x8, reject
+    cbz x8, discard
     ldrb w9, [x21, #0x18]
     cmp w9, #0x3b
-    b.hs reject
+    b.hs discard
     ldrb w10, [x8, #0x469]
     cmp w10, #255
-    b.ne reject
+    b.ne discard
     ldrb w10, [x8, #0x269]
     cmp w10, w9
-    b.eq reject
+    b.eq discard
     add x8, x8, #0x270
     ldr x8, [x8, w9, uxtw #3]
     cmp x8, x21
-    b.ne reject
+    b.ne discard
     sub sp, sp, #0x90
     stp xzr, xzr, [sp, #0x28]
     str xzr, [sp, #0x38]
@@ -195,27 +153,18 @@ allowed:
     add sp, sp, #0x90
     mov x0, x21
     bl #0x19f5514
-reject:
+discard:
     b #0x14cb49c
-chat:
-    bl #0xf2f070
-    b #0x14cb3cc
-"""
+white:
+    .word 0x74696857, 0x65
+'''
 
 
-def assemble_chat(asm, pc, names):
-    ids = sorted(map(level_id, names))
-    count = len(ids)
-    if not count:
-        raise ValueError('empty map catalog')
-    if len(set(ids)) != count:
-        raise ValueError('duplicate map ID')
-    # Replace the placeholder nop at maps with the exact table scanned by lookup.
-    code = bytes(asm.asm(CHAT.format(count=count, dress=hex(DRESS_PC)), addr=pc)[0])
-    return code[:-4] + struct.pack(f'<{count}I', *ids)
+def assemble_chat(asm, pc):
+    return bytes(asm.asm(CHAT, addr=pc)[0])
 
 
-def patch(data, names, *, radio=False):
+def patch(data, *, radio=False):
     offset = Segments(data).offset_of
     for start, end, digest in BLOCKS:
         if hashlib.sha256(data[offset(start):offset(end)]).hexdigest() != digest:
@@ -239,14 +188,10 @@ def patch(data, names, *, radio=False):
     write(0xe3844c, 'b #0xe38954')
     # Reuse the now unreachable NewToSky builder; no ELF size changes.
     pc = 0xe35cd4
-    body = assemble_chat(asm, pc, names)
+    body = assemble_chat(asm, pc)
     if pc + len(body) > 0xe36044:
         raise ValueError('chat code exceeds NewToSky block')
     out[offset(pc):offset(pc)+len(body)] = body
-    dress = bytes(asm.asm(DRESS, addr=DRESS_PC)[0])
-    if len(dress) > DRESS_SIZE:
-        raise ValueError('wardrobe exceeds padding')
-    out[offset(DRESS_PC):offset(DRESS_PC)+len(dress)] = dress
     write(0x14cb3c8, f'b #{pc:#x}')
     if radio:
         import radio_mixer
@@ -284,6 +229,6 @@ if __name__ == '__main__':
     parser.add_argument('library', type=Path)
     args = parser.parse_args()
     levels = apk_levels(args.apk)
-    patched = patch(args.library.read_bytes(), levels)
+    patched = patch(args.library.read_bytes())
     args.library.write_bytes(patched)
-    print('Applied returning-player path and /tp:', len(levels), 'maps')
+    print('Applied returning-player path and native action bridge:', len(levels), 'maps verified')

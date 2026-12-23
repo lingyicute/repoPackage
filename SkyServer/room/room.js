@@ -138,7 +138,15 @@ export function startRoom ({ allow = () => false, presence = () => {} } = {}) {
       ws.on('pong', () => { if (session.player) session.seen = performance.now() })
       ws.on('message', (data, binary) => {
         if (session.finalized || session.overflow) return
-        const batch = binary && unpack(data)
+        if (!binary) {
+          const text = data.toString('utf8')
+          if (session.player && /^p:\d{1,10}$/.test(text)) {
+            write(session, text)
+            return
+          }
+          return finalizeSession(session, { reason: 'invalid_text' })
+        }
+        const batch = unpack(data)
         if (!batch?.length || (!session.player && batch.length !== 1)) return finalizeSession(session, { reason: 'invalid_batch' })
         for (const packet of batch) {
           receive(session, packet)

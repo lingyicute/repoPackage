@@ -2,10 +2,9 @@ package com.tgc.sky.ui;
 
 import android.app.Activity;
 import android.graphics.drawable.GradientDrawable;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Map;
 import java.util.TreeMap;
@@ -57,17 +56,18 @@ final class RadioLyrics {
             view.setPadding(pad, pad, 2 * pad, pad);
             ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
             view.setMaxWidth(Math.round(decor.getWidth() * .42f));
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP);
-            params.topMargin = Math.max(9 * pad, Math.round(decor.getHeight() * .23f));
-            decor.addView(view, params);
+            LinearLayout stack = NetHealth.overlayStack(activity);
+            stack.addView(view, 0, new LinearLayout.LayoutParams(-2, -2));
         }
         view.setText(text);
         view.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        NetHealth.onLyricsChanged();
     }
 
     void remove() {
         if (view != null && view.getParent() instanceof ViewGroup) ((ViewGroup)view.getParent()).removeView(view);
         view = null;
         shown = "";
+        NetHealth.onLyricsChanged();
     }
 }
