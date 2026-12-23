@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="sky" data-mode="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>梨のSky 控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23395BA9'/%3E%3Cg fill='%23fff'%3E%3Crect x='6' y='5' width='20' height='6' rx='1.5'/%3E%3Crect x='6' y='13' width='20' height='6' rx='1.5'/%3E%3Crect x='6' y='21' width='20' height='6' rx='1.5'/%3E%3C/g%3E%3C/svg%3E">
+<!--STYLE-->
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" title="梨のSky 服务器">
+      <!-- Server rack: three stacked units, each with a status LED and a drive slot -->
+      <svg viewBox="0 0 32 32" role="img" aria-label="服务器机架">
+        <g fill="currentColor">
+          <rect x="3" y="4" width="26" height="7" rx="2"/>
+          <rect x="3" y="12.5" width="26" height="7" rx="2"/>
+          <rect x="3" y="21" width="26" height="7" rx="2"/>
+        </g>
+        <g class="rack-detail">
+          <circle cx="7.5" cy="7.5" r="1.2"/><rect x="12" y="6.7" width="13" height="1.6" rx=".8"/>
+          <circle cx="7.5" cy="16" r="1.2"/><rect x="12" y="15.2" width="13" height="1.6" rx=".8"/>
+          <circle cx="7.5" cy="24.5" r="1.2"/><rect x="12" y="23.7" width="13" height="1.6" rx=".8"/>
+        </g>
+      </svg>
+    </span>
+    <h1>梨のSky 控制台</h1>
+  </div>
+  <div class="topbar-chips">
+    <span class="chip chip-pill chip-primary" id="topOnlineChip">在线 0</span>
+    <span class="chip chip-pill" id="topRadioChip">广播：空闲</span>
+  </div>
+  <div class="topbar-actions">
+    <div class="palette" role="group" aria-label="主题色">
+      <button class="dot dot-sky" type="button" data-palette="sky" aria-pressed="true" title="天际蓝" aria-label="天际蓝"></button>
+      <button class="dot dot-sakura" type="button" data-palette="sakura" aria-pressed="false" title="樱花粉" aria-label="樱花粉"></button>
+      <button class="dot dot-sage" type="button" data-palette="sage" aria-pressed="false" title="青草绿" aria-label="青草绿"></button>
+      <button class="dot dot-amber" type="button" data-palette="amber" aria-pressed="false" title="烛火琥珀" aria-label="烛火琥珀"></button>
+    </div>
+    <button class="btn btn-tonal btn-sm" type="button" id="modeToggle" title="切换自动 / 深色 / 浅色">
+      <svg class="ic ic-sm" aria-hidden="true"><use href="#i-moon"/></svg><span id="modeLabel">自动</span>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="rail" aria-label="主导航">
+    <button class="nav-item" type="button" data-tab="radio" aria-selected="true">
+      <span class="nav-pill"><svg class="ic" aria-hidden="true"><use href="#i-music"/></svg></span><span>点歌台</span>
+    </button>
+    <button class="nav-item" type="button" data-tab="users" aria-selected="false">
+      <span class="nav-pill"><svg class="ic" aria-hidden="true"><use href="#i-users"/></svg></span><span>玩家</span>
+    </button>
+    <button class="nav-item" type="button" data-tab="friends" aria-selected="false">
+      <span class="nav-pill"><svg class="ic" aria-hidden="true"><use href="#i-heart"/></svg></span><span>好友</span>
+    </button>
+  </nav>
+
+  <main class="content">
+    <!-- Radio -->
+    <section class="panel" id="panel-radio">
+      <div class="card card-hero">
+        <div class="card-head compact">
+          <div>
+            <h2 id="radioPhaseTitle">电台广播 · 空闲</h2>
+            <p class="sub" id="radioPhaseSub">从下方曲库选择歌曲，或粘贴 HTTPS 直链，同步广播给所有在线玩家</p>
+          </div>
+          <button class="btn btn-danger btn-sm" type="button" id="stopRadioBtn" disabled>停止广播</button>
+        </div>
+        <div class="progress"><div class="progress-bar" id="radioProgress"></div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>曲库点歌 · musicdb.92li.uk</h3>
+            <p class="sub">读取 list.txt 目录，再按目录取 info.json 与 lyric.lrc</p>
+          </div>
+          <div class="card-head-actions">
+            <span class="chip chip-pill" id="libCountChip">未加载</span>
+            <button class="btn btn-tonal btn-sm" type="button" id="reloadLibBtn">刷新曲库</button>
+          </div>
+        </div>
+        <div class="searchbar">
+          <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="libSearch" type="search" placeholder="搜索歌名或歌手" autocomplete="off" spellcheck="false" aria-label="搜索曲库">
+          <button class="btn btn-text btn-sm" type="button" id="clearSearchBtn" hidden>清除</button>
+        </div>
+        <div class="dlg-error card-error" id="libError" role="alert" hidden></div>
+        <div class="radio-grid">
+          <div>
+            <div class="song-list" id="songList" role="listbox" aria-label="歌曲列表"></div>
+            <div class="list-foot">
+              <span class="sub" id="libPageInfo"></span>
+              <button class="btn btn-outlined btn-sm" type="button" id="showMoreBtn" hidden>显示更多</button>
+            </div>
+          </div>
+          <div class="song-detail">
+            <p class="sub" id="songEmptyHint">点击左侧歌曲，读取音频文件与歌词。</p>
+            <div id="songMetaBox" hidden>
+              <div class="song-header">
+                <div class="song-cover" id="songCoverWrap"></div>
+                <div>
+                  <div class="song-title" id="songTitle"></div>
+                  <div class="sub" id="songAuthor"></div>
+                  <div class="chips">
+                    <span class="chip" id="songAudioFile"></span>
+                    <span class="chip" id="songDuration"></span>
+                    <span class="chip" id="songLrcStat"></span>
+                  </div>
+                </div>
+              </div>
+              <audio id="songPreviewAudio" controls preload="none"></audio>
+              <div class="lrc-preview" id="songLrcPreview"></div>
+              <div class="form-actions">
+                <button class="btn btn-filled" type="button" id="playLibSongBtn">立即点歌广播</button>
+                <button class="btn btn-tonal" type="button" id="fillFormBtn">填入下方表单</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>自定义直链广播</h3>
+            <p class="sub">任意 HTTPS 音频直链（最大 64 MiB），可附带 UTF-8 LRC 歌词（最大 48 KiB）</p>
+          </div>
+        </div>
+        <form class="form-stack" id="radioForm">
+          <label class="field">
+            <span class="field-label">HTTPS 歌曲直链</span>
+            <input class="input" id="songUrl" type="url" required maxlength="4096" placeholder="https://example.com/song.mp3">
+          </label>
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">导入本地 .lrc（可选，会覆盖歌词框）</span>
+              <input class="input" id="lyricsFile" type="file" accept=".lrc,text/plain">
+            </label>
+            <label class="field">
+              <span class="field-label">广播显示标题（可选）</span>
+              <input class="input" id="customTitle" maxlength="120" placeholder="例如：7 - 陈奕迅">
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">歌词（UTF-8 LRC，可选）</span>
+            <textarea class="textarea" id="lyricsText" rows="4" placeholder="[00:00.00] 歌词…"></textarea>
+          </label>
+          <div class="form-actions">
+            <button class="btn btn-filled" type="submit" id="publishManualBtn">发布广播</button>
+            <button class="btn btn-text" type="button" id="clearManualBtn">清空表单</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- Users -->
+    <section class="panel" id="panel-users" hidden>
+      <div class="stats">
+        <div class="stat"><div class="sub">注册玩家</div><div class="stat-val" id="statTotalUsers">0</div></div>
+        <div class="stat"><div class="sub">当前在线</div><div class="stat-val" id="statOnlineUsers">0</div></div>
+        <div class="stat"><div class="sub">已同步装扮</div><div class="stat-val" id="statSavedOutfits">0</div></div>
+      </div>
+
+      <div class="card card-tonal" id="outfitBufferBanner" hidden>
+        <div class="card-head compact">
+          <div>
+            <h3>装扮暂存槽</h3>
+            <p class="sub" id="outfitBufferDesc"></p>
+          </div>
+          <div class="card-head-actions">
+            <button class="btn btn-tonal btn-sm" type="button" id="viewBufferBtn">查看 JSON</button>
+            <button class="btn btn-outlined btn-sm" type="button" id="clearBufferBtn">清空暂存</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>创建玩家账号</h3>
+            <p class="sub">邀请制：只有在这里创建的账号才能从客户端登录</p>
+          </div>
+        </div>
+        <form class="form-grid with-action" id="createUserForm">
+          <label class="field">
+            <span class="field-label">用户名（3–32 位字母 / 数字 / _ . -）</span>
+            <input class="input" id="newUserName" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]{3,32}" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span class="field-label">初始密码（8–128 位）</span>
+            <input class="input" id="newUserPass" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+          </label>
+          <button class="btn btn-filled" type="submit" id="createUserBtn">创建账号</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>玩家列表</h3>
+            <p class="sub">修改装扮、身高和体型要求对方不在线；在线玩家的相关按钮会被禁用</p>
+          </div>
+        </div>
+        <div class="searchbar">
+          <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="userSearch" type="search" placeholder="按用户名过滤" autocomplete="off" spellcheck="false" aria-label="过滤玩家">
+        </div>
+        <div class="rows" id="usersList"></div>
+      </div>
+    </section>
+
+    <!-- Friends -->
+    <section class="panel" id="panel-friends" hidden>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>添加好友关系</h3>
+            <p class="sub">无需验证，双方立即互为好友</p>
+          </div>
+        </div>
+        <form class="form-grid with-action" id="friendForm">
+          <label class="field"><span class="field-label">玩家 A</span><select class="select" id="friendA"></select></label>
+          <label class="field"><span class="field-label">玩家 B</span><select class="select" id="friendB"></select></label>
+          <button class="btn btn-filled" type="submit" id="friendBtn">建立好友</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>现有好友关系</h3>
+            <p class="sub" id="friendsCountSub">共 0 对</p>
+          </div>
+        </div>
+        <div class="rows" id="friendsList"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Dialogs -->
+<dialog id="pwDialog" aria-labelledby="pwDialogTitle">
+  <div class="dlg-body">
+    <h3 id="pwDialogTitle">修改玩家密码</h3>
+    <p class="sub" id="pwDialogTarget"></p>
+    <label class="field">
+      <span class="field-label">新密码（8–128 位；修改后该玩家会被立即踢下线）</span>
+      <input class="input" id="pwInput" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+    </label>
+    <div class="dlg-error" id="pwError" role="alert" hidden></div>
+  </div>
+  <div class="dlg-actions">
+    <button class="btn btn-text" type="button" data-close="pwDialog">取消</button>
+    <button class="btn btn-filled" type="button" id="pwSaveBtn">确认修改</button>
+  </div>
+</dialog>
+
+<dialog id="confirmDialog" aria-labelledby="confirmTitle">
+  <div class="dlg-body">
+    <h3 id="confirmTitle">确认操作</h3>
+    <p class="sub" id="confirmBody"></p>
+  </div>
+  <div class="dlg-actions">
+    <button class="btn btn-text" type="button" data-close="confirmDialog">取消</button>
+    <button class="btn btn-danger" type="button" id="confirmOkBtn">确认</button>
+  </div>
+</dialog>
+
+<dialog id="bodyDialog" aria-labelledby="bodyDlgTitle">
+  <div class="dlg-body">
+    <h3 id="bodyDlgTitle">身高与体型</h3>
+    <p class="sub" id="bodyDlgSub"></p>
+    <div class="dlg-warn" id="bodyWarn" hidden></div>
+    <div class="slider-field">
+      <span class="field-label">身高（-2 ~ 2，0 为默认）</span>
+      <input type="range" id="heightRange" min="-2" max="2" step="0.001" aria-label="身高滑块">
+      <input class="input" id="heightNum" type="number" min="-2" max="2" step="0.001" inputmode="decimal" aria-label="身高数值">
+    </div>
+    <div class="preset-row" id="heightPresets">
+      <button class="btn btn-outlined btn-sm" type="button" data-height="-2">最矮 -2</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="-1">矮 -1</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="0">默认 0</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="1">高 1</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="2">最高 2</button>
+    </div>
+    <div class="slider-field">
+      <span class="field-label">体型（-2 ~ 2）</span>
+      <input type="range" id="scaleRange" min="-2" max="2" step="0.001" aria-label="体型滑块">
+      <input class="input" id="scaleNum" type="number" min="-2" max="2" step="0.001" inputmode="decimal" aria-label="体型数值">
+    </div>
+    <div class="dlg-error" id="bodyError" role="alert" hidden></div>
+  </div>
+  <div class="dlg-actions">
+    <button class="btn btn-text spacer" type="button" id="bodyRevertBtn">还原为当前值</button>
+    <button class="btn btn-text" type="button" data-close="bodyDialog">取消</button>
+    <button class="btn btn-filled" type="button" id="bodySaveBtn" disabled>保存</button>
+  </div>
+</dialog>
+
+<dialog id="outfitDialog" class="wide" aria-labelledby="outfitDlgTitle">
+  <div class="dlg-body">
+    <h3 id="outfitDlgTitle">恢复装扮</h3>
+    <p class="sub" id="outfitDlgSub"></p>
+    <div class="dlg-warn" id="outfitWarn" hidden></div>
+    <div class="tool-row">
+      <button class="btn btn-tonal btn-sm" type="button" id="useBufferBtn">填入暂存装扮</button>
+      <button class="btn btn-outlined btn-sm" type="button" id="readClipBtn">读取剪贴板</button>
+      <label class="btn btn-outlined btn-sm" for="importOutfitFile">导入 .json</label>
+      <input type="file" id="importOutfitFile" accept=".json,application/json" hidden>
+      <button class="btn btn-text btn-sm" type="button" id="downloadOutfitBtn">下载 JSON</button>
+    </div>
+    <label class="field">
+      <span class="field-label">装扮定义 JSON</span>
+      <textarea class="textarea" id="outfitJsonInput" rows="7" spellcheck="false" placeholder='{"format":"sky-outfit-v1","outfit":{"body":{"id":0},…}}'></textarea>
+    </label>
+    <div id="outfitPreviewBox"></div>
+    <div class="dlg-error" id="outfitError" role="alert" hidden></div>
+  </div>
+  <div class="dlg-actions">
+    <button class="btn btn-danger-text btn-sm spacer" type="button" id="resetOutfitBtn">重置为未同步</button>
+    <button class="btn btn-text" type="button" data-close="outfitDialog">关闭</button>
+    <button class="btn btn-filled" type="button" id="applyOutfitBtn" disabled>确认恢复</button>
+  </div>
+</dialog>
+
+<div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+<!--SCRIPT-->
+</body>
+</html>

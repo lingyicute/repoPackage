@@ -934,4 +934,59 @@ test('admin console serves Material You UI with strict CSP and supports outfit c
   assert.deepEqual((await call('/account/get_outfit', { headers: { 'x-session-token': dstLogin.session } })).json, { result: 'should_sync' })
 })
 
+test('admin page: server rack logo, no inline style attributes, console assets are served intact', async () => {
+  const res = await fetch(base + '/admin', { headers: { authorization: 'Basic ' + Buffer.from('a:adminpassword').toString('base64'), 'x-forwarded-for': '203.0.113.60' } })
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  const html = await res.text()
+  assert.ok(html.includes('aria-label="服务器机架"'))
+  assert.ok(!html.includes('<div class="rail-brand"') && !/class="brand-mark"[^>]*>\s*梨/.test(html))
+  assert.ok(!/<[a-z][^>]*\sstyle\s*=/i.test(html), 'CSP forbids inline style attributes')
+  for (const id of ['bodyDialog', 'heightRange', 'scaleRange', 'bodySaveBtn', 'outfitDialog', 'usersList']) assert.ok(html.includes(`id="${id}"`), id)
+  assert.ok(html.includes('/[\\x00-\\x1f\\x7f]/') && html.includes('/\\r?\\n/'), 'script escapes survived')
+})
+
+test('admin height/body shape: validated, needs a synced outfit, refused while the player is online', async t => {
+  const source = { 'x-forwarded-for': '203.0.113.77' }, name = 'bodyPlayer'
+  assert.equal((await admin('POST', 'user', { name, password: 'secret12' }, source)).status, 200)
+  const id = (await admin('GET', 'state', undefined, source)).json.users.find(u => u.name === name).id
+  t.after(() => admin('DELETE', 'user', { id }, source))
+  const userState = async () => (await admin('GET', 'state', undefined, source)).json.users.find(u => u.id === id)
+
+  assert.equal((await admin('POST', 'body', { id, height: 1, scale: 1 }, source)).status, 400) // nothing synced yet
+  const login = await webLogin(name, 'secret12', source), headers = { 'x-session-token': login.session }
+  assert.equal((await call('/account/set_outfit', { headers, body: { outfit: { height: 0.1, scale: 1, refreshversion: 2 } } })).status, 200)
+  const before = (await admin('GET', 'outfit?id=' + id, undefined, source)).json.outfit
+
+  const ws = new WebSocket(base.replace('http:', 'ws:') + '/account/ws', { headers: { 'x-user-id': id, 'x-session-token': login.session } })
+  t.after(() => ws.terminate())
+  await once(ws, 'open')
+  assert.equal((await userState()).online, true)
+  for (const [method, path, body] of [['POST', 'body', { id, height: 1, scale: 1 }], ['POST', 'outfit', { id, outfit: before }], ['DELETE', 'outfit', { id }]]) {
+    const r = await admin(method, path, body, source)
+    assert.equal(r.status, 409, `${method} ${path} while online`)
+    assert.match(r.json.error, /在线/)
+  }
+  assert.deepEqual((await admin('GET', 'outfit?id=' + id, undefined, source)).json.outfit, before) // nothing changed
+  assert.equal((await admin('GET', 'outfit?id=' + id, undefined, source)).json.online, true)
+
+  ws.close()
+  for (let i = 0; i < 50 && (await userState()).online; i++) await new Promise(r => setTimeout(r, 40))
+  assert.equal((await userState()).online, false)
+
+  for (const bad of [{ height: '1', scale: 1 }, { height: 3, scale: 1 }, { height: 1, scale: -2.5 }, { height: null, scale: 1 }, { height: 1 }, { height: 1, scale: [1] }, { height: true, scale: 1 }]) {
+    assert.equal((await admin('POST', 'body', { id, ...bad }, source)).status, 400, JSON.stringify(bad))
+  }
+  assert.equal((await admin('POST', 'outfit', { id, outfit: { ...before, height: 5 } }, source)).status, 400)
+  assert.equal((await admin('POST', 'outfit', { id, outfit: { ...before, scale: 'big' } }, source)).status, 400)
+
+  const ok = await admin('POST', 'body', { id, height: -1.25, scale: 0.95 }, source)
+  assert.equal(ok.status, 200)
+  assert.deepEqual(ok.json.outfit, { ...before, height: -1.25, scale: 0.95 }) // every other field is untouched
+  assert.deepEqual((await call('/account/get_outfit', { headers })).json.set_outfit, ok.json.outfit)
+  const row = await userState()
+  assert.equal(row.height, -1.25); assert.equal(row.scale, 0.95)
+  assert.equal((await admin('POST', 'body', { id: 'constructor', height: 1, scale: 1 }, source)).status, 400)
+})
+
 test.after(() => server.close())

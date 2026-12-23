@@ -2,7 +2,7 @@
 // One process runs the account API (HTTP/WS), the admin console and the WebSocket game room.
 import { radio } from './radio.js'
 import { isDeepStrictEqual } from 'node:util'
-import { statueOutfit, validateOutfitInput, parseAdminOutfit } from './outfit.js'
+import { statueOutfit, validateOutfitInput, parseAdminOutfit, parseBodyShape } from './outfit.js'
 import { magic } from './magic.js'
 import { createServer } from 'node:http'
 import { createServer as createHttps } from 'node:https'
@@ -432,10 +432,15 @@ ROUTES['/account/auth/oauth_redirect'] = ctx => { // the client reads this JSON:
 const ADMIN_PW = env.SKY_ADMIN_PASSWORD || randomBytes(9).toString('base64url') // random at each start unless set
 if (ADMIN_PW.length < 10) throw new Error('SKY_ADMIN_PASSWORD must be at least 10 characters')
 const okPw = p => typeof p === 'string' && p.length >= 8 && p.length <= MAX_PW
+// Online = standing in the game room, or connected to the account socket (the client keeps it open while it is running).
+// Outfit edits are refused for such players: the running client would overwrite them or keep showing stale data.
+const isOnline = id => levelOf(id) != null || [...wss.clients].some(ws => ws.uid === id && ws.readyState === ws.OPEN)
+class AdminError extends Error { constructor (message, status = 400) { super(message); this.status = status } }
+const requireOffline = u => { if (isOnline(u.id)) throw new AdminError(`「${u.name}」当前在线，请等对方下线后再修改装扮、身高或体型`, 409) }
 const view = () => ({
   users: Object.values(db.users).map(u => ({
-    id: u.id, name: u.name, online: levelOf(u.id) != null,
-    hasOutfit: !!u.outfit, friendCount: Object.keys(u.contacts).length, whenCreated: u.when_created
+    id: u.id, name: u.name, online: isOnline(u.id),
+    hasOutfit: !!u.outfit, height: u.outfit ? statueOutfit(u.outfit).height : null, scale: u.outfit ? statueOutfit(u.outfit).scale : null, friendCount: Object.keys(u.contacts).length, whenCreated: u.when_created
   })),
   friends: Object.keys(db.users).flatMap(a => friendsOf(a).filter(b => a < b).map(b => [a, b]))
 })
@@ -457,27 +462,43 @@ const ADMIN = {
   'GET /admin/api/outfit': (_b, q) => {
     requireUser(q.id)
     const u = db.users[q.id]
-    return { id: u.id, name: u.name, saved: !!u.outfit, outfit: statueOutfit(u.outfit) }
+    return { id: u.id, name: u.name, saved: !!u.outfit, online: isOnline(u.id), outfit: statueOutfit(u.outfit) }
   },
   'POST /admin/api/outfit': b => {
     requireUser(b.id)
     const parsed = parseAdminOutfit(b.outfit ?? b)
-    if (!parsed) throw new Error('无效的装扮定义：需要包含完整 10 槽位的合法装扮 JSON')
+    if (!parsed) throw new Error('无效的装扮定义：需要包含完整 10 槽位的合法装扮 JSON，且身高、体型必须是 -2 到 2 之间的数字')
     const u = db.users[b.id]
+    requireOffline(u)
     const before = statueOutfit(u.outfit)
     const after = statueOutfit(parsed)
     u.outfit = after
     if (!isDeepStrictEqual(before, after)) refreshStatues(u)
-    return { id: u.id, name: u.name, saved: true, outfit: after }
+    return { id: u.id, name: u.name, saved: true, online: false, outfit: after }
+  },
+  // Height and body shape only. Needs an outfit the client has already synced, otherwise we would invent default slots.
+  'POST /admin/api/body': b => {
+    requireUser(b.id)
+    const shape = parseBodyShape(b)
+    if (!shape) throw new Error('身高和体型必须是 -2 到 2 之间的数字')
+    const u = db.users[b.id]
+    requireOffline(u)
+    if (!u.outfit) throw new Error(`「${u.name}」还没有同步过装扮，请先让其登录游戏一次，或先恢复一套装扮`)
+    const before = statueOutfit(u.outfit)
+    const after = statueOutfit({ ...before, ...shape })
+    u.outfit = after
+    if (!isDeepStrictEqual(before, after)) refreshStatues(u)
+    return { id: u.id, name: u.name, saved: true, online: false, outfit: after }
   },
   'DELETE /admin/api/outfit': b => {
     requireUser(b.id)
     const u = db.users[b.id]
+    requireOffline(u)
     const before = statueOutfit(u.outfit)
     delete u.outfit
     const after = statueOutfit(undefined)
     if (!isDeepStrictEqual(before, after)) refreshStatues(u)
-    return { id: u.id, name: u.name, saved: false, outfit: after }
+    return { id: u.id, name: u.name, saved: false, online: false, outfit: after }
   },
   'POST /admin/api/user': b => {
     if (typeof b.name !== 'string' || !/^[\w.-]{3,32}$/.test(b.name) || !okPw(b.password)) throw new Error('用户名 3-32 位字母数字_.-；密码 8-128 位')
@@ -538,7 +559,7 @@ async function handle (req, res) {
       bad.delete(key)
       if (path === '/admin') {
         const nonce = randomBytes(16).toString('base64')
-        const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' https://musicdb.92li.uk; img-src 'self' https://musicdb.92li.uk data:; media-src https://musicdb.92li.uk; base-uri 'none'; form-action 'self'`
+        const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self' https://musicdb.92li.uk; img-src 'self' https://musicdb.92li.uk data:; media-src https://musicdb.92li.uk; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
         return send(res, 200, adminPage(nonce), 'text/html', { 'content-security-policy': csp })
       }
       const fn = ADMIN[`${req.method} ${path}`]
@@ -548,7 +569,7 @@ async function handle (req, res) {
       if (body === null) return send(res, 413, { error: 'body_too_large' })
       if (!body) return send(res, 400, { error: 'bad_request' })
       let out
-      try { out = fn(body, Object.fromEntries(url.searchParams)) } catch (e) { return send(res, 400, { error: e.message }) }
+      try { out = fn(body, Object.fromEntries(url.searchParams)) } catch (e) { return send(res, e instanceof AdminError ? e.status : 400, { error: e.message }) }
       if (req.method !== 'GET' && path !== '/admin/api/radio') save()
       return send(res, 200, out ?? { ok: true })
     }

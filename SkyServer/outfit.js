@@ -25,6 +25,15 @@ const byte = value => uint(value, 255)
 const safeDye = value => typeof value === 'string' && value.length <= 64 && !/[\x00-\x1f\x7f]/.test(value) ? value : '(none,none)'
 const safeFloat = value => Number.isFinite(value) && Math.abs(value) <= 1e6 ? value : 0
 
+// Height is documented as -2..2; scale is only bounded loosely because official accounts keep a random value near 1.
+export const BODY_LIMIT = 2
+const bodyValue = v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= BODY_LIMIT
+export function parseBodyShape (input) {
+  if (!isPlainObject(input) || !bodyValue(input.height) || !bodyValue(input.scale)) return null
+  const round = v => Math.round(v * 1e6) / 1e6 + 0 // `+ 0` turns -0 into 0
+  return { height: round(input.height), scale: round(input.scale) }
+}
+
 export function validateOutfitInput (o) {
   if (!isPlainObject(o)) return false
   if (o.attitude != null && !['number', 'string'].includes(typeof o.attitude)) return false
@@ -45,6 +54,7 @@ export function parseAdminOutfit (payload) {
     const slot = candidate[type]
     if (!isPlainObject(slot) || !Number.isInteger(slot.id)) return null
   }
+  for (const key of ['height', 'scale']) if (candidate[key] != null && !bodyValue(candidate[key])) return null
   if (candidate.toolbelt != null && (!Array.isArray(candidate.toolbelt) || candidate.toolbelt.length > 5)) return null
   return candidate
 }
