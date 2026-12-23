@@ -25,11 +25,18 @@ const byte = value => uint(value, 255)
 const safeDye = value => typeof value === 'string' && value.length <= 64 && !/[\x00-\x1f\x7f]/.test(value) ? value : '(none,none)'
 const safeFloat = value => Number.isFinite(value) && Math.abs(value) <= 1e6 ? value : 0
 
-// Height is documented as -2..2; scale is only bounded loosely because official accounts keep a random value near 1.
-export const BODY_LIMIT = 2
-const bodyValue = v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= BODY_LIMIT
+// Client hard-clamps height to [-3, 3] (larger = taller, -3 = chibi) and scale (overall size offset,
+// factor 1 + 0.18 * scale -> 0.10x..1.54x) to [-5, 3] around neutral 0 (1.0x); new accounts randomize
+// near 0 (height in [-0.5, 0.5], scale in [-0.1, 0.1]).
+export const HEIGHT_MIN = -3
+export const HEIGHT_MAX = 3
+export const SCALE_MIN = -5
+export const SCALE_MAX = 3
+const inBounds = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max
+export const validHeight = v => inBounds(v, HEIGHT_MIN, HEIGHT_MAX)
+export const validScale = v => inBounds(v, SCALE_MIN, SCALE_MAX)
 export function parseBodyShape (input) {
-  if (!isPlainObject(input) || !bodyValue(input.height) || !bodyValue(input.scale)) return null
+  if (!isPlainObject(input) || !validHeight(input.height) || !validScale(input.scale)) return null
   const round = v => Math.round(v * 1e6) / 1e6 + 0 // `+ 0` turns -0 into 0
   return { height: round(input.height), scale: round(input.scale) }
 }
@@ -54,7 +61,8 @@ export function parseAdminOutfit (payload) {
     const slot = candidate[type]
     if (!isPlainObject(slot) || !Number.isInteger(slot.id)) return null
   }
-  for (const key of ['height', 'scale']) if (candidate[key] != null && !bodyValue(candidate[key])) return null
+  if (candidate.height != null && !validHeight(candidate.height)) return null
+  if (candidate.scale != null && !validScale(candidate.scale)) return null
   if (candidate.toolbelt != null && (!Array.isArray(candidate.toolbelt) || candidate.toolbelt.length > 5)) return null
   return candidate
 }

@@ -283,21 +283,28 @@
     <p class="sub" id="bodyDlgSub"></p>
     <div class="dlg-warn" id="bodyWarn" hidden></div>
     <div class="slider-field">
-      <span class="field-label">身高（-2 ~ 2，0 为默认）</span>
-      <input type="range" id="heightRange" min="-2" max="2" step="0.001" aria-label="身高滑块">
-      <input class="input" id="heightNum" type="number" min="-2" max="2" step="0.001" inputmode="decimal" aria-label="身高数值">
+      <span class="field-label">身高（-3 ~ 3，0 为默认，越大越高）</span>
+      <input type="range" id="heightRange" min="-3" max="3" step="0.001" aria-label="身高滑块">
+      <input class="input" id="heightNum" type="number" min="-3" max="3" step="0.001" inputmode="decimal" aria-label="身高数值">
     </div>
     <div class="preset-row" id="heightPresets">
-      <button class="btn btn-outlined btn-sm" type="button" data-height="-2">最矮 -2</button>
-      <button class="btn btn-outlined btn-sm" type="button" data-height="-1">矮 -1</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="-3">最矮 -3</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="-1.5">矮 -1.5</button>
       <button class="btn btn-outlined btn-sm" type="button" data-height="0">默认 0</button>
-      <button class="btn btn-outlined btn-sm" type="button" data-height="1">高 1</button>
-      <button class="btn btn-outlined btn-sm" type="button" data-height="2">最高 2</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="1.5">高 1.5</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-height="3">最高 3</button>
     </div>
     <div class="slider-field">
-      <span class="field-label">体型（-2 ~ 2）</span>
-      <input type="range" id="scaleRange" min="-2" max="2" step="0.001" aria-label="体型滑块">
-      <input class="input" id="scaleNum" type="number" min="-2" max="2" step="0.001" inputmode="decimal" aria-label="体型数值">
+      <span class="field-label">体型 / 整体缩放（-5 ~ 3，0 为 1.0×，倍率 1 + 0.18 × scale）</span>
+      <input type="range" id="scaleRange" min="-5" max="3" step="0.001" aria-label="体型滑块">
+      <input class="input" id="scaleNum" type="number" min="-5" max="3" step="0.001" inputmode="decimal" aria-label="体型数值">
+    </div>
+    <div class="preset-row" id="scalePresets">
+      <button class="btn btn-outlined btn-sm" type="button" data-scale="-5">极小 -5</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-scale="-3">缩小 -3</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-scale="0">默认 0</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-scale="1.5">放大 1.5</button>
+      <button class="btn btn-outlined btn-sm" type="button" data-scale="3">最大 3</button>
     </div>
     <div class="dlg-error" id="bodyError" role="alert" hidden></div>
   </div>

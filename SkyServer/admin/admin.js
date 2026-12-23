@@ -11,7 +11,7 @@
     body: '裤子/身体', wing: '斗篷/翼', hair: '发型', mask: '面具', neck: '项链/围巾',
     feet: '鞋子', horn: '头饰/角', face: '脸饰', prop: '背饰/道具', hat: '帽子'
   };
-  const BODY_LIMIT = 2; // keep in sync with BODY_LIMIT in outfit.js
+  const HEIGHT_MIN = -3, HEIGHT_MAX = 3, SCALE_MIN = -5, SCALE_MAX = 3; // keep in sync with outfit.js
   const ONLINE_TIP = '玩家在线，下线后才能修改';
 
   const $ = id => document.getElementById(id);
@@ -253,7 +253,10 @@
     return ok;
   }
 
-  const inRange = v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= BODY_LIMIT;
+  const inBounds = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+  const validHeight = v => inBounds(v, HEIGHT_MIN, HEIGHT_MAX);
+  const validScale = v => inBounds(v, SCALE_MIN, SCALE_MAX);
+  const validBody = (k, v) => (k === 'height' ? validHeight(v) : validScale(v));
   function parseOutfitText (text) {
     if (!text.trim()) return { ok: false, error: '请先粘贴或填入装扮定义 JSON' };
     let parsed;
@@ -264,9 +267,8 @@
     for (const slot of SLOTS) {
       if (!isObj(outfit[slot]) || !Number.isInteger(outfit[slot].id)) return { ok: false, error: '缺少合法槽位：' + slot + '（需要完整 10 槽装扮）' };
     }
-    for (const key of ['height', 'scale']) {
-      if (outfit[key] != null && !inRange(outfit[key])) return { ok: false, error: (key === 'height' ? '身高' : '体型') + '必须是 -2 到 2 之间的数字' };
-    }
+    if (outfit.height != null && !validHeight(outfit.height)) return { ok: false, error: '身高必须是 -3 到 3 之间的数字' };
+    if (outfit.scale != null && !validScale(outfit.scale)) return { ok: false, error: '体型必须是 -5 到 3 之间的数字' };
     return { ok: true, outfit, sourceName: typeof parsed.sourceName === 'string' ? parsed.sourceName : '' };
   }
 
@@ -406,7 +408,7 @@
   });
 
   // ---------- Height & body shape ----------
-  let bodyCtx = null; // { id, name, loaded, saved, orig: {height, scale} }
+  let bodyCtx = null; // { id, name, loaded, orig: {height, scale} }
   let bodyBusy = false;
   const bodyVal = id => ($(id).value.trim() === '' ? NaN : Number($(id).value));
   function setBodyInputs (v) {
@@ -417,18 +419,18 @@
     if (!bodyCtx || !$('bodyDialog').open) return;
     const u = userById(bodyCtx.id);
     const online = !!(u && u.online);
-    const valid = inRange(bodyVal('heightNum')) && inRange(bodyVal('scaleNum'));
+    const valid = validHeight(bodyVal('heightNum')) && validScale(bodyVal('scaleNum'));
+    const rangeMsg = '身高须在 -3 ~ 3 之间，体型须在 -5 ~ 3 之间';
     show($('bodyWarn'), !u ? '该玩家已不存在。'
-      : online ? '「' + u.name + '」当前在线，等对方下线后才能修改身高和体型。'
-      : bodyCtx.loaded && !bodyCtx.saved ? '该玩家还没有同步过装扮。请让其登录游戏一次，或先「粘贴恢复」一套装扮，再修改身高和体型。' : '');
-    $('bodySaveBtn').disabled = !(u && !online && bodyCtx.loaded && bodyCtx.saved && valid) || bodyBusy;
-    if (bodyCtx.loaded && !valid) show($('bodyError'), '身高和体型必须是 -2 到 2 之间的数字');
-    else if ($('bodyError').textContent === '身高和体型必须是 -2 到 2 之间的数字') show($('bodyError'), '');
+      : online ? '「' + u.name + '」当前在线，等对方下线后才能修改身高和体型。' : '');
+    $('bodySaveBtn').disabled = !(u && !online && bodyCtx.loaded && valid) || bodyBusy;
+    if (bodyCtx.loaded && !valid) show($('bodyError'), rangeMsg);
+    else if ($('bodyError').textContent === rangeMsg) show($('bodyError'), '');
   }
   async function openBody (id) {
     const u = userById(id);
     if (!u) return;
-    bodyCtx = { id, name: u.name, loaded: false, saved: false, orig: { height: 0, scale: 0 } };
+    bodyCtx = { id, name: u.name, loaded: false, orig: { height: 0, scale: 0 } };
     bodyBusy = false;
     $('bodyDlgTitle').textContent = '身高与体型 → ' + u.name;
     $('bodyDlgSub').textContent = '正在读取当前数值…';
@@ -440,9 +442,10 @@
       const res = await api('GET', 'outfit?id=' + encodeURIComponent(id));
       if (!bodyCtx || bodyCtx.id !== id) return;
       bodyCtx.loaded = true;
-      bodyCtx.saved = !!res.saved;
       bodyCtx.orig = { height: Number(res.outfit.height) || 0, scale: Number(res.outfit.scale) || 0 };
-      $('bodyDlgSub').textContent = res.saved ? '拖动滑块或直接输入数值。保存后在线好友的星盘雕像会同步刷新。' : '尚未同步装扮，暂时无法修改。';
+      $('bodyDlgSub').textContent = res.saved
+        ? '拖动滑块或直接输入数值。保存后在线好友的星盘雕像会同步刷新。'
+        : '该玩家尚未同步装扮，保存后将同时初始化默认装扮并在下次登录时生效。';
       setBodyInputs(bodyCtx.orig);
     } catch (err) {
       $('bodyDlgSub').textContent = '';
@@ -453,7 +456,7 @@
     $(k + 'Range').addEventListener('input', () => { $(k + 'Num').value = fmt(Number($(k + 'Range').value)); refreshBodyGate(); });
     $(k + 'Num').addEventListener('input', () => {
       const v = bodyVal(k + 'Num');
-      if (inRange(v)) $(k + 'Range').value = v;
+      if (validBody(k, v)) $(k + 'Range').value = v;
       refreshBodyGate();
     });
   }
@@ -462,6 +465,13 @@
     if (!b) return;
     $('heightRange').value = b.dataset.height;
     $('heightNum').value = b.dataset.height;
+    refreshBodyGate();
+  });
+  $('scalePresets').addEventListener('click', e => {
+    const b = e.target.closest('[data-scale]');
+    if (!b) return;
+    $('scaleRange').value = b.dataset.scale;
+    $('scaleNum').value = b.dataset.scale;
     refreshBodyGate();
   });
   $('bodyRevertBtn').addEventListener('click', () => { if (bodyCtx && bodyCtx.loaded) setBodyInputs(bodyCtx.orig); });

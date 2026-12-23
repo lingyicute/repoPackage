@@ -946,15 +946,23 @@ test('admin page: server rack logo, no inline style attributes, console assets a
   assert.ok(html.includes('/[\\x00-\\x1f\\x7f]/') && html.includes('/\\r?\\n/'), 'script escapes survived')
 })
 
-test('admin height/body shape: validated, needs a synced outfit, refused while the player is online', async t => {
+test('admin height/body shape: validated, initializes default outfit when unsynced, refused while the player is online', async t => {
   const source = { 'x-forwarded-for': '203.0.113.77' }, name = 'bodyPlayer'
   assert.equal((await admin('POST', 'user', { name, password: 'secret12' }, source)).status, 200)
   const id = (await admin('GET', 'state', undefined, source)).json.users.find(u => u.name === name).id
   t.after(() => admin('DELETE', 'user', { id }, source))
   const userState = async () => (await admin('GET', 'state', undefined, source)).json.users.find(u => u.id === id)
 
-  assert.equal((await admin('POST', 'body', { id, height: 1, scale: 1 }, source)).status, 400) // nothing synced yet
+  assert.equal((await userState()).hasOutfit, false)
+  const initial = await admin('POST', 'body', { id, height: 0.75, scale: -0.5 }, source)
+  assert.equal(initial.status, 200)
+  assert.equal(initial.json.saved, true)
+  assert.equal(initial.json.outfit.body.id, 3691343236)
+  assert.equal(initial.json.outfit.height, 0.75)
+  assert.equal(initial.json.outfit.scale, -0.5)
+  assert.deepEqual(await userState(), { ...(await userState()), hasOutfit: true, height: 0.75, scale: -0.5 })
   const login = await webLogin(name, 'secret12', source), headers = { 'x-session-token': login.session }
+  assert.deepEqual((await call('/account/get_outfit', { headers })).json, { result: 'ok', set_outfit: initial.json.outfit })
   assert.equal((await call('/account/set_outfit', { headers, body: { outfit: { height: 0.1, scale: 1, refreshversion: 2 } } })).status, 200)
   const before = (await admin('GET', 'outfit?id=' + id, undefined, source)).json.outfit
 
@@ -974,11 +982,18 @@ test('admin height/body shape: validated, needs a synced outfit, refused while t
   for (let i = 0; i < 50 && (await userState()).online; i++) await new Promise(r => setTimeout(r, 40))
   assert.equal((await userState()).online, false)
 
-  for (const bad of [{ height: '1', scale: 1 }, { height: 3, scale: 1 }, { height: 1, scale: -2.5 }, { height: null, scale: 1 }, { height: 1 }, { height: 1, scale: [1] }, { height: true, scale: 1 }]) {
+  for (const bad of [{ height: '1', scale: 1 }, { height: 3.1, scale: 1 }, { height: -3.1, scale: 1 }, { height: 1, scale: -5.1 }, { height: 1, scale: 3.1 }, { height: null, scale: 1 }, { height: 1 }, { height: 1, scale: [1] }, { height: true, scale: 1 }]) {
     assert.equal((await admin('POST', 'body', { id, ...bad }, source)).status, 400, JSON.stringify(bad))
   }
   assert.equal((await admin('POST', 'outfit', { id, outfit: { ...before, height: 5 } }, source)).status, 400)
   assert.equal((await admin('POST', 'outfit', { id, outfit: { ...before, scale: 'big' } }, source)).status, 400)
+
+  for (const edge of [{ height: -3, scale: -5 }, { height: 3, scale: 3 }]) {
+    const r = await admin('POST', 'body', { id, ...edge }, source)
+    assert.equal(r.status, 200, JSON.stringify(edge))
+    assert.equal(r.json.outfit.height, edge.height)
+    assert.equal(r.json.outfit.scale, edge.scale)
+  }
 
   const ok = await admin('POST', 'body', { id, height: -1.25, scale: 0.95 }, source)
   assert.equal(ok.status, 200)

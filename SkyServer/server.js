@@ -467,7 +467,7 @@ const ADMIN = {
   'POST /admin/api/outfit': b => {
     requireUser(b.id)
     const parsed = parseAdminOutfit(b.outfit ?? b)
-    if (!parsed) throw new Error('无效的装扮定义：需要包含完整 10 槽位的合法装扮 JSON，且身高、体型必须是 -2 到 2 之间的数字')
+    if (!parsed) throw new Error('无效的装扮定义：需要包含完整 10 槽位的合法装扮 JSON，且身高须在 -3 ~ 3 之间、体型须在 -5 ~ 3 之间')
     const u = db.users[b.id]
     requireOffline(u)
     const before = statueOutfit(u.outfit)
@@ -476,14 +476,13 @@ const ADMIN = {
     if (!isDeepStrictEqual(before, after)) refreshStatues(u)
     return { id: u.id, name: u.name, saved: true, online: false, outfit: after }
   },
-  // Height and body shape only. Needs an outfit the client has already synced, otherwise we would invent default slots.
+  // Height and body shape only. When the player has not synced an outfit yet, initialize with default slots.
   'POST /admin/api/body': b => {
     requireUser(b.id)
     const shape = parseBodyShape(b)
-    if (!shape) throw new Error('身高和体型必须是 -2 到 2 之间的数字')
+    if (!shape) throw new Error('身高须在 -3 ~ 3 之间，体型须在 -5 ~ 3 之间')
     const u = db.users[b.id]
     requireOffline(u)
-    if (!u.outfit) throw new Error(`「${u.name}」还没有同步过装扮，请先让其登录游戏一次，或先恢复一套装扮`)
     const before = statueOutfit(u.outfit)
     const after = statueOutfit({ ...before, ...shape })
     u.outfit = after
