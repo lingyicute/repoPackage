@@ -338,3 +338,11 @@ test('friend move ends on either rekey, map change or leave; same-map idle targe
   maps.release(b)
   assert.equal(game.friendJoins.size, 0)
 })
+
+test('a delta longer than its base keeps the tail at the same offset', () => {
+  const reader = new SnapshotReader()
+  const frame = (seq, base, payload) => Buffer.from([seq, base, fnv1a8(payload), ...payload])
+  assert.ok(reader.read(frame(2, 0, Buffer.of(1, 2, 3))).ok)
+  // XOR against 1,2,3 with a zero run over the shared bytes, followed by two new bytes.
+  assert.deepEqual(reader.read(frame(3, 2, Buffer.of(0, 3, 4, 5))).data, Buffer.of(1, 2, 3, 4, 5))
+})

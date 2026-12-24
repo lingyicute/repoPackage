@@ -39,7 +39,7 @@ export class SnapshotReader {
       data = Buffer.allocUnsafe(diff.length)
       const shared = Math.min(baseData.length, diff.length)
       for (let i = 0; i < shared; i += 1) data[i] = baseData[i] ^ diff[i]
-      if (diff.length > shared) diff.copy(data, shared)
+      if (diff.length > shared) diff.copy(data, shared, shared)
     }
 
     if (seq !== 0) this.store(seq, data, true)

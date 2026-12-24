@@ -15,19 +15,20 @@ export class SnapshotWriter {
     return this.sequence
   }
 
-  write (data) {
+  // `checksum` lets a caller that sends one payload to many recipients hash it once.
+  write (data, checksum) {
     const body = Buffer.isBuffer(data) ? data : Buffer.from(data)
     if (body.length > this.maxDataLength) return null
-    return rawFrame(body, this.nextSequence())
+    return rawFrame(body, this.nextSequence(), checksum)
   }
 }
 
-export function rawFrame (data, seq = 1) {
+export function rawFrame (data, seq = 1, checksum) {
   const body = Buffer.isBuffer(data) ? data : Buffer.from(data)
   const frame = Buffer.allocUnsafe(3 + body.length)
   frame[0] = seq & 0xff || 1
   frame[1] = 0
-  frame[2] = fnv1a8(body)
+  frame[2] = checksum ?? fnv1a8(body)
   body.copy(frame, 3)
   return frame
 }

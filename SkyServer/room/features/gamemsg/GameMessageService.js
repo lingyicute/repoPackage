@@ -2,6 +2,7 @@ import { PacketIds } from '../../protocol/PacketIds.js'
 import { GameMsgType } from '../../protocol/packets/shared/GameMsgPacket.js'
 import { SnapshotReader } from '../../protocol/snapshot/SnapshotReader.js'
 import { rawFrame } from '../../protocol/snapshot/SnapshotWriter.js'
+import { fnv1a8 } from '../../protocol/snapshot/fnv1a.js'
 import { decodeNetLevelDataMsg, encodeNetLevelDataMsg } from '../../protocol/types/NetLevelDataMsg.js'
 import { PLAYER_STATE_MAX_BYTES } from '../../protocol/snapshot/constants.js'
 
@@ -141,8 +142,9 @@ export class GameMessageService {
     const first = source.state === null
     source.state = result.data
     const payload = packPlayerState(source)
+    const checksum = fnv1a8(payload)
     for (const target of this.players.listInLevel(source.levelId)) {
-      if (target !== source) this.sendState(target, source, first, payload)
+      if (target !== source) this.sendState(target, source, first, payload, checksum)
     }
     // Both clients may have keys before either has state. Re-read membership
     // on the first valid local snapshot even if the key-time sync was empty.
@@ -167,13 +169,13 @@ export class GameMessageService {
     }
   }
 
-  sendState (target, source, startRecovery = false, preparedPayload = null) {
+  sendState (target, source, startRecovery = false, preparedPayload = null, checksum) {
     // Never queue serialized states: both membership and state can change
     // before the first key. One missing avatar aborts the native record loop
     // (0x1ae6c84 / 0x1ae71d4), so isolate each peer in its own keyframe.
     if (target.gameKey === null || !source.state) return
     const payload = preparedPayload ?? packPlayerState(source)
-    const frame = target.playerWriter.write(payload)
+    const frame = target.playerWriter.write(payload, checksum)
     if (startRecovery) {
       const now = this.now()
       target.avatarRecovery.set(source, {

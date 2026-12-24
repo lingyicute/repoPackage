@@ -70,7 +70,8 @@ export class JoinGamePacket {
     const hasTransferAddress = reader.readBool()
     const mergeState = reader.readCompressed(0xff)
     const transferAddress = NetAddress.decodeTyped(reader)
-    const moveResult = reader.readUInt32()
+    // Not a result code: the level a transfer is headed to, zeroed with the rest of the move state.
+    const transferLevelId = reader.readUInt32()
 
     return {
       uuid, sessionUuid, sessionToken, move,
@@ -79,7 +80,7 @@ export class JoinGamePacket {
       levelStatus, levelId, levelSummary,
       levelMeta, levelHash, levelData,
       moving, hasTransferAddress, mergeState,
-      transferAddress, moveResult
+      transferAddress, transferLevelId
     }
   }
 
@@ -118,6 +119,6 @@ export class JoinGamePacket {
       ? packet.transferAddress
       : new NetAddress(packet.transferAddress ?? { host: '0.0.0.0', port: 0, type: 0 })
     transferAddress.encodeTyped(writer)
-    writer.writeUInt32(packet.moveResult ?? 0)
+    writer.writeUInt32(packet.transferLevelId ?? 0)
   }
 }

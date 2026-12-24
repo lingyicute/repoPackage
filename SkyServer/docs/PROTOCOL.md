@@ -296,7 +296,7 @@ emote_sequences, video_defs, radiance_spawn_defs, messages
   - `joinToken`（`u32`）+ `joinState`（`u8`）+ `joinFlags`（`u32`）+ `playerTag`（16B，NUL 结尾 C 字符串，最多 15 字节有效字符，余位补 `\0`）
   - `serverVersion`（`u16`）+ `clientVersion`（`u16`）+ `rpcHash`（`u32`）+ `netVersion`（`6 × u16`）
   - `levelStatus`（`u8`）+ `levelId`（`u32`）+ `levelSummary`（64B）+ `levelMeta`（`u32`）+ `levelHash`（`u32`）+ `levelDataLength`（`u32`，≤ `0x2000`）+ `levelData`
-  - `moving`（`bool`）+ `hasTransferAddress`（`bool`）+ `mergeState`（`compressed <= 0xff`）+ `transferAddress`（变长 typed `NetAddress`）+ `moveResult`（`u32`）
+  - `moving`（`bool`）+ `hasTransferAddress`（`bool`）+ `mergeState`（`compressed <= 0xff`）+ `transferAddress`（变长 typed `NetAddress`）+ `transferLevelId`（`u32`，传送目标关卡 ID，服务端不使用）
 - **`EnterGame` / 花名册（id 17）**：
   - `[count u8]`（≤ 8）后接 `count` 条固定 **37 字节**记录：`[netId u8][uuid 16B][playerTag 16B][levelId u32]`。
   - `playerTag` 取自该玩家 `JoinGame` 的 `playerTag` 字段（确保第 16 字节为 `\0`）。
@@ -328,7 +328,7 @@ emote_sequences, video_defs, radiance_spawn_defs, messages
 
 - 滑动窗口固定 **16 格**，初始化时写入空基帧 `seq = 1, len = 0`。
 - `base == 0`：关键帧，`payload` 即原始解码字节。
-- `base != 0`：增量帧，`payload` 先按 `0x00 N`（`N ≥ 1`）做零游程解压，再与窗口中 `seq == base` 的帧逐字节异或（超出部分直接追加）。
+- `base != 0`：增量帧，`payload` 先按 `0x00 N`（`N ≥ 1`）做零游程解压，再与窗口中 `seq == base` 的帧逐字节异或（超出基帧长度的部分取差分中相同偏移处的字节，解码长度等于差分长度）。
 - `checksum`：线上 `payload`（未解压前）的 32 位 FNV-1a 哈希低 8 位（空 `payload` 为 `0xc5`）。
 - 服务端对上行完整解码（上限 `0x2100` 字节），下行统一发送 `base = 0` 的独立关键帧并自增接收者各自的发送序号。
 

@@ -204,7 +204,8 @@ final class NetHealth {
                 activeSession = 0L;
                 connected = false;
             }
-            if (failed) {
+            // A replaced session may fail after its successor connected; that says nothing about the live one.
+            if (failed && !connected) {
                 roomFailed = true;
                 hasRtt = false;
             }

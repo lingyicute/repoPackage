@@ -301,12 +301,14 @@
 - **外层包编解码**：
   - `JoinGame`：序列化 `0x1acb524`、组装 `0x1ac9700`；`Move` 构造 `0x1acb88c`（`sig` 在 `+0x98`）、序列化 `0x1ace178`；`NetVersion` `0x1aeba48`。
   - `JoinGame` 身份与关卡字段：`0x1ac98c0..d4` 经 `0xd142d8` 将本机 `player+21`（16B C 串）写 `JoinGame+232`（`0x1acb58c..98`），反向 `0x1ac6c70 → 0x1adbb7c` 从花名册写回 `player+21`；`0x1ac98e8..9918` 将 `0x2e8dc30 → 0x5df892`（值 `5131`）写 `JoinGame+0xfa`（`0x1acb59c..b0`）；`0x1ac9930..4c` 拷贝 `player+23600`（32B 状态至 `+268`）；`0x1ac9914..50` 从 `0x1ad0914` 拷贝的关卡临时区（`关卡+12` 起 8208 字节）取 `+2`（1B）与 `+4`（u32 `levelHash`）写 `JoinGame+352/+356`（`0x1acb5f4..608` 写于 64B `summary` 后）。
+  - `JoinGame` 尾部传送状态【已证实】：`0x1ac98bc..d0` 将 `conn+0x12c` 写入 `JoinGame+0x219c`（序列化器 `0x1acb524` 的末位 `u32`），它与 `transferAddress`（`conn+0x118`）同属移动状态，断线复位路径 `0x1ac86b8` 将来源字段清零。`0x1ac9890..a0` 将它与本机玩家 `+0x5c40` 比较以设置 `moving`（`+0x216b`）；`+0x5c40` 是关卡 ID（`PlayerChangedLevel` 处理器 `0x1aca72c..34` 将包内 `levelId` 写入该处）。因此末位字段是传送目标关卡 ID，不是移动结果码。
   - `EnterGame` / 花名册（`0x1acd638`）：内存结构体步长 `0x28`，线上 37 字节（`UUID = player+5`、`playerTag = player+0x15`）；`NetPlayerBarn` 添加上限 8 人（`0x1adb9dc` `cmp w8, #8`）；收到 `EnterGame` 清除 `[conn+0x1f8]`。
   - `LevelUpdate` `0x1ace088`（`0x1aca4b4 → 0x1abef84` 递增非零连接计数器写 `0x1ace0a4`，`0x1abf6a8` 清零）、`PlayerChangedLevel` `0x1aca690`、`PlayerLeft` `0x1ac95bc`、`NetTimePong` `0x1ae631c`（首 `f64` 存 `channel+0x10`，两 `f64` 之和存 `+0x18`）。
 - **`GameMsg` 与 `Snapshot`**：
   - 信封发送 `0x1ae79f8`（`key` 取连接首字节 `0x1ae7a30`）、接收 `0x1ae76f8 → 0x1ae797c` 调 `0x1acf030` 校验 `key`（`0x1ae798c..998`）；另有 `0x1ae6a70..78 → 0x1ad0570` 检查关卡 `+8229` 低位（`0x1ad5da0` 置位、`0x1ad5e04` 清除后 `0x1ad5fb4 → 0x1ac7914` 发 `LevelUpdate`）。
   - 内层表 `0x5df960`（`0x1acc878`），接收 switch `0x1ae6a14` 处理 `2 / 3 / 4 / 8 / 9 / 11 / 14 / 15 / 17`。
   - `Snapshot` 窗口（`0x2ab12e0` 接收、`0x2ab1c18` 解码、`0x2ab1d8c` 确认、`0x2ab0ae0` 初始化）：16 格步长 `0x2108`（`seq +0x2118`、`len +0x211c`、`data +0x2120`），`0x2ab0ae0` 首槽初始化 `seq=1, len=0`（玩家写窗口 `0x1ae7820..28` 容量 10）。
+  - 差分解码（`0x2ab12e0` 内）：先复制基帧，再按 `min(差分长, 基帧长)` 异或（`0x2ab1714..d0`）；差分更长时，从差分的基帧长偏移处复制尾部到相同偏移（`0x2ab17d4..f0`）；结果长度取差分长度（`0x2ab17f4`）。
 - **`NetLevelData` 与原因 33 断线**：序列化 `0x1accdf8`、`mergeState` `0x1ad3150`。接收 `type 8`（`0x1ae6e24..80`）在 `hasInitialData != 0` 时调 `0x1ad0644` 比较消息 `+16`（线上偏移 11）与本机关卡 `+16`，不等则跳 `0x1ae727c` 以 `w1=33` 调 `0x1ac7c50 → 0x1abee84` 主动断开（`0x1ad05ac` / `0x1ad0a24` 清理选举时不清除关卡 `+16`）。
 - **`PlayerStateDelta`、`NetRpc` 与 `Avatar` 重建边界**：
   - 上行 `0x1ae7d30` 调 `0x1cbdcf8` 仅写裸状态（`< 0x4b6`）；下行 `0x1ae6b48..bf4` 循环读 `netId`（`0x1ace8c0`）与 `u32 length`；`0x1ae6c80..d0` 找不到玩家或 Avatar 时打印 `"received bad playerId"` 并退出整帧；`0x1ae75f0..7620` 发送 `DeltaAck`（`type 14`）直接读末槽序号，早于建模执行。

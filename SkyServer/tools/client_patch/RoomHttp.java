@@ -144,8 +144,9 @@ public final class RoomHttp extends WebSocketListener {
             if (stopped) return;
             activeWs = ws;
             probeTask = PROBES.scheduleAtFixedRate(this::sendProbe, 300, 1000, TimeUnit.MILLISECONDS);
+            // Posted under the lock so it cannot arrive after stop()'s disconnect.
+            NetHealth.onConnected(sessionId);
         }
-        NetHealth.onConnected(sessionId);
     }
 
     @Override public void onMessage(WebSocket ws, ByteString message) {
