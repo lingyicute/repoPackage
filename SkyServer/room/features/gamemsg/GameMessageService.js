@@ -264,9 +264,10 @@ export class GameMessageService {
   broadcastLevelData (source) {
     const bytes = this.levelBytes.get(source.levelId)
     if (!bytes) return
+    const checksum = fnv1a8(bytes)
     for (const target of this.players.listInLevel(source.levelId)) {
       if (target === source) continue
-      const frame = target.levelWriter.write(bytes)
+      const frame = target.levelWriter.write(bytes, checksum)
       if (frame) this.send(target, GameMsgType.LevelDataUpdate, frame)
     }
   }

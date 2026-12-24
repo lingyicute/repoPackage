@@ -346,3 +346,13 @@ test('a delta longer than its base keeps the tail at the same offset', () => {
   // XOR against 1,2,3 with a zero run over the shared bytes, followed by two new bytes.
   assert.deepEqual(reader.read(frame(3, 2, Buffer.of(0, 3, 4, 5))).data, Buffer.of(1, 2, 3, 4, 5))
 })
+
+test('a rejoin does not rewind netId allocation onto recently freed IDs', () => {
+  const players = new PlayerStore()
+  const add = (n, id) => players.add({ session: { id: n }, uuid: `u${n}`, id })
+  add(1); add(2); add(3)
+  players.removeBySession({ id: 2 })
+  players.removeBySession({ id: 1 })
+  assert.equal(add(4, 1).id, 1)
+  assert.equal(add(5).id, 4)
+})

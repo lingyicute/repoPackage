@@ -33,7 +33,8 @@ export function startRoom ({ allow = () => false, presence = () => {} } = {}) {
       return
     }
     ws.send(data)
-    session.lastWrite = performance.now()
+    // Text is the latency echo; the adapter never passes it to the native receive clock.
+    if (typeof data !== 'string') session.lastWrite = performance.now()
   }
   const send = (session, packet) => write(session, record(codec.encodeServer(packet)))
   const broadcaster = {

@@ -45,7 +45,11 @@ export function social ({ db, save, nowSec, outfitOf, levelOf, membersInLevel, r
     }
   }
   function connect (a, b, nameA, nameB) {
-    if (related(db.users[a], b)) return
+    if (related(db.users[a], b)) {
+      // Pairing again (admin console) undoes an in-game deletion, never a block.
+      db.users[a].contacts[b].soft_deleted = db.users[b].contacts[a].soft_deleted = false
+      return
+    }
     const created = nowSec()
     db.users[a].contacts[b] = { created, nickname: nickname(nameA) }
     db.users[b].contacts[a] = { created, nickname: nickname(nameB) }

@@ -367,6 +367,19 @@ test('idle native bridge is woken below the multiplayer activity threshold', asy
   assert.equal(a.got.length, 1) // only EnterGame, not another native event
 })
 
+test('latency probe echoes do not postpone the native bridge wake', async t => {
+  const { connect } = await serve(t)
+  const a = connect()
+  await nativeJoin(a, 1, 0)
+  // Echoes are text, which the adapter keeps away from the native receive clock.
+  const probe = setInterval(() => a.ws.send('p:1'), 200)
+  t.after(() => clearInterval(probe))
+  await until(() => a.got.length === 1)
+  let woken = 0
+  a.ws.on('message', (data, binary) => { if (binary && !data.length) woken++ })
+  await until(() => woken >= 2, 2500)
+})
+
 test('WS room: simultaneous loading recovers both directions even after a snapshot ACK', async t => {
   const { connect } = await serve(t)
   const a = connect(), b = connect()

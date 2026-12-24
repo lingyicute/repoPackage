@@ -56,7 +56,7 @@ export class PlayerStore {
     if (!Number.isInteger(value) || value < 1 || value > 0xff || this.playersById.has(value)) {
       throw new StateError('player ID is unavailable', { id })
     }
-    this.netIdCount = (value % 0xff) + 1
+    // A rejoin keeps its old ID; rewinding the cursor would hand out recently freed ones.
     return value
   }
 

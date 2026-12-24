@@ -173,6 +173,17 @@ test('restoring a deleted pair needs a fresh invitation and cannot override a bl
   assert.equal((await call(a, 'get_friend_statues')).set_friend_statues.length, 1)
 })
 
+test('pairing from the console again restores a deleted friend but keeps blocks', async () => {
+  const { a, b, connect, call } = fixture()
+  connect(a, b)
+  await call(b, '/set_friend_soft_delete', { friend: a, soft_deleted: true })
+  connect(a, b)
+  assert.equal((await call(a, 'get_friend_statues')).set_friend_statues.length, 1)
+  await call(a, 'set_friend_block', { friend: b, blocked: true })
+  connect(a, b)
+  assert.equal((await call(a, 'get_friends')).set_friends[0].local_blocked, true)
+})
+
 test('full invite menu retains recent receipts and all pending rows', async () => {
   const { a, b, c, call } = fixture()
   const create = async () => (await call(a, 'create_invite')).invite_token_id
