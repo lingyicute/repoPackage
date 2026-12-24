@@ -40,23 +40,24 @@ export class PacketCodec {
       throw new ProtocolError('unknown server packet', { id: packet.id })
     }
 
-    const payloadWriter = new BinaryWriter()
-    packetType.encode(payloadWriter, packet.payload ?? {})
+    const hint = packet.payload?.payload?.length
+    const writer = new BinaryWriter(hint ? 6 + hint : 256)
+    writer.offset = 3
+    packetType.encode(writer, packet.payload ?? {})
+    writer.alignToByte()
 
-    const payload = payloadWriter.toBuffer()
-    if (payload.length > 0x2100) {
+    const payloadLength = writer.offset - 3
+    if (payloadLength > 0x2100) {
       throw new ProtocolError('server packet payload too large', {
         id: packet.id,
-        length: payload.length,
+        length: payloadLength,
         max: 0x2100
       })
     }
 
     // Server-to-client frame: [id u8][payload length u16 LE][payload]
-    const writer = new BinaryWriter(3 + payload.length)
-    writer.writeUInt8(packet.id)
-    writer.writeUInt16(payload.length)
-    writer.writeBytes(payload)
-    return writer.toBuffer()
+    writer.buffer.writeUInt8(packet.id & 0xff, 0)
+    writer.buffer.writeUInt16LE(payloadLength, 1)
+    return writer.buffer.subarray(0, writer.offset)
   }
 }

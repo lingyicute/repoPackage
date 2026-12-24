@@ -933,15 +933,13 @@
         return list;
       }
 
-      // 点阵上的候选线段：横竖相邻，外加每个小方格最多一条对角线（保证任何两条线都不会相交）。
-      function gridEdges(cols, rows, diag, rng) {
-        const id = (c, r) => r * cols + c, edges = [];
+      // 点阵上横竖相邻的固定线段。
+      function gridEdges(cols, rows) {
+        const edges = [];
         for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-          if (c + 1 < cols) edges.push([id(c, r), id(c + 1, r)]);
-          if (r + 1 < rows) edges.push([id(c, r), id(c, r + 1)]);
-        }
-        for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
-          if (rng() < diag) edges.push(rng() < .5 ? [id(c, r), id(c + 1, r + 1)] : [id(c + 1, r), id(c, r + 1)]);
+          const v = r * cols + c;
+          if (c + 1 < cols) edges.push([v, v + 1]);
+          if (r + 1 < rows) edges.push([v, v + cols]);
         }
         return edges;
       }
@@ -949,34 +947,57 @@
       // 出题：在点阵上做一次“不重复走线”的随机游走，走过的线就是题目。
       // 游走本身就是一条合法的一笔画，所以每一关都保证有解。
       function generatePuzzle(config, rng = Math.random) {
-        const { cols, rows } = config, count = cols * rows;
+        const { cols, rows, diag = 0 } = config, count = cols * rows;
+        const cand = gridEdges(cols, rows), baseCount = cand.length;
+        const inc = Array.from({ length: count }, () => []);
+        cand.forEach(([a, b], i) => { inc[a].push(i); inc[b].push(i); });
+        const degree = inc.map(list => list.length);
+        const options = [], weights = []; // 每一步复用，只有前 size 项有效
         let best = null;
-        // 至少尝试 400 次；若仍没有合格的游走就继续尝试（不再递归，避免极端情况下栈溢出）。
+        // 满足环数即返回；尝试 400 次后只要求线条数达标。
         for (let attempt = 0; attempt < 400 || !best; attempt++) {
-          const cand = gridEdges(cols, rows, config.diag, rng);
-          const inc = Array.from({ length: count }, () => []);
-          cand.forEach((edge, i) => { inc[edge[0]].push(i); inc[edge[1]].push(i); });
+          // 每次重试只重新抽取对角线，每格最多一条，避免交叉。
+          if (cand.length > baseCount) {
+            cand.length = baseCount;
+            for (let v = 0; v < count; v++) inc[v].length = degree[v];
+          }
+          for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
+            if (rng() >= diag) continue;
+            const v = r * cols + c, offset = rng() < .5 ? 0 : 1;
+            const a = v + offset, b = v + cols + 1 - offset;
+            inc[a].push(cand.length); inc[b].push(cand.length);
+            cand.push([a, b]);
+          }
           const used = new Uint8Array(cand.length), seen = new Uint8Array(count);
           const target = randInt(rng, config.minEdges, config.maxEdges);
-          let v = randInt(rng, 0, count - 1), n = 0;
+          let v = randInt(rng, 0, count - 1), n = 0, cycles = 0;
           seen[v] = 1;
           while (n < target) {
-            const options = inc[v].filter(i => !used[i]);
-            if (!options.length) break;
+            let size = 0, total = 0;
             // 更愿意走回已经到过的点，这样才会形成环和岔路，而不是一条蛇。
-            const weights = options.map(i => seen[cand[i][0] === v ? cand[i][1] : cand[i][0]] ? 3 : 1);
-            let roll = rng() * weights.reduce((a, b) => a + b, 0), pick = 0;
-            while (pick < options.length - 1 && (roll -= weights[pick]) >= 0) pick++;
+            for (const i of inc[v]) {
+              if (used[i]) continue;
+              const to = cand[i][0] === v ? cand[i][1] : cand[i][0];
+              total += seen[to] ? 3 : 1;
+              options[size] = i;
+              weights[size++] = total;
+            }
+            if (!size) break;
+            const roll = rng() * total;
+            let pick = 0;
+            while (pick + 1 < size && roll >= weights[pick]) pick++;
             const i = options[pick];
-            used[i] = 1; v = cand[i][0] === v ? cand[i][1] : cand[i][0]; seen[v] = 1; n++;
+            used[i] = 1; v = cand[i][0] === v ? cand[i][1] : cand[i][0];
+            if (seen[v]) cycles++;
+            seen[v] = 1; n++;
           }
           if (n < config.minEdges) continue;
-          const verts = seen.reduce((a, b) => a + b, 0);
-          const cycles = n - verts + 1;
-          if (!best || cycles > best.cycles) best = { cand, used, n, cycles };
-          if (cycles >= config.minCycles) break;
+          if (!best || cycles > best.cycles) {
+            best = { edges: cand.filter((_, i) => used[i]), cycles };
+            if (cycles >= config.minCycles) break;
+          }
         }
-        return buildPuzzle(config, best.cand.filter((_, i) => best.used[i]), rng);
+        return buildPuzzle(config, best.edges, rng);
       }
 
       function buildPuzzle(config, gridEdgeList, rng = Math.random) {
@@ -1067,12 +1088,12 @@
       const ACCENTS = ['violet', 'blue', 'cyan', 'green', 'amber', 'orange', 'pink', 'coral'];
       const KEY_DIRS = {
         ArrowUp: [0, -1], w: [0, -1], W: [0, -1], ArrowDown: [0, 1], s: [0, 1], S: [0, 1],
-        ArrowLeft: [-1, 0], a: [-1, 0], A: [-1, 0], ArrowRight: [1, 0], d: [1, 0], D: [1, 0]
+        ArrowLeft: [-1, 0], a: [-1, 0], A: [-1, 0], ArrowRight: [1, 0], d: [1, 0], D: [1, 0],
+        7: [-1, -1], 9: [1, -1], 1: [-1, 1], 3: [1, 1]
       };
       const CLEAR_DELAY_MS = 1050;
       const MAX_DPR = 2;            // 画布像素比上限：3× 屏上像素数多 2.25 倍，肉眼几乎看不出区别
       const AMBIENT_FRAME_MS = 30;  // 仅有呼吸/脉冲动画时约 30fps 重绘；拖动落笔仍是即时重绘
-      const IDLE_REDRAW_MS = 1000;  // 静止时的兜底重绘间隔（平时只在状态变化时重绘）
       const ICON_PLAY = '<path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.8-6.86a1 1 0 0 0 0-1.7L9.53 4.3A1 1 0 0 0 8 5.14Z"/>';
       const ICON_PAUSE = '<path d="M7 4.5h3.2a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1Zm6.8 0H17a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-3.2a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1Z"/>';
       const ICON_TROPHY = '<path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/>';
@@ -1115,7 +1136,7 @@
       let prefs = loadJSON(STORAGE.prefs, {});
       let best = normalizeBest(loadJSON(STORAGE.best, {}));
       let sound = prefs.sound !== false;
-      let difficulty = CONFIGS[prefs.difficulty] ? prefs.difficulty : 'easy';
+      let difficulty = Object.keys(CONFIGS).includes(prefs.difficulty) ? prefs.difficulty : 'easy';
 
       function savePrefs() {
         prefs = { theme: els.root.dataset.theme, accent: els.root.dataset.accent, sound, difficulty };
@@ -1125,7 +1146,7 @@
       function prefersReducedMotion() { return motionQuery.matches; }
 
       /* ===== 外观 ===== */
-      let palette = null, dirty = true;
+      let palette = null, dirty = true, framePending = false;
       function initAppearance() {
         const theme = ['light', 'dark'].includes(prefs.theme) ? prefs.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
         els.root.dataset.theme = theme;
@@ -1143,7 +1164,7 @@
         });
         els.soundSwitch.classList.toggle('on', sound);
         els.soundMenu.setAttribute('aria-pressed', String(sound));
-        palette = null; dirty = true;
+        palette = null; requestDraw();
       }
       // 通过隐藏探针元素读取 CSS 变量解析后的真实颜色，画布始终与当前 Material 配色一致。
       // 只创建一个探针并复用，避免每次换主题连续插入 / 删除 7 个节点、触发 7 次样式重算。
@@ -1256,7 +1277,7 @@
           <div class="modal-icon">${ICON_INFO}</div>
           <h2 id="modalTitle">玩法说明</h2><p class="modal-lead">一笔把所有线条画完，不抬笔、不重复。</p>
           <div class="rule-list">
-            <div class="rule"><span class="rule-number">1</span><div><strong>落笔与连线</strong><p>按住任意一个圆点后沿线条拖动；到达下一个点会自动吸附。也可以用方向键 / W A S D 移动笔尖，或直接点击相邻的圆点。</p></div></div>
+            <div class="rule"><span class="rule-number">1</span><div><strong>落笔与连线</strong><p>按住任意一个圆点后沿线条拖动；到达下一个点会自动吸附。也可以用方向键 / W A S D 移动笔尖（7 ↖、9 ↗、1 ↙、3 ↘），或直接点击相邻的圆点。</p></div></div>
             <div class="rule"><span class="rule-number">2</span><div><strong>每条线只能走一次</strong><p>画过的线不能再画，但圆点可以反复经过。把笔尖往回拖，或点“撤销”，即可退回一步。</p></div></div>
             <div class="rule"><span class="rule-number">3</span><div><strong>找对起点</strong><p>连着奇数条线的点叫奇点。没有奇点时可以从任意点出发；恰有两个奇点时，必须从其中一个出发、在另一个结束。</p></div></div>
             <div class="rule"><span class="rule-number">4</span><div><strong>限时挑战</strong><p>整局有一个倒计时，每过一关会增加时间。一气呵成（不撤销、不重置、不提示、不换题）有额外加时、加分，连续一气呵成还有连击奖励。</p></div></div>
@@ -1322,7 +1343,7 @@
         };
         endDrag(); winAt = 0;
         level.cursor = nearestVertex({ x: BOARD / 2, y: BOARD / 2 }, Infinity);
-        dirty = true;
+        requestDraw();
       }
       function startNewGame(key) {
         clearTimeout(clearTimer);
@@ -1367,8 +1388,9 @@
         level.puzzle.verts.forEach((v, i) => { const d = dist(p, v); if (d <= bestD) { bestD = d; bestV = i; } });
         return bestV;
       }
+      function invalidateBoardRect() { boardRect = null; }
       function toLogical(event) {
-        const rect = boardRect || els.canvas.getBoundingClientRect();
+        const rect = boardRect ||= els.canvas.getBoundingClientRect();
         return { x: (event.clientX - rect.left) / rect.width * BOARD, y: (event.clientY - rect.top) / rect.height * BOARD };
       }
       function canPlay() { return status === 'running' && level && !level.cleared; }
@@ -1454,7 +1476,7 @@
 
       function onPointerDown(event) {
         if (event.button > 0 || !canPlay() || dragging) return; // 已有一根手指在画时忽略其它指针，避免笔尖乱跳
-        boardRect = els.canvas.getBoundingClientRect();
+        invalidateBoardRect();
         if (kbMode) { kbMode = false; dirty = true; }
         unlockAudio();
         const p = toLogical(event);
@@ -1492,13 +1514,17 @@
         endDrag();
         kbMode = true;
         const { puzzle, used } = level;
+        // 斜向键只选对应方向，避免没有斜线时误走横竖线或撤销。
+        const diagonal = dx !== 0 && dy !== 0;
+        if (diagonal) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
+        const threshold = diagonal ? .999 : .5;
         if (level.cur < 0) {
           const from = puzzle.verts[level.cursor];
           let pick = -1, pickScore = Infinity;
           puzzle.verts.forEach((v, i) => {
             if (i === level.cursor) return;
             const vx = v.x - from.x, vy = v.y - from.y, d = Math.hypot(vx, vy), cos = (vx * dx + vy * dy) / d;
-            if (cos >= .5 && d * (1.6 - cos) < pickScore) { pickScore = d * (1.6 - cos); pick = i; }
+            if (cos >= threshold && d * (1.6 - cos) < pickScore) { pickScore = d * (1.6 - cos); pick = i; }
           });
           if (pick >= 0) { level.cursor = pick; dirty = true; playTone(392, .04, 'sine', .03); }
           return;
@@ -1508,7 +1534,7 @@
         for (const { e, to } of puzzle.adj[level.cur]) {
           if (used[e] && e !== back) continue;
           const tv = puzzle.verts[to], vx = tv.x - cv.x, vy = tv.y - cv.y, cos = (vx * dx + vy * dy) / Math.hypot(vx, vy);
-          if (cos >= .5 && cos > pickScore) { pickScore = cos; pick = { e, to }; }
+          if (cos >= threshold && cos > pickScore) { pickScore = cos; pick = { e, to }; }
         }
         if (!pick) { shake(); return; }
         if (pick.e === back) unmove(); else move(pick.e, pick.to);
@@ -1522,12 +1548,12 @@
         if (!canPlay()) return;
         endDrag();
         if (level.stack.length) unmove();
-        else if (level.path.length) { level.path = []; level.cur = -1; level.hint = null; level.dead = false; level.stuckNotified = false; updateStats(); dirty = true; }
+        else if (level.path.length) { level.undos++; level.path = []; level.cur = -1; level.hint = null; level.dead = false; level.stuckNotified = false; updateStats(); dirty = true; }
       }
       function resetLevel() {
         if (!canPlay() || !level.path.length) return;
         endDrag();
-        if (level.stack.length) level.resets++;
+        level.resets++;
         level.used.fill(0); level.path = []; level.stack = []; level.cur = -1; level.hint = null; level.dead = false; level.stuckNotified = false;
         playTone(294, .1, 'triangle', .05); playTone(220, .12, 'triangle', .04, .07);
         updateStats(); dirty = true;
@@ -1569,9 +1595,10 @@
         run.bestCombo = Math.max(run.bestCombo, run.combo);
         const result = scoreLevel(run.config, level.puzzle, level.elapsed, flawless, run.combo);
         run.score += result.points; run.levels++;
+        const before = Math.ceil(run.timeLeft);
         run.timeLeft = Math.min(timeLimit(run.config), run.timeLeft + result.seconds);
         playClear(flawless);
-        celebrate(result.points, result.seconds, flawless);
+        celebrate(result.points, Math.ceil(run.timeLeft) - before, flawless);
         updateStats(true); updateTimeUI(true);
         clearTimeout(clearTimer);
         clearTimer = setTimeout(() => { if (status !== 'over' && level?.cleared) { newLevel(); updateStats(); } }, CLEAR_DELAY_MS);
@@ -1623,7 +1650,8 @@
         els.hintCost.textContent = `−${c.hintCost}s`; els.skipCost.textContent = `−${c.skipCost}s`;
       }
       function syncOverlay() {
-        dirty = true;
+        if (status === 'running') lastFrame = performance.now();
+        requestDraw();
         const hidden = status === 'running';
         els.overlay.hidden = hidden;
         els.pause.disabled = status !== 'running' && status !== 'paused';
@@ -1682,9 +1710,10 @@
       /* ===== 绘制 ===== */
       function resizeCanvas() {
         const rect = els.canvas.getBoundingClientRect();
+        if (dragging) boardRect = rect;
         const px = Math.max(1, Math.round(rect.width * Math.min(window.devicePixelRatio || 1, MAX_DPR)));
         if (els.canvas.width !== px) { els.canvas.width = px; els.canvas.height = px; }
-        dirty = true;
+        requestDraw();
       }
       function pathPoints() { return level.path.map(v => level.puzzle.verts[v]); }
       function strokeLine(g, pts, extra) {
@@ -1765,8 +1794,14 @@
           g.beginPath(); g.arc(head.x, head.y, unit * .65, 0, Math.PI * 2); g.fillStyle = palette.onPrimary; g.fill();
         }
       }
+      function requestDraw() {
+        dirty = true;
+        if (framePending) return;
+        framePending = true;
+        requestAnimationFrame(frame);
+      }
       function frame(now) {
-        const dt = Math.min(now - (lastFrame || now), 250) / 1000;
+        const dt = Math.max(0, Math.min(now - lastFrame, 250)) / 1000;
         lastFrame = now;
         if (run && level && status === 'running' && !level.cleared) {
           const before = Math.ceil(run.timeLeft);
@@ -1779,10 +1814,12 @@
         if (winAt && now - winAt > 900) { winAt = 0; dirty = true; }
         const animated = status === 'running' && (winAt || (canPlay() && (level.cur >= 0 || level.hint || kbMode)));
         const ambient = animated && !prefersReducedMotion() && now - lastDraw >= AMBIENT_FRAME_MS;
-        if (dirty || ambient || now - lastDraw > IDLE_REDRAW_MS) {
+        if (dirty || ambient) {
           draw(now); dirty = false; lastDraw = now;
         }
-        requestAnimationFrame(frame);
+        // 计时期间连续刷新；准备、暂停和结算时等待下一次界面变化。
+        if (status === 'running') requestAnimationFrame(frame);
+        else framePending = false;
       }
 
       /* ===== 特效 ===== */
@@ -1818,7 +1855,7 @@
         const rect = els.canvas.getBoundingClientRect();
         const label = document.createElement('span');
         label.className = 'score-float score-float--big';
-        label.textContent = `+${points} 分 · +${seconds}s${flawless ? ' · 一气呵成' : ''}`;
+        label.textContent = `+${points} 分${seconds ? ` · +${seconds}s` : ''}${flawless ? ' · 一气呵成' : ''}`;
         label.setAttribute('aria-hidden', 'true');
         label.style.left = `${rect.left + rect.width / 2}px`; label.style.top = `${rect.top + rect.height / 2 - 8}px`;
         document.body.appendChild(label); setTimeout(() => label.remove(), 850);
@@ -2004,16 +2041,17 @@
         });
         document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
         window.addEventListener('blur', endDrag);
+        window.addEventListener('scroll', invalidateBoardRect, { passive: true, capture: true });
         window.addEventListener('resize', resizeCanvas);
         if (typeof ResizeObserver === 'function') new ResizeObserver(resizeCanvas).observe(els.canvas);
-        motionQuery.addEventListener?.('change', () => { dirty = true; });
+        motionQuery.addEventListener?.('change', requestDraw);
+        els.canvas.addEventListener('contextrestored', requestDraw);
       }
 
       initAppearance();
       bindEvents();
       startNewGame(difficulty);
       resizeCanvas();
-      requestAnimationFrame(frame);
 
     })();
   </script>

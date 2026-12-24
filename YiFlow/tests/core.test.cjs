@@ -110,3 +110,19 @@ test('起点提示覆盖所有合法起点，排除孤点、断开的残图和�
     });
   }
 });
+
+test('反复重抽对角线后保留的题目仍然有解且没有交叉', () => {
+  // 让环数要求无法满足，走满 400 次尝试后使用最佳候选。
+  const rng = mulberry32(13);
+  const puzzle = generatePuzzle({ ...CONFIGS.expert, minCycles: 100 }, rng);
+  assert.equal(solveByHints(puzzle, rng), puzzle.edges.length);
+  const cells = new Set();
+  for (const [a, b] of puzzle.edges) {
+    const u = puzzle.verts[a], v = puzzle.verts[b];
+    if (u.x === v.x || u.y === v.y) continue;
+    const cell = `${Math.min(u.x, v.x)},${Math.min(u.y, v.y)}`;
+    assert.ok(!cells.has(cell));
+    cells.add(cell);
+  }
+  assert.ok(cells.size > 0);
+});

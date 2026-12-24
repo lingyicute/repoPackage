@@ -99,9 +99,8 @@ public final class RoomHttp extends WebSocketListener {
         if (stopped || !joinSent || activeWs == null) return;
         long seq = nextSeq++;
         long sentAt = SystemClock.elapsedRealtime();
-        if (activeWs.send("p:" + seq)) {
-            NetHealth.onProbeSent(sessionId, seq, sentAt);
-        }
+        NetHealth.onProbeSent(sessionId, seq, sentAt);
+        if (!activeWs.send("p:" + seq)) stop(true);
     }
 
     private static void append(DataInputStream in, ByteArrayOutputStream batch) throws IOException {

@@ -329,7 +329,7 @@ export function social ({ db, save, nowSec, outfitOf, levelOf, membersInLevel, r
     },
     [`${api}/update_friend_constellation_pages`]: updatePages,
     [`${api}/set_friend_soft_delete`]: set('soft_deleted'),
-    [`${api}/batch_set_friend_soft_delete`]: ({ user, body }) => mutate(user, body.friend_ids, 'soft_deleted', body.soft_deleted),
+    [`${api}/batch_set_friend_soft_delete`]: ({ user, body }) => mutate(user, Array.isArray(body.friend_ids) ? body.friend_ids.map(normalize) : body.friend_ids, 'soft_deleted', body.soft_deleted),
     [`${api}/get_soft_deleted_friend_by_id`]: ({ user, body }) => {
       const id = normalize(body.friend_id)
       if (!related(user, id)) return fail()

@@ -92,6 +92,10 @@ export class PlayerStore {
   }
 
   listInLevel (levelId) {
-    return this.list().filter(player => player.levelId === levelId)
+    const out = []
+    for (const player of this.playersById.values()) {
+      if (player.levelId === levelId) out.push(player)
+    }
+    return out
   }
 }

@@ -4,7 +4,7 @@ import { ProtocolError } from '../../errors.js'
 // serialization helpers (0x29e8034 / 0x29e94c4 / 0x29e76bc).
 export class BinaryReader {
   constructor (buffer) {
-    this.buffer = Buffer.from(buffer)
+    this.buffer = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)
     this.offset = 0
     this.bitOffset = 0
   }

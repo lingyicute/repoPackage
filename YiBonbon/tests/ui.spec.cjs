@@ -262,6 +262,13 @@ const MULBERRY = Core.mulberry32.toString();
   await finishEasy();
   await restoreRead.evaluate(restore => restore());
   await page.click('#restartBtn');
+  // 恢复读取后不必再通关一次；反复查看不应重复补记。
+  for (let i = 0; i < 2; i++) {
+    await page.click('#menuBtn');
+    await page.click('[data-act="records"]');
+    assert.deepEqual(await page.locator('.rec-row .v b:last-child').allTextContents(), ['6', '3']);
+    await page.keyboard.press('Escape');
+  }
   await finishEasy();
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('yibonbon.web.v1')).records), {
     easy: { time: 0, wins: 7 }, hard: { time: 6789, wins: 3 },
@@ -310,6 +317,30 @@ const MULBERRY = Core.mulberry32.toString();
     return [first, clock.textContent];
   });
   assert.deepEqual(times, ['00:01', '00:02']);
+
+  // 矮屏上读到帮助末尾，重新打开应从标题开始。
+  await page.reload();
+  await page.setViewportSize({ width: 600, height: 320 });
+  for (let i = 0; i < 2; i++) {
+    await page.click('#menuBtn');
+    await page.click('[data-act="help"]');
+    const dialog = page.locator('.dialog');
+    assert.equal(await dialog.evaluate(d => d.scrollTop), 0, '打开帮助应回到顶部');
+    assert.ok(await dialog.evaluate(d => { d.scrollTop = d.scrollHeight; return d.scrollTop > 0; }));
+    await page.keyboard.press('Escape');
+  }
+
+  // 矮屏上浮层不能超出视口，最后一项可滚动到可见范围。
+  await page.setViewportSize({ width: 600, height: 210 });
+  for (const id of ['menu', 'palette']) {
+    await page.click(`#${id}Btn`);
+    const pop = page.locator(`#${id}Pop`);
+    assert.ok(await pop.evaluate(el => el.offsetTop + el.offsetHeight <= innerHeight));
+    const last = pop.locator('button').last();
+    await last.scrollIntoViewIfNeeded();
+    assert.ok(await last.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    await page.keyboard.press('Escape');
+  }
 
   assert.deepEqual(errors, [], '页面不应有报错');
   await browser.close();

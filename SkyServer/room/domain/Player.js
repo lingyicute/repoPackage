@@ -1,5 +1,6 @@
 import { SnapshotReader } from '../protocol/snapshot/SnapshotReader.js'
 import { SnapshotWriter } from '../protocol/snapshot/SnapshotWriter.js'
+import { PLAYER_STATE_MAX_BYTES } from '../protocol/snapshot/constants.js'
 
 export class Player {
   constructor ({ id, uuid, playerTag, session, levelId, netVersion, levelHash }) {
@@ -13,7 +14,7 @@ export class Player {
     this.lvSeq = 0 // Connect clears this counter, JoinGame does not carry it.
     this.gameKey = null
     this.outbox = []
-    this.playerReader = new SnapshotReader()
+    this.playerReader = new SnapshotReader({ maxDataLength: PLAYER_STATE_MAX_BYTES })
     this.levelReader = new SnapshotReader()
     this.playerWriter = new SnapshotWriter()
     this.levelWriter = new SnapshotWriter()

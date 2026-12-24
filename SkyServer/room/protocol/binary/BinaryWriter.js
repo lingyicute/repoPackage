@@ -60,7 +60,7 @@ export class BinaryWriter {
 
   writeBytes (value) {
     this.alignToByte()
-    const buffer = Buffer.from(value)
+    const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value)
     this.ensure(buffer.length)
     buffer.copy(this.buffer, this.offset)
     this.offset += buffer.length
