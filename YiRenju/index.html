@@ -600,6 +600,13 @@ for(let m=0;m<32;m++){
   for(let i=0;i<5;i++)if(m&(1<<i)){k++;if(i<mn)mn=i;if(i>mx)mx=i;}
   if(k>=3&&mx-mn+1!==k)SPLIT_LUT[m]=k===4?SPLIT4:SPLIT3;
 }
+/* 两侧可用长度与 9 格己方掩码决定全部窗口，和值预先算好，估值时查一次表 */
+const SPLIT_SUM=new Int32Array(25<<9);
+for(let lo=-4;lo<=0;lo++)for(let hi=-4;hi<=0;hi++)for(let pm=0;pm<512;pm++){
+  let s=0;
+  for(let o=lo;o<=hi;o++)s+=SPLIT_LUT[(pm>>(o+4))&31];
+  SPLIT_SUM[(((lo+4)*5+hi+4)<<9)|pm]=s;
+}
 function splitScoreRaw(x,y,dx,dy,p){
   const op=3-p,cv=board[x][y];
   if(cv===op)return 0;
@@ -618,10 +625,7 @@ function splitScoreRaw(x,y,dx,dy,p){
     if(v===op){hi=t-5;break;}
     if(v===p)pm|=1<<(t+4);
   }
-  if(lo>hi)return 0;
-  let s=0;
-  for(let o=lo;o<=hi;o++)s+=SPLIT_LUT[(pm>>(o+4))&31];
-  return s;
+  return SPLIT_SUM[(((lo+4)*5+hi+4)<<9)|pm];
 }
 function splitScore(x,y,dx,dy,p){
   /* 下界筛（与 winCount 在禁手判定里的用法同构）：分离形至少要有 3 个己方子落在某个
@@ -1645,6 +1649,7 @@ function refreshPalette(){
     acc,
     deep: ACC_DEEP[accName]
   };
+  spriteKey='';
   /* 浏览器界面色跟随页面实际背景（与 CSS 的 --bg 同式混色）：head 里的静态值只认系统深浅色与默认紫色，
      手动切换主题或配色后地址栏/状态栏会与页面脱节。两条 meta 写成同一值，media 命中哪条都正确。 */
   const bg=mixHex(dark?'#100d17':'#faf8fe',acc,dark?0.04:0.07);
@@ -1661,7 +1666,7 @@ function scheduleDraw(){
   drawQueued=true;
   requestAnimationFrame(()=>{drawQueued=false;drawBoard();});
 }
-function drawStone(cx,cy,r,p,alpha){
+function drawStone(cx,cy,r,p,alpha,ctx){
   ctx.save();
   ctx.globalAlpha=alpha;
   ctx.shadowColor='rgba(0,0,0,.32)';ctx.shadowBlur=r*0.32;ctx.shadowOffsetY=r*0.1;
@@ -1672,6 +1677,25 @@ function drawStone(cx,cy,r,p,alpha){
   ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();
   ctx.restore();
   if(p===WHITE){ctx.save();ctx.globalAlpha=alpha;ctx.strokeStyle=pal.sWS;ctx.lineWidth=1;ctx.beginPath();ctx.arc(cx,cy,r-0.5,0,Math.PI*2);ctx.stroke();ctx.restore();}
+}
+/* 静止棋子的渐变与投影开销大：每种颜色只画一次，之后按整设备像素贴图。
+   尺寸、像素比或配色变化时重画。 */
+let spriteKey='',sprites=[];
+function stoneSprites(r,dpr){
+  const key=r+'|'+dpr;
+  if(key!==spriteKey){
+    spriteKey=key;
+    const half=Math.ceil(r*dpr+r*0.42)+2; /* 投影模糊与偏移按设备像素计，不随 dpr 缩放 */
+    sprites=[BLACK,WHITE].map(p=>{
+      const c=document.createElement('canvas');
+      c.width=c.height=half*2;
+      const g=c.getContext('2d');
+      g.setTransform(dpr,0,0,dpr,0,0);
+      drawStone(half/dpr,half/dpr,r,p,1,g);
+      return c;
+    });
+  }
+  return sprites;
 }
 function drawBoard(){
   if(!CW||!pal.board)return;
@@ -1717,7 +1741,7 @@ function drawBoard(){
   const now=performance.now();
   /* 悬浮 Ghost */
   const ghostOK=hover&&!over&&board[hover.x][hover.y]===EMPTY&&!aiThinking&&(mode==='pvp'||turn===humanP)&&!(turn===BLACK&&foulSet.has(hover.x*16+hover.y));
-  if(ghostOK)drawStone(m+hover.x*g,m+hover.y*g,rr,turn,0.42);
+  if(ghostOK)drawStone(m+hover.x*g,m+hover.y*g,rr,turn,0.42,ctx);
   /* 键盘光标 */
   if(kbdCursor&&!over){
     ctx.save();
@@ -1725,15 +1749,23 @@ function drawBoard(){
     ctx.beginPath();ctx.arc(m+cursor.x*g,m+cursor.y*g,rr*1.2,0,Math.PI*2);ctx.stroke();
     ctx.restore();
     if(!ghostOK&&board[cursor.x][cursor.y]===EMPTY&&!aiThinking&&(mode==='pvp'||turn===humanP)&&!(turn===BLACK&&foulSet.has(cursor.x*16+cursor.y)))
-      drawStone(m+cursor.x*g,m+cursor.y*g,rr,turn,0.42);
+      drawStone(m+cursor.x*g,m+cursor.y*g,rr,turn,0.42,ctx);
   }
   /* 棋子（最后一手带落子动画） */
   const last=history[history.length-1];
   const animT=last&&last.at!=null&&!(reducedMotionMQ&&reducedMotionMQ.matches)?Math.max(0,Math.min(1,(now-last.at)/150)):1;
+  const imgs=stoneSprites(rr,dpr);
+  ctx.save();
+  ctx.setTransform(1,0,0,1,0,0);
   for(const mv of history){
-    let scale=1;
-    if(mv===last&&animT<1){const t=animT;scale=1+0.5*(1-t)*(1-t);}
-    drawStone(m+mv.x*g,m+mv.y*g,rr*scale,mv.p,1);
+    if(mv===last&&animT<1)continue;
+    const img=imgs[mv.p-1],half=img.width/2;
+    ctx.drawImage(img,Math.round((m+mv.x*g)*dpr)-half,Math.round((m+mv.y*g)*dpr)-half);
+  }
+  ctx.restore();
+  if(last&&animT<1){
+    const scale=1+0.5*(1-animT)*(1-animT);
+    drawStone(m+last.x*g,m+last.y*g,rr*scale,last.p,1,ctx);
   }
   /* 最后一手标记：主题强调色（黑棋上用亮色阶、白棋上用深色阶保证对比） */
   if(last){
@@ -1904,8 +1936,8 @@ function saveSession(passive=false){
 /* ================= 音效与触感 ================= */
 /* 原生 Web Audio 落子音效：碰撞瞬态（7ms 带通噪声）+ 微弱实心共鸣（32ms 正弦），黑白不同音高 */
 let audioCtx=null;
-/* 无用户手势时（如刷新后 AI 执黑先手）AudioContext 处于 suspended：直接调度节点会积压到
-   下次点击齐鸣，未接住的 resume() Promise 也可能产生未处理拒绝；仅在短时内恢复成功时才播放。 */
+/* 无用户手势时（如刷新后 AI 执黑先手）AudioContext 处于 suspended，iOS 被来电等打断后则是
+   interrupted：直接调度节点会积压到下次点击齐鸣，未接住的 resume() Promise 也可能产生未处理拒绝；仅在短时内恢复成功时才播放。 */
 function withAudio(fn){
   if(!settings.sound)return;
   try{
@@ -1913,7 +1945,7 @@ function withAudio(fn){
     if(!AudioCtor)return;
     if(!audioCtx)audioCtx=new AudioCtor();
     if(audioCtx.state==='running'){fn(audioCtx);return;}
-    if(audioCtx.state==='suspended'){
+    if(audioCtx.state==='suspended'||audioCtx.state==='interrupted'){
       const t0=Date.now(),p=audioCtx.resume();
       if(p&&typeof p.then==='function'){
         p.then(()=>{if(settings.sound&&audioCtx&&audioCtx.state==='running'&&Date.now()-t0<200){try{fn(audioCtx);}catch(e){}}},()=>{});

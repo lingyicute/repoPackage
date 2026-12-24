@@ -86,13 +86,19 @@ test('PMX 单字节骨骼索引保留最大下标、空父骨、IK 和显示帧'
   }
   assert.equal(ik, 2);
   assert.equal(int(), 0); // 变形
-  assert.equal(int(), 1); // 显示帧
-  text(); text(); p++;
-  assert.equal(int(), 128);
-  for (let i = 0; i < 128; i++) {
-    assert.equal(data[p++], 0);
-    assert.equal(data[p++], i);
-  }
+  assert.equal(int(), 3); // 显示帧
+  const frame = () => {
+    const name = text(); text();
+    const special = data[p++];
+    const members = Array.from({ length: int() }, () => {
+      assert.equal(data[p++], 0);
+      return data[p++];
+    });
+    return [name, special, members];
+  };
+  assert.deepEqual(frame(), ['Root', 1, [0]]);
+  assert.deepEqual(frame(), ['表情', 1, []]);
+  assert.deepEqual(frame(), ['Default', 0, Array.from({ length: 127 }, (_, i) => i + 1)]);
   assert.equal(p + 8, data.length);
 });
 

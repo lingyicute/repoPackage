@@ -430,6 +430,30 @@ async function main() {
     assert.strictEqual(parsed.entries[0].hex.length, length, line);
   });
   assert.strictEqual(parseExpected('CRC32 (deadbeef) = cbf43926').entries[0].hex, 'cbf43926');
+  // 以两个十进制组开头的分组摘要不是 POSIX cksum 输出。
+  for (const [digest, size] of [
+    ['12345678901234567890123456789012', 2],
+    ['10325476deadbeefcafebabe01234567', 4],
+    ['7452777868389388deadbeefcafebabe', 8],
+    ['5582abcd', 2]
+  ]) {
+    const grouped = digest.match(new RegExp(`.{${size}}`, 'g')).join(' ');
+    for (const [suffix, file] of [['', ''], ['  file.iso', 'file.iso'], [' file.iso', 'file.iso']]) {
+      const parsed = parseExpected(grouped + suffix);
+      assert.deepStrictEqual(parsed.entries.map(entry => [entry.hex, entry.file]), [[digest, file]], grouped + suffix);
+    }
+  }
+  // 两侧带空格的分隔符分组后，单空格接文件名时仍应拼回完整摘要。
+  for (const separator of ['-', ':', '，']) {
+    const digest = sha256.match(/.{8}/g).join(` ${separator} `);
+    for (const name of ['file.iso', 'LICENSE']) {
+      const parsed = parseExpected(`${digest} ${name}`);
+      assert.deepStrictEqual(parsed.entries.map(entry => [entry.hex, entry.file]), [[sha256, name]], `${separator} ${name}`);
+    }
+  }
+  for (const line of ['4038471 1234567', '4038471 1234567 file.iso', '12345678 123 file.iso']) {
+    assert.deepStrictEqual(parseExpected(line).unsupported, ['POSIX cksum'], line);
+  }
   // GNU coreutils 的文件名转义不能把带名字的条目变成无名条目。
   for (const [line, algorithm, file] of [
     [`\\${sha256}  a\\nb.txt`, null, 'a\nb.txt'],
@@ -708,6 +732,13 @@ async function main() {
     assert.strictEqual(entriesForFile(parsed.entries, 'stdin', parsed.files).entries.length, 1, line);
     assert.strictEqual(entriesForFile(parsed.entries, 'other.iso', parsed.files).entries.length, 0, line);
   }
+  // Linux 和 macOS 上的 Get-FileHash 同样用空格补齐列宽，不能把同一路径当成两个。
+  const columns = parseExpected(`SHA256          ${sha256}       /tmp/file.iso\nMD5             ${'d'.repeat(32)}                              /tmp/file.iso`);
+  const sameFile = entriesForFile(columns.entries, 'file.iso', columns.files);
+  assert.strictEqual(sameFile.entries.length, 2);
+  // CertUtil 按输入原样打印路径，相对路径不带盘符或 .\ 前缀。
+  const relative = parseExpected(`SHA256 hash of downloads\\file.iso:\n${sha256}`);
+  assert.strictEqual(entriesForFile(relative.entries, 'file.iso', relative.files).entries.length, 1);
   const dashFile = parseExpected(`SHA256 hash of -:\n${sha256}`);
   assert.deepStrictEqual(dashFile.files, [{file: '-', path: '-'}]);
   assert.strictEqual(entriesForFile(dashFile.entries, '-', dashFile.files).entries.length, 1);

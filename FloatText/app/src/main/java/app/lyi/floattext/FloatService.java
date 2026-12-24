@@ -128,8 +128,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
         dm = getSystemService(DisplayManager.class);
         PowerManager pm = getSystemService(PowerManager.class);
         screenOn = pm == null || pm.isInteractive();
-        getSystemService(NotificationManager.class).createNotificationChannel(
-                new NotificationChannel("fg", getString(R.string.channel), NotificationManager.IMPORTANCE_LOW));
+        createChannel();
         Store.sp(this).registerOnSharedPreferenceChangeListener(this);
         if (dm != null) dm.registerDisplayListener(dl, h);
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
@@ -176,6 +175,7 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (running) {
+            createChannel(); // Refreshes the name after a language change.
             startFg();
             schedule();
         }
@@ -337,13 +337,20 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
                 | (edit ? 0 : WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         // LEFT (not START): coordinates are absolute screen pixels, must not mirror under RTL locales.
         lp.gravity = Gravity.TOP | Gravity.LEFT;
+        // Android 11+ otherwise offsets the origin by a navigation bar on the left edge.
+        if (Build.VERSION.SDK_INT >= 30) lp.setFitInsetsTypes(0);
         if (Build.VERSION.SDK_INT >= 28) {
             lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
                     ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                     : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
 
+        // WindowManager wraps WRAP_CONTENT windows at its preferred dialog width, so pass the
+        // measured size explicitly to keep the window identical to the bounds used below.
+        tv.requestLayout(); // A fixed-size TextView may otherwise reuse a stale measurement.
         tv.measure(0, 0);
+        lp.width = tv.getMeasuredWidth();
+        lp.height = tv.getMeasuredHeight();
         float[] p = it.posFor(slot, idx);
         lp.x = clamp(Math.round(p[0] * W), 0, W - tv.getMeasuredWidth());
         lp.y = clamp(Math.round(p[1] * H), 0, H - tv.getMeasuredHeight());
@@ -486,6 +493,11 @@ public class FloatService extends Service implements SharedPreferences.OnSharedP
     }
 
     // ---- notification ----
+
+    private void createChannel() {
+        getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel("fg", getString(R.string.channel), NotificationManager.IMPORTANCE_LOW));
+    }
 
     private boolean startFg() {
         Notification n = notif();

@@ -760,6 +760,13 @@ class _SameHostAuthRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_SameHostAuthRedirect)
 
 
+def _is_transient(e: Exception) -> bool:
+    """True when a later attempt at the same request may well succeed."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code == 429 or e.code >= 500
+    return isinstance(e, (OSError, http.client.HTTPException))
+
+
 class Registry:
     def __init__(self, ref: str, arch: str = "amd64", timeout: int = 90):
         self.arch = arch
@@ -832,6 +839,7 @@ class Registry:
         if self._tok is not None:
             return self._tok or None
         tok = None
+        transient = False      # an outage is no answer: ask again next time
         try:
             req = urllib.request.Request(f"https://{self.host}/v2/")
             with _OPENER.open(req, timeout=self.timeout):
@@ -848,7 +856,8 @@ class Registry:
                       f"- continuing unauthenticated",
                       f"  ！{self.host}/v2/ 返回 {e.code} 且没有 Bearer challenge"
                       f"——将以未认证方式继续"))
-                self._tok = ""
+                if not _is_transient(e):
+                    self._tok = ""
                 return None
             params_raw = re.split(r',\s*[A-Za-z][A-Za-z0-9!#$&^_`|~-]*\s+(?=\w+=)',
                                   m.group(1), maxsplit=1)[0]
@@ -893,13 +902,15 @@ class Registry:
                         raise ValueError("invalid bearer token string")
                     tok = cand_tok
             except Exception as e2:
+                transient = _is_transient(e2)
                 log(T(f"  ! token fetch failed: {e2}",
                       f"  ！获取 token 失败：{e2}"))
         except (urllib.error.URLError, TimeoutError, OSError,
                 http.client.HTTPException) as e:
+            transient = _is_transient(e)
             log(T(f"  ! cannot reach {self.host}/v2/ for a token: {e}",
                   f"  ！无法访问 {self.host}/v2/ 获取 token：{e}"))
-        self._tok = tok or ""
+        self._tok = None if transient else tok or ""
         return tok or None
 
     @staticmethod
@@ -4992,7 +5003,11 @@ def cmd_history(args):
     oldest = rows[-1]
     print("\n  every image is addressable by its (immutable) digest, e.g. / "
           "每个镜像都可以用其（不可变的）digest 定位，例如：")
-    print(f"    sbwatch.py diff sha256:{oldest['digest'].split(':')[1]} {snap or args.to}")
+    # `diff` defaults to another image / architecture than the one listed here
+    opts = "" if args.image == DEFAULT_IMAGE else f" --image {args.image}"
+    if args.arch != "amd64":
+        opts += f" --arch {args.arch}"
+    print(f"    sbwatch.py diff{opts} sha256:{oldest['digest'].split(':')[1]} {snap or args.to}")
     print(T("  (named tags are mutable - prefer digests when you want a specific build)",
             "  （命名标签可变——想指定某次构建时请优先使用 digest）"))
     return 0
@@ -6156,15 +6171,20 @@ def cmd_check(args):
             seen_pds.add(pd)
             uniq.append(r)
         if uniq:
+            # --scan can stop short of the last look: the count is then a floor
+            reached = len(hist) < args.scan or any(
+                (r.get("platform_digest") or r["digest"]) == state_dig
+                or "" < _image_order(r.get("image") or r) <= seen_ord for r in hist)
+            floor_en, floor_zh = ("", "") if reached else ("at least ", "至少 ")
             res["notes"].append(T(
-                f"this image is not the only new one: {len(uniq)} build(s) were pushed after "
+                f"this image is not the only new one: {floor_en}{len(uniq)} build(s) were pushed after "
                 f"the build you last looked at ({ts_short(seen)}) — "
                 + ", ".join(ts_short(r["created"]) for r in uniq)
                 + " (UTC). Tags like `20260910` or `<sha>-44` are mutable and only point at "
                   "the newest build of a day, so the comparison below is by digest: your last "
                   "image -> current image, i.e. the full delta of skipping them all.",
                 f"这不是唯一的新镜像：在你上次查看的构建（{ts_short(seen)}）"
-                f"之后还推送了 {len(uniq)} 次构建 —— "
+                f"之后还推送了{floor_zh or ' '}{len(uniq)} 次构建 —— "
                 + "，".join(ts_short(r["created"]) for r in uniq)
                 + " (UTC)。`20260910`、`<sha>-44` 之类的标签是可变的，只指向当天最新构建，"
                   "因此下方对比按 digest 进行：你的上一版镜像 -> 当前镜像，"

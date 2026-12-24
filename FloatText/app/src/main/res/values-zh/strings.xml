@@ -59,6 +59,14 @@
     <string name="screen_tip">大小屏按短边 600 dp 区分，例如折叠屏的外屏与展开后的内屏。</string>
     <string name="meta">%1$s · %2$s · %3$d sp</string>
 
+    <string name="cfg_import">导入配置</string>
+    <string name="cfg_export">导出配置</string>
+    <string name="cfg_import_q">替换现有的文字和白名单？</string>
+    <string name="cfg_imported">配置已导入</string>
+    <string name="cfg_exported">配置已导出</string>
+    <string name="cfg_import_failed">无法导入此文件</string>
+    <string name="cfg_export_failed">导出失败</string>
+
     <string name="notif_edit">编辑模式 · 可拖动</string>
     <string name="notif_lock">锁定模式 · 点击穿透</string>
     <string name="notif_toggle">切换模式</string>

@@ -59,6 +59,14 @@
     <string name="screen_tip">Small / large is decided by the shortest side (600 dp), e.g. the cover display vs. the unfolded inner display of a foldable.</string>
     <string name="meta">%1$s · %2$s · %3$d sp</string>
 
+    <string name="cfg_import">Import settings</string>
+    <string name="cfg_export">Export settings</string>
+    <string name="cfg_import_q">Replace your texts and whitelist?</string>
+    <string name="cfg_imported">Settings imported</string>
+    <string name="cfg_exported">Settings exported</string>
+    <string name="cfg_import_failed">Couldn’t import this file</string>
+    <string name="cfg_export_failed">Couldn’t export settings</string>
+
     <string name="notif_edit">Edit mode · drag to move</string>
     <string name="notif_lock">Locked mode · touches pass through</string>
     <string name="notif_toggle">Switch mode</string>

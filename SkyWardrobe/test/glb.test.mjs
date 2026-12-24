@@ -46,7 +46,7 @@ test('GLB 以字节写入局部关节下标，合并重复关节，无权重顶�
   const joints = read('JOINTS_0');
   assert.equal(joints.componentType, 5121);
   assert.ok(!joints.normalized);
-  assert.deepEqual(joints.data, [0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+  assert.deepEqual(joints.data, [0, 1, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
 });
 
 test('GLB 合并后的权重用归一化字节保存，不改写原网格', async (t) => {
@@ -85,4 +85,12 @@ test('GLB 忽略越界骨槽，剩余权重归一化，全部越界时挂到腰'
   const read = await skin(t, Uint8Array.of(255, 0, 0, 0, 0, 40, 0, 215, 255, 0, 0, 0));
   assert.deepEqual(read('WEIGHTS_0').data, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
   assert.deepEqual(read('JOINTS_0').data, [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+});
+
+test('胯部权重和附加子骨归下半身，腰不带权重', async () => {
+  const { buildSkeleton } = await import('../src/export/skeleton.js');
+  const rig = ['M_hip', 'M_hipAUX'].map((name, i) => ({ name, parent: i - 1, ibm: new Matrix4().elements }));
+  const { bones, slotToBone } = buildSkeleton(rig);
+  assert.equal(bones[slotToBone[0]].name, '下半身');
+  assert.equal(bones[bones[slotToBone[1]].parent].name, '下半身');
 });

@@ -240,15 +240,21 @@ export function zipChunks(files) {
   const enc = new TextEncoder();
   const chunks = [], central = [];
   let offset = 0;
+  // DOS 时间戳：全零表示第 0 月第 0 日，解压出的文件日期会错乱。
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
   for (const f of files) {
     const name = enc.encode(f.name), crc = crc32(f.data);
     const local = new Uint8Array(30), lv = new DataView(local.buffer);
     lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true);
+    lv.setUint16(10, time, true); lv.setUint16(12, date, true);
     lv.setUint32(14, crc, true); lv.setUint32(18, f.data.length, true); lv.setUint32(22, f.data.length, true);
     lv.setUint16(26, name.length, true);
     chunks.push(local, name, f.data);
     const entry = new Uint8Array(46), cv = new DataView(entry.buffer);
     cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+    cv.setUint16(12, time, true); cv.setUint16(14, date, true);
     cv.setUint32(16, crc, true); cv.setUint32(20, f.data.length, true); cv.setUint32(24, f.data.length, true);
     cv.setUint16(28, name.length, true); cv.setUint32(42, offset, true);
     central.push(entry, name);

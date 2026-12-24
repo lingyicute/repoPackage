@@ -27,7 +27,8 @@ export function buildSkeleton(rig, { withIK = false } = {}) {
     const own = src.get(from)?.pos;
     const fallback = parent ? bones[index.get(parent)].pos : [0, 0, 0];
     index.set(name, bones.length);
-    if (!bySrc.has(from)) bySrc.set(from, bones.length); // 多个骨骼共用一个光遇骨时，只有第一个拿权重
+    // 腰和下半身共用胯骨：按 MMD 惯例，权重和附加子骨归下半身，否则转下半身时胯部不跟着动。
+    if (!bySrc.has(from) || name === '下半身') bySrc.set(from, bones.length);
     bones.push({ name, parent: parent ? index.get(parent) : null, pos: [...(own ?? fallback)] });
   }
   if (withIK) {

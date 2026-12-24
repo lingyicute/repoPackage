@@ -112,6 +112,10 @@ export const FRAGMENT = /* glsl */ `
 
     vec3 N = dot(vNormalW, vNormalW) > 1e-8 ? normalize(vNormalW) : vec3(0.0, 1.0, 0.0);
     if (!gl_FrontFacing) N = -N;
+    // three 把半透明双面材质拆成两遍画：背面那遍翻转了绕序，gl_FrontFacing 仍是 true。
+    #ifdef FLIP_SIDED
+      N = -N;
+    #endif
     vec3 L = uLightDir;
     float NdotL = max(dot(N, L), 0.0);
     float NdotF = max(dot(N, uFillDir), 0.0) * 0.35;

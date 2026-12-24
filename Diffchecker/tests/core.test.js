@@ -2373,3 +2373,51 @@ test('图片闪烁：按住 1 再短按 2，松开 2 后继续显示原图', () 
   releaseKeys();
   assert.equal(flickShow(), 1);
 });
+
+test('图片滚轮：纯横向滚动不缩放对比视图和对齐视图', () => {
+  const s = script('image-compare.html');
+  const line = start => between(s, start, '\n');
+  const handler = (code, ctx) => { let fn; const el = { addEventListener: (_, f) => { fn = f; }, getBoundingClientRect: () => ({ left: 0, top: 0 }) }; vm.runInNewContext(code, ctx(el)); return fn; };
+  const zooms = [];
+  const view = handler(line("viewport.addEventListener('wheel'"), el => ({ viewport: el, S: { zoom: 1 }, setZoom: z => zooms.push(z) }));
+  view({ deltaY: 0, preventDefault() {} });
+  assert.equal(zooms.length, 0);
+  view({ deltaY: -1, preventDefault() {} });
+  assert.equal(zooms.length, 1);
+  const alView = { z: 1, x: 0, y: 0 };
+  const code = between(s, "v.addEventListener('wheel'", '{passive:false})') + '{passive:false})';
+  const align = handler(code, el => ({ v: el, alView, local: () => ({ x: 0, y: 0 }), drawAlign() {} }));
+  align({ deltaY: 0, preventDefault() {} });
+  assert.equal(alView.z, 1);
+});
+
+test('表格会话：大量尾部空行、空单元格不妨碍保存', () => {
+  const code = between(script('excel-compare.html'), 'function validateSavedRows', 'function setWorkbook');
+  const { toSavedGrid } = run(code, 'toSavedGrid', 'const t=k=>k,MAX_COMPARE_CELLS=500000;');
+  const blank = () => Array.from({ length: 8 }, () => ({ v: '', f: null }));
+  const rows = [[{ v: 'a' }, ...blank()], blank(), [{ v: ' ' }, { v: '', f: '=A1' }], ...Array.from({ length: 70000 }, blank)];
+  const saved = JSON.parse(JSON.stringify(toSavedGrid({ name: 'Data' }, { cols: 9, rows }, 0)));
+  assert.deepEqual(saved.rows, [['a'], [], [' ', { v: '', f: '=A1' }]]);
+});
+
+test('excel.crc32: 各种长度和起始偏移都与逐位计算一致', () => {
+  const code = between(script('excel-compare.html'), 'const CRC_T', 'function zipStore');
+  const { crc32 } = run(code, 'crc32');
+  const bitwise = u => { let c = -1; for (const x of u) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; } return ~c >>> 0; };
+  const data = Uint8Array.from({ length: 80 }, (_, i) => (i * 151 + 255) & 255);
+  for (let start = 0; start < 8; start++) for (let end = start; end <= data.length; end++) {
+    const part = data.subarray(start, end);
+    assert.equal(crc32(part), bitwise(part), `${start}..${end}`);
+  }
+});
+
+test('excel.inflate: 压缩块后紧跟无压缩块时归还预读的字节', () => {
+  const zlib = require('node:zlib');
+  const deflate = (data, finishFlush) => zlib.deflateRawSync(data, { finishFlush });
+  for (let size = 1; size <= 64; size++) {
+    const head = Buffer.from('abcabc<c r="A1"/>'.repeat(8).slice(0, size)), tail = Buffer.from('tail');
+    // Z_FULL_FLUSH 在压缩块之后插入一个空的无压缩块，可直接与下一段流拼接。
+    const z = Buffer.concat([deflate(head, zlib.constants.Z_FULL_FLUSH), deflate(tail)]);
+    assert.ok(Buffer.from(inflate(new Uint8Array(z))).equals(Buffer.concat([head, tail])), `size ${size}`);
+  }
+});

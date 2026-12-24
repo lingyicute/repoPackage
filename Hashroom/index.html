@@ -10,7 +10,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; script-src 'sha256-iDnhUlyAE+38tXFfALFW8Qzn0vop6N//Oxs1fnhroPQ=' 'sha256-a6JTGnaOOXQ0nTXxp0+3NfDCcWH6yAVo3i727HgQOWo='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+    content="default-src 'none'; script-src 'sha256-iDnhUlyAE+38tXFfALFW8Qzn0vop6N//Oxs1fnhroPQ=' 'sha256-F/F90jhvNTGdUvosc9EUL+sow37+1Z1Qrj/7o/touOs='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#f7f5fa">
   <title>Hashroom 文件摘要小助手 by lingyicute</title>
@@ -2563,7 +2563,13 @@
       // POSIX cksum 的十进制校验和、大小和可选文件名即使恰好都是十六进制字符，也不能按本工具的摘要比对。
       const posix = allowPosix && !escaped && text.match(/^(0|[1-9]\d{0,9}) (?:0|[1-9]\d*)(?: ([\s\S]*))?$/);
       if (posix && Number(posix[1]) <= 0xffffffff) {
-        return {tag: 'POSIX cksum', content: posix[1], ...(posix[2] ? checksumFile(posix[2]) : {})};
+        // 分组摘要也可能以两个十进制组开头：各组等宽，拼起来是完整摘要；较短的摘要只认两位一组。
+        const groups = (splitChecksumLine(line, false).content || '').trim().split(/[ \t]+/);
+        const width = groups[0].length;
+        const digits = hexValue(normalizeDigest(groups.join(' '))).length;
+        const grouped = HASH_LENGTHS.has(digits) && (width === 2 || digits >= 32) &&
+          groups.every((group, i) => i < groups.length - 1 ? group.length === width : group.length <= width);
+        if (!grouped) return {tag: 'POSIX cksum', content: posix[1], ...(posix[2] ? checksumFile(posix[2]) : {})};
       }
       // 算法名后面可以带冒号或等号再接摘要和文件名，如 `SHA256: 摘要  文件`、`--sha256 摘要  文件`。
       const prefixed = text.match(/^((?:--)?[a-z][\w/-]*)(?:[ \t]*[:=：][ \t]*|[ \t]+)([\s\S]+)$/i);
@@ -2583,7 +2589,8 @@
         if (!isGrouped) {
           // PowerShell 的列宽填充不属于绝对路径；GNU 标记后的文件名则必须原样保留。
           const unpadded = sum[3].replace(/^[ \t]+/, '');
-          const tablePath = !escaped && tag && !/sum$/i.test(tag) && WINDOWS_PATH.test(unpadded);
+          const tablePath = !escaped && tag && !/sum$/i.test(tag) &&
+              (unpadded.startsWith('/') || WINDOWS_PATH.test(unpadded));
           const name = tablePath ? unpadded : sum[3];
           return {tag, content: sum[1], ...checksumFile(name, escaped)};
         }
@@ -2616,16 +2623,16 @@
       const spaced = payload.match(/^(\S+)[ \t]+(\S[\s\S]*)$/);
       if (spaced && (looksLikeDigest(spaced[1]) || isValidDigest(spaced[1]))) {
         const [, value, name] = spaced;
-        if (value.length <= 16 && /^[0-9a-f]{2,16}[ \t]/i.test(name) && !hexValue(normalizeDigest(name))) {
+        if (value.length <= 16 && /^(?:[-:：,，_][ \t]+)?[0-9a-f]{2,16}[ \t]/i.test(name) && !hexValue(normalizeDigest(name))) {
           let hex = hexValue(normalizeDigest(value));
           let pos = value.length;
           // 路径中的点或斜杠会让前面的摘要组也像文件名。保留能接上文件名的最长有效摘要。
           let digestEnd = 0;
           while (pos < payload.length && hex.length < 128) {
-            const next = payload.slice(pos).match(/^([ \t]+)([0-9a-f]{2,16})(?=[ \t]|$)/i);
+            const next = payload.slice(pos).match(/^[ \t]+(?:[-:：,，_][ \t]+)?([0-9a-f]{2,16})(?=[ \t]|$)/i);
             if (!next) break;
             pos += next[0].length;
-            hex += next[2].toLowerCase();
+            hex += next[1].toLowerCase();
             if (isValidDigest(hex)) {
               const tail = payload.slice(pos).match(/^[ \t]+(\S[\s\S]*)$/);
               if (tail && (isPathLike(tail[1]) || isSingleName(tail[1]))) {
@@ -2705,7 +2712,8 @@
           }
           // CertUtil 的标签与文件名在摘要的上一行。
           const cert = line.match(/^([a-z][\w/-]*) hash of (?:file )?([\s\S]+):\s*$/i);
-          const record = cert ? {tag: cert[1], content: '', ...fileRecord(cert[2])} : splitChecksumLine(line);
+          // CertUtil 只在 Windows 上运行，标题里的反斜杠一定是路径分隔符。
+          const record = cert ? {tag: cert[1], content: '', ...fileRecord(cert[2].replace(/\\/g, '/'))} : splitChecksumLine(line);
           if (cert && i + 1 < rows.length && rows[i + 1].length <= MAX_LINE_LENGTH) {
             const next = rows[i + 1].replace(/^[ \t]+/, '');
             // 下一行必须只有摘要；带十六进制文件名的独立清单条目不属于这个标题。

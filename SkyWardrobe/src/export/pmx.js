@@ -180,9 +180,13 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   }
 
   w.u32(0);                                     // 变形
-  w.u32(1); w.str('Default'); w.str('Default'); w.u8(0); // 显示帧
-  w.u32(bones.length);
-  bones.forEach((_, i) => { w.u8(0); boneIndex(i); });
+  // 显示帧：前两个固定是 Root（首个骨骼）和表情两个特殊帧，其余骨骼放进普通帧。
+  w.u32(3);
+  w.str('Root'); w.str('Root'); w.u8(1); w.u32(1); w.u8(0); boneIndex(0);
+  w.str('表情'); w.str('Exp'); w.u8(1); w.u32(0);
+  w.str('Default'); w.str('Default'); w.u8(0);
+  w.u32(bones.length - 1);
+  for (let i = 1; i < bones.length; i++) { w.u8(0); boneIndex(i); }
   w.u32(0); w.u32(0);                           // 刚体 / 约束
 
   const files = [{ name: 'model.pmx', data: w.out() }, ...[...textureFiles.values()].map((t) => ({ name: t.file, data: t.data }))];

@@ -1264,9 +1264,9 @@
     let drag = null;
     texts.forEach(el => {
       el.addEventListener('pointerdown', e => {
-        if (state.mode !== 'edit' || el.hidden) return;
+        if (state.mode !== 'edit' || el.hidden || drag || e.button !== 0) return;
         drag = {
-          el, id: el.dataset.id,
+          el, id: el.dataset.id, pointerId: e.pointerId, slot: slotKey(),
           startX: e.clientX, startY: e.clientY,
           origL: el.offsetLeft, origT: el.offsetTop
         };
@@ -1275,17 +1275,17 @@
         e.preventDefault();
       });
       el.addEventListener('pointermove', e => {
-        if (!drag || drag.el !== el) return;
+        if (!drag || drag.el !== el || drag.pointerId !== e.pointerId || drag.slot !== slotKey()) return;
         const rect = screenEl.getBoundingClientRect();
         const x = clampPct(drag.origL + (e.clientX - drag.startX), 4, Math.max(4, rect.width - el.offsetWidth - 4));
         const y = clampPct(drag.origT + (e.clientY - drag.startY), 32, Math.max(32, rect.height - el.offsetHeight - 8));
         el.style.left = x + 'px';
         el.style.top = y + 'px';
       });
-      const finishDrag = () => {
-        if (!drag || drag.el !== el) return;
+      const finishDrag = e => {
+        if (!drag || drag.el !== el || drag.pointerId !== e.pointerId) return;
         const rect = screenEl.getBoundingClientRect();
-        if (rect.width && rect.height) {
+        if (drag.slot === slotKey() && rect.width && rect.height) {
           slots[drag.id] = slots[drag.id] || {};
           slots[drag.id][slotKey()] = [
             Math.round(clampPct(el.offsetLeft / rect.width * 100, 0, 98) * 10) / 10,
@@ -1297,6 +1297,7 @@
       };
       el.addEventListener('pointerup', finishDrag);
       el.addEventListener('pointercancel', finishDrag);
+      el.addEventListener('lostpointercapture', finishDrag);
 
       // Keyboard alternative to dragging.
       el.addEventListener('keydown', e => {

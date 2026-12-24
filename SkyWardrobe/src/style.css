@@ -413,6 +413,8 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   /* 不能用 overflow:hidden：它会让网格子项的自动最小高度变成 0，行被压扁；clip 不会 */
   overflow: hidden;
   overflow: clip;
+  /* 搜索结果可达九百个，屏幕外的格子跳过布局和绘制；尺寸仍由 aspect-ratio 决定 */
+  content-visibility: auto;
 }
 .item-btn:hover {
   background: rgba(232,226,208,.1);

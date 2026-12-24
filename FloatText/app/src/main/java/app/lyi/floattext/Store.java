@@ -7,6 +7,7 @@ import android.util.DisplayMetrics;
 import android.view.Display;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -179,6 +180,52 @@ final class Store {
 
     static void setWl(Context c, Set<String> s) {
         sp(c).edit().putStringSet("wl", new HashSet<>(s)).apply();
+    }
+
+    // ---- settings file (import / export) ----
+
+    /** Texts and whitelist. Edit / Locked is a momentary state and stays on the device. */
+    static final class Config {
+        private final List<Item> items = new ArrayList<>();
+        private final Set<String> wl = new HashSet<>();
+        private boolean wlOn;
+    }
+
+    static String exportConfig(Context c) throws JSONException {
+        JSONArray items = new JSONArray();
+        for (Item it : items(c)) items.put(it.json());
+        return new JSONObject().put("app", "floattext").put("version", 1).put("items", items)
+                .put("wlOn", wlOn(c)).put("wl", new JSONArray(wl(c))).toString(2);
+    }
+
+    /** Reads the whole file before anything is applied: a bad file changes nothing. */
+    static Config parseConfig(String json) throws JSONException {
+        JSONObject o = new JSONObject(json);
+        if (!"floattext".equals(o.opt("app")) || !Integer.valueOf(1).equals(o.opt("version"))) {
+            throw new JSONException("Not a FloatText settings file");
+        }
+        Config cfg = new Config();
+        JSONArray items = o.getJSONArray("items");
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            if (!(item.opt("text") instanceof String)) throw new JSONException("Invalid text");
+            cfg.items.add(Item.of(item));
+        }
+        JSONArray wl = o.getJSONArray("wl");
+        for (int i = 0; i < wl.length(); i++) {
+            if (!(wl.get(i) instanceof String)) throw new JSONException("Invalid package");
+            cfg.wl.add((String) wl.get(i));
+        }
+        cfg.wlOn = o.getBoolean("wlOn");
+        return cfg;
+    }
+
+    /** Replaces texts and whitelist in one edit, so the service never sees half of a file. */
+    static void applyConfig(Context c, Config cfg) {
+        JSONArray a = new JSONArray();
+        for (Item it : cfg.items) a.put(it.json());
+        sp(c).edit().putString("items", a.toString()).putBoolean("wlOn", cfg.wlOn)
+                .putStringSet("wl", cfg.wl).apply();
     }
 
     // ---- screen class (orientation x small/large) ----

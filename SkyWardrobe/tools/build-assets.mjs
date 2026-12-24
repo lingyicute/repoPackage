@@ -203,9 +203,12 @@ async function convertAll(files, limit, convert) {
 
 // 贴图
 const texOut = new Map();
+// 不透明材质用不到 alpha，但 MMD 会照着贴图 alpha 透出背景，所以这类引用单独丢掉该通道。
+const OPAQUE = '|opaque';
 async function convertTexture(key) {
   let rel = null;
-  const src = path.join(RAW, 'textures', key);
+  const file = key.replace(OPAQUE, '');
+  const src = path.join(RAW, 'textures', file);
   if (fs.existsSync(src)) {
     const img = decodeKtx(new Uint8Array(fs.readFileSync(src)));
     if (img) {
@@ -213,13 +216,14 @@ async function convertTexture(key) {
       let opaque = true;
       for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) { opaque = false; break; }
       const s = sharp(Buffer.from(data.buffer, data.byteOffset, data.length), { raw: { width, height, channels: 4 } });
-      const name = path.basename(key, '.ktx');
-      if (!opaque) {
+      const name = path.basename(file, '.ktx');
+      if (!opaque && !key.endsWith(OPAQUE)) {
         // 带透明度：WebP 会把全透明像素的 RGB 抹掉，这里保真用 PNG
-        rel = emit('t', name, 'png', await s.png({ compressionLevel: 9, effort: 10 }).toBuffer());
+        // sharp 的 effort / quality 等参数会启用调色板量化，这里不能传。
+        rel = emit('t', name, 'png', await s.png({ compressionLevel: 9, adaptiveFiltering: true }).toBuffer());
       } else {
         // 色带/遮罩/小图必须无损；大贴图用高质量有损
-        const lossless = width * height <= 256 * 256 || /ramp|mask|attrib|normal/.test(name);
+        const lossless = !opaque || width * height <= 256 * 256 || /ramp|mask|attrib|normal/.test(name);
         const buf = await s.removeAlpha().webp(lossless ? { lossless: true, effort: 6 } : { quality: 92, smartSubsample: true, effort: 6 }).toBuffer();
         rel = emit('t', name, 'webp', buf);
       }
@@ -240,11 +244,13 @@ for (const it of items) {
   if (!parts.has(it.type)) continue;
   const mesh = it.none ? null : meshOut.get(it.meshFile + (it.mirrorX ? '|mirror' : ''));
   if (!it.none && !mesh) continue;
-  const diffuse = it.diffuse?.toLowerCase();
+  const fx = materialFx(it, it.type);
+  let diffuse = it.diffuse?.toLowerCase();
+  if (diffuse && !fx?.transparent && !fx?.alphaTest) diffuse += OPAQUE;
   const light = mesh?.hasUv1 && it.attrib?.toLowerCase();
   if (diffuse) textures.add(diffuse);
   if (light) textures.add(light);
-  parts.get(it.type).push({ it, mesh, diffuse, light });
+  parts.get(it.type).push({ it, mesh, diffuse, light, fx });
 }
 await convertAll([...textures], 4, convertTexture);
 const failedTextures = [...textures].filter((key) => !texOut.get(key));
@@ -253,7 +259,7 @@ const slots = [];
 let textureFail = 0;
 for (const [key, entries] of parts) {
   const list = [];
-  for (const { it, mesh, diffuse, light } of entries) {
+  for (const { it, mesh, diffuse, light, fx } of entries) {
     if (diffuse && !texOut.get(diffuse)) textureFail++;
     const iconFile = it.iconFile || (it.icon ? `${it.icon}_100.png` : '');
     const o = it.offsets || {};
@@ -270,7 +276,7 @@ for (const [key, entries] of parts) {
       light: texOut.get(light) || undefined,
       hsv: it.baseHsv && !(it.baseHsv[0] === 0 && it.baseHsv[1] === 0 && it.baseHsv[2] === 100) ? it.baseHsv : undefined,
       override: it.colorOverride || undefined,
-      fx: materialFx(it, key),
+      fx,
       // 穿戴偏移：只保留运行时用得到的
       off: clean({ neck: validOffset(o.neck), wing: validOffset(o.wing), footY: o.footY || undefined }),
     }));

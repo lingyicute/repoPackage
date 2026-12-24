@@ -39,6 +39,13 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONException;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -59,7 +66,9 @@ public class MainActivity extends Activity {
     private boolean started;
     private boolean selfEdit;
     private boolean pickingApps;
-    private static final int ENABLE_OVERLAY = 2;
+    private boolean notifMissing;
+    private static final int ENABLE_OVERLAY = 2, EXPORT_SETTINGS = 3, IMPORT_SETTINGS = 4;
+    private static final int MAX_SETTINGS_BYTES = 4 << 20;
 
     @Override
     protected void onCreate(Bundle s) {
@@ -100,7 +109,7 @@ public class MainActivity extends Activity {
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 ic.setSystemBarsAppearance(light ? m : 0, m);
             }
-        } else if (Build.VERSION.SDK_INT >= 27 && light) {
+        } else if (light) {
             View decor = getWindow().getDecorView();
             decor.setSystemUiVisibility(decor.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
@@ -168,6 +177,9 @@ public class MainActivity extends Activity {
         boolean usage = FloatService.hasUsage(this);
         boolean notif = Build.VERSION.SDK_INT < 33
                 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        // Android drops the service notification posted without permission, so post it again.
+        if (notif && notifMissing && FloatService.running) startOverlays();
+        notifMissing = !notif;
 
         TextView title = text(getString(R.string.app_name), 34, R.color.md_on_surface, true);
         title.setPadding(dp(4), dp(8), 0, 0);
@@ -265,6 +277,14 @@ public class MainActivity extends Activity {
             root.addView(e);
         }
         for (Store.Item it : items) itemCard(it);
+
+        LinearLayout files = new LinearLayout(this);
+        files.addView(btn(getString(R.string.cfg_import), 2, v -> pickImport()),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        files.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        files.addView(btn(getString(R.string.cfg_export), 2, v -> pickExport()),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(files);
     }
 
     private void itemCard(Store.Item it) {
@@ -471,6 +491,94 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    // ------------------------------------------------------------ settings file
+
+    private void pickExport() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json").putExtra(Intent.EXTRA_TITLE, "floattext.json");
+        try {
+            startActivityForResult(i, EXPORT_SETTINGS);
+        } catch (ActivityNotFoundException unavailable) {
+            toast(R.string.cfg_export_failed);
+        }
+    }
+
+    private void pickImport() {
+        // Providers disagree on the MIME type of .json files; the content is validated instead.
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try {
+            startActivityForResult(i, IMPORT_SETTINGS);
+        } catch (ActivityNotFoundException unavailable) {
+            toast(R.string.cfg_import_failed);
+        }
+    }
+
+    private void exportTo(Uri uri) {
+        final byte[] data;
+        try {
+            data = Store.exportConfig(this).getBytes(StandardCharsets.UTF_8);
+        } catch (JSONException e) {
+            toast(R.string.cfg_export_failed);
+            return;
+        }
+        new Thread(() -> {
+            boolean ok = false;
+            // "wt" truncates: a plain "w" can leave the tail of a longer file behind.
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out != null) {
+                    out.write(data);
+                    ok = true;
+                }
+            } catch (IOException | RuntimeException ignored) {
+            }
+            int msg = ok ? R.string.cfg_exported : R.string.cfg_export_failed;
+            runOnUiThread(() -> toast(msg));
+        }).start();
+    }
+
+    private void importFrom(Uri uri) {
+        new Thread(() -> {
+            Store.Config cfg = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in != null) {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    for (int n; bytes.size() <= MAX_SETTINGS_BYTES && (n = in.read(buf)) != -1; ) {
+                        bytes.write(buf, 0, n);
+                    }
+                    if (bytes.size() <= MAX_SETTINGS_BYTES) {
+                        cfg = Store.parseConfig(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+                    }
+                }
+            } catch (IOException | JSONException | RuntimeException | StackOverflowError ignored) {
+                // StackOverflowError: org.json recurses on deeply nested input.
+            }
+            Store.Config result = cfg;
+            runOnUiThread(() -> confirmImport(result));
+        }).start();
+    }
+
+    private void confirmImport(Store.Config cfg) {
+        if (isFinishing() || isDestroyed()) return;
+        if (cfg == null) {
+            toast(R.string.cfg_import_failed);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setMessage(R.string.cfg_import_q)
+                .setPositiveButton(R.string.cfg_import, (d, w) -> {
+                    Store.applyConfig(this, cfg);
+                    render();
+                    toast(R.string.cfg_imported);
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private void toast(int msg) {
+        Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+    }
+
     private void startSafe(Intent i) {
         try {
             startActivity(i);
@@ -506,6 +614,9 @@ public class MainActivity extends Activity {
         if (requestCode == ENABLE_OVERLAY && !FloatService.running && Settings.canDrawOverlays(this)) {
             startOverlays();
         }
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode == EXPORT_SETTINGS) exportTo(data.getData());
+        else if (requestCode == IMPORT_SETTINGS) importFrom(data.getData());
     }
 
     private void requestNotifPerm() {

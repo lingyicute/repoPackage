@@ -47,7 +47,8 @@ def fetch(url, name):
 
 
 def subset(src, text, out):
-    font = TTFont(src)
+    # 沿用源字体的修改时间，字符不变时输出逐字节一致，CI 不会产生空更新
+    font = TTFont(src, recalcTimestamp=False)
     try:
         subsetter = Subsetter(options=Options())
         subsetter.populate(text=text)
