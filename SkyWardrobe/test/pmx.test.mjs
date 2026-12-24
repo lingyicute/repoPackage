@@ -20,7 +20,7 @@ async function model(t, counts) {
     geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
     geometry.setIndex([0, 1, count - 1]);
     if (count === 3) {
-      geometry.setAttribute('boneIndices', new BufferAttribute(new Uint8Array(12).fill(103), 4));
+      geometry.setAttribute('boneIndices', new BufferAttribute(Uint8Array.of(103, 103, 103, 103, 255, 102, 103, 104, 255, 255, 255, 255), 4));
       geometry.setAttribute('boneWeights', new BufferAttribute(new Uint8Array(12).fill(255), 4, true));
     }
     const material = { uniforms: {
@@ -93,4 +93,15 @@ test('PMX 单字节骨骼索引保留最大下标、空父骨、IK 和显示帧'
     assert.equal(data[p++], i);
   }
   assert.equal(p + 8, data.length);
+});
+
+test('PMX 忽略越界骨槽，剩余权重归一化，全部越界时挂到腰', async (t) => {
+  const { data, first } = await model(t, [3]);
+  const vertex = (i) => {
+    const p = first + i * 57 + 33;
+    return [...data.subarray(p, p + 4), ...Array.from({ length: 4 }, (_, k) => data.readFloatLE(p + 4 + k * 4))];
+  };
+  assert.deepEqual(vertex(0), [127, 0, 0, 0, 1, 0, 0, 0]);
+  assert.deepEqual(vertex(1), [126, 127, 0, 0, 0.5, 0.5, 0, 0]);
+  assert.deepEqual(vertex(2), [0, 0, 0, 0, 1, 0, 0, 0]);
 });

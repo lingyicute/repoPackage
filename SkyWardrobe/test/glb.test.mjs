@@ -17,7 +17,7 @@ async function skin(t, weights, position = new Vector3()) {
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0), 3));
   if (weights) {
-    geo.setAttribute('boneIndices', new BufferAttribute(Uint8Array.of(1, 0, 1, 0, 0, 1, 2, 0, 0, 0, 0, 0), 4));
+    geo.setAttribute('boneIndices', new BufferAttribute(Uint8Array.of(1, 0, 1, 0, 0, 1, 2, 255, 255, 0, 0, 0), 4));
     geo.setAttribute('boneWeights', new BufferAttribute(weights, 4, true));
   }
   geo.setIndex([0, 1, 2]);
@@ -79,4 +79,10 @@ test('GLB 的蒙皮和静态部件仅在导出时应用穿戴偏移，边界与�
       assert.deepEqual(pos.max, [x + 1, y + 1, z]);
     }
   }
+});
+
+test('GLB 忽略越界骨槽，剩余权重归一化，全部越界时挂到腰', async (t) => {
+  const read = await skin(t, Uint8Array.of(255, 0, 0, 0, 0, 40, 0, 215, 255, 0, 0, 0));
+  assert.deepEqual(read('WEIGHTS_0').data, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+  assert.deepEqual(read('JOINTS_0').data, [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
 });

@@ -30563,7 +30563,10 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
     // press carries no user activation (its release does), so the first
     // resume() can be refused.
     resumeContext() {
-      if (this.audioContext && !this.hiddenPaused && this.audioContext.state === 'suspended') {
+      if (this.hiddenPaused) return;
+      // The media element can also reject play() before user activation.
+      if (this.unlocked && !this.musicStarted) this.ensureMusic();
+      if (this.audioContext && this.audioContext.state === 'suspended') {
         this.audioContext.resume().catch(() => {});
       }
     }
@@ -31117,14 +31120,18 @@ window.PENGUIN_LABEL_FRAME = Object.freeze({
         g.x=W-54; g.vx=-g.vx*2;
         play(g, PATH.wall, 2, true);
       }
+      if (g.y <= -10) return;
       for (const [n,tile] of g.tiles) {
         const nTileY = g.bgY - n * CONFIG.cliffTileHeight;
+        // Bonus origins span one tile. Keep the ellipse's reach across seams.
+        const firstCenter = nTileY + BONUS_CENTER_OFFSET;
+        if (g.y < firstCenter - 48 || g.y > firstCenter + CONFIG.cliffTileHeight + 48) continue;
         for (const b of tile.bonuses) {
           if (b.collected) continue;
           const bx = g.bgX + b.x + BONUS_CENTER_OFFSET;
           const by = nTileY + b.y + BONUS_CENTER_OFFSET;
           const dx=(g.x-bx)/36, dy=(g.y-by)/48;
-          if (g.y>-10 && dx*dx+dy*dy<1) {
+          if (dx*dx+dy*dy<1) {
             Physics.collectBonus(b, g, audio, now);
           }
         }
@@ -32787,7 +32794,12 @@ window.TURBO_AUDIO = {"1":"data:audio/mpeg;base64,//NAwAAAAAJYAUAAAAIAAAAEACGEBA
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.preventDefault();
         this.canvas.focus({preventScroll:true});
-        const p=this.stagePoint(e);this.pointer=p;window.Physics._pointerX=p.x;
+        const p=this.stagePoint(e);
+        // A second finger can still tap a pickup or bounce without steering.
+        if (!otherPointer(e)) {
+          this.pointer=p;
+          window.Physics._pointerX=p.x;
+        }
         if (!this.audio.unlocked) {
           this.audio.unlock();
           this.pressed = null;
@@ -32852,12 +32864,14 @@ window.TURBO_AUDIO = {"1":"data:audio/mpeg;base64,//NAwAAAAAJYAUAAAAIAAAAEACGEBA
       });
       document.addEventListener('keydown', e => {
         if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-        if (HANDLED_KEYS.has(e.code))
-          e.preventDefault();
+        const handled = HANDLED_KEYS.has(e.code);
+        if (handled) e.preventDefault();
         if (!this.audio.unlocked) {
           this.audio.unlock();
           return;
         }
+        if (!handled) return;
+        this.audio.resumeContext();
         if (e.code==='KeyM') this.activate('sound',0,0);
         else if (this.mode==='menu' && (e.code==='Space' || e.code==='Enter')) this.startMenu();
         else if (this.mode==='select' && /^Digit[123]$/.test(e.code))

@@ -911,3 +911,52 @@ test('recording a shorter paint trims expired fades and removed clips', async ()
   clips.get('first').playing = false;
   assert.equal(app.visualStateChanged(true), true);
 });
+
+test('a later gesture retries blocked fallback music only when visible and idle', async () => {
+  let plays = 0;
+  class FakeAudio {
+    constructor() { this.paused = true; }
+    play() {
+      if (++plays === 1) return Promise.reject(new Error('activation required'));
+      return Promise.resolve();
+    }
+  }
+  const window = {};
+  loadSource(vm.createContext({window, Audio: FakeAudio}), 'audio.js');
+  const audio = new window.GameAudio();
+  audio.unlock();
+  await nextTick();
+  assert.equal(audio.musicStarted, false);
+  audio.setHidden(true);
+  audio.resumeContext();
+  assert.equal(plays, 1);
+  audio.setHidden(false);
+  audio.resumeContext();
+  audio.resumeContext();
+  assert.equal(plays, 2);
+  assert.equal(audio.musicStarted, true);
+});
+
+test('flight pickup checks skip distant rows but include both sides of a seam', async () => {
+  const {Physics} = await createApp();
+  const g = Physics.createInitialGame(1);
+  g.bgY = 4 * 445 + 100;
+  const distant = {get bonuses() { assert.fail('scanned an unreachable row'); }};
+  g.tiles.set(3, distant);
+  g.tiles.set(6, distant);
+  g.y = -10;
+  g.x = 50;
+  g.vx = -2;
+  Physics.hitTests(g, null, 100);
+  assert.equal(g.vx, 4, 'wall hits still apply above the stage');
+  const lower = {x: 200, y: 0, type: 1, collected: 0};
+  const upper = {x: 200, y: 444, type: 2, collected: 0};
+  g.tiles.set(4, {bonuses: [lower]});
+  g.tiles.set(5, {bonuses: [upper]});
+  g.x = Physics.bonusStageCenter(g, 4, lower).x;
+  g.y = 133;
+  Physics.hitTests(g, null, 101);
+  assert.equal(g.turbos, 2, 'collection order is unchanged');
+  assert.equal(lower.collected, 101);
+  assert.equal(upper.collected, 101);
+});

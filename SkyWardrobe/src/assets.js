@@ -4,6 +4,7 @@
 // - 同一个 URL 只请求一次（缓存的是 Promise）；
 // - 贴图总共只有几十张，常驻；几何体做 LRU，当前穿着与加载中的不会被淘汰；
 // - prefetch() 给「悬停预取」用，只下载和构建，不占 GPU（首次渲染时才上传）。
+import { skmLayout } from './skm-layout.js';
 import * as THREE from 'three';
 import { fetchBuffer, fetchBitmap } from './asset-io.js';
 
@@ -175,6 +176,20 @@ function buildGeometry(buf) {
   const h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, headerLen)));
   const base = 8 + headerLen;
   const n = h.count;
+  // 缺失偏移会被 TypedArray 当成 0，读到文件头也不会抛错。
+  if (!Number.isSafeInteger(n) || n <= 0 || !Number.isSafeInteger(h.indexCount) || h.indexCount <= 0 || h.indexCount % 3 ||
+      ![null, 'f16', 'f32'].includes(h.uv) || ![h.uv1, h.skinned, h.index32].every((v) => typeof v === 'boolean') ||
+      !Array.isArray(h.bbox) || h.bbox.length !== 6 || !h.bbox.every(Number.isFinite) ||
+      h.bbox.some((v, i) => i < 3 && v > h.bbox[i + 3])) throw new Error('SKM 网格头无效');
+  const { at, size } = skmLayout(h);
+  if (base % 4 || base + size !== buf.byteLength || Object.keys(at).some((k) => h.at?.[k] !== at[k])) {
+    throw new Error('SKM 数据段错位');
+  }
+  const IndexArray = h.index32 ? Uint32Array : Uint16Array;
+  const indices = new IndexArray(buf, base + at.index, h.indexCount);
+  for (let i = 0; i < indices.length; i++) {
+    if (indices[i] >= n) throw new Error('SKM 顶点索引越界');
+  }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, base + h.at.position, n * 3), 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(buf, base + h.at.normal, n * 4), 4, true));
@@ -185,8 +200,7 @@ function buildGeometry(buf) {
     geo.setAttribute('boneIndices', new THREE.BufferAttribute(new Uint8Array(buf, base + h.at.bone, n * 4), 4));
     geo.setAttribute('boneWeights', new THREE.BufferAttribute(new Uint8Array(buf, base + h.at.weight, n * 4), 4, true));
   }
-  const IndexArray = h.index32 ? Uint32Array : Uint16Array;
-  geo.setIndex(new THREE.BufferAttribute(new IndexArray(buf, base + h.at.index, h.indexCount), 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.boundingBox = new THREE.Box3(new THREE.Vector3(...h.bbox.slice(0, 3)), new THREE.Vector3(...h.bbox.slice(3)));
   // 即使关闭视锥裁剪，three 首次排序也会求包围球。直接用 SKM 的包围盒，省去两遍顶点扫描。
   geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());

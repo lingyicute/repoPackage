@@ -161,7 +161,7 @@ export async function exportGLB({ meshes, animInfo, liftY = 0 }) {
         for (let k = 0; k < 4; k++) {
           const bone = sk.slotToBone[bi[base4 + k]];
           const weight = bw[base4 + k];
-          if (bone < 0 || !weight) continue;
+          if (bone == null || bone < 0 || !weight) continue;
           const jIdx = mapJoint(bone);
           let dup = -1;
           for (let u = 0; u < used; u++) if (J[base4 + u] === jIdx) { dup = u; break; }

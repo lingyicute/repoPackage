@@ -9,6 +9,8 @@
 //
 // 骨骼下标在构建期就重映射到了动画骨架，所以运行时所有蒙皮部件可以共用同一张骨骼纹理。
 
+import { skmLayout } from '../../src/skm-layout.js';
+
 const f32buf = new Float32Array(1);
 const u32buf = new Uint32Array(f32buf.buffer);
 function toHalf(v) {
@@ -60,42 +62,37 @@ export function writeSkm(m) {
     }
   }
 
-  const sections = [];
-  const at = {};
-  let size = 0;
-  const add = (name, bytes) => {
-    at[name] = size;
-    sections.push(bytes);
-    size += (bytes.byteLength + 3) & ~3;
-  };
-
-  add('position', new Uint8Array(m.positions.buffer, m.positions.byteOffset, m.positions.byteLength));
-  const n8 = new Int8Array(count * 4);
-  for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++) n8[i * 4 + k] = Math.round(Math.max(-1, Math.min(1, normals[i * 3 + k])) * 127);
-  add('normal', new Uint8Array(n8.buffer));
-  const half = (arr) => { const h = new Uint16Array(arr.length); for (let i = 0; i < arr.length; i++) h[i] = toHalf(arr[i]); return new Uint8Array(h.buffer); };
-  if (uvMode) add('uv', uvMode === 'f16' ? half(m.uv0) : new Uint8Array(m.uv0.buffer, m.uv0.byteOffset, m.uv0.byteLength));
-  if (m.uv1) add('uv1', half(m.uv1));
-  if (skinned) {
-    add('bone', m.boneSlots);
-    const w = new Uint8Array(m.boneWeights.length);
-    for (let i = 0; i < w.length; i++) w[i] = Math.round(m.boneWeights[i] * 255);
-    add('weight', w);
-  }
-  const idx = index32 ? m.indices : Uint16Array.from(m.indices);
-  add('index', new Uint8Array(idx.buffer, idx.byteOffset, idx.byteLength));
-
-  const header = Buffer.from(JSON.stringify({
+  const info = {
     count, indexCount: m.indices.length, index32, bbox: bbox.map((v) => +v.toFixed(5)),
-    uv: uvMode, uv1: !!m.uv1, skinned, at,
-  }));
+    uv: uvMode, uv1: !!m.uv1, skinned,
+  };
+  const { at, size } = skmLayout(info);
+  const header = Buffer.from(JSON.stringify({ ...info, at }));
   const headerLen = (header.length + 3) & ~3;
-  const out = Buffer.alloc(8 + headerLen + size, 0x20);
+  const base = 8 + headerLen;
+  const out = Buffer.alloc(base + size);
   out.write('SKM1', 0, 'ascii');
   out.writeUInt32LE(headerLen, 4);
   header.copy(out, 8);
-  out.fill(0, 8 + headerLen);
-  const names = Object.keys(at);
-  sections.forEach((s, i) => out.set(s, 8 + headerLen + at[names[i]]));
+  out.fill(0x20, 8 + header.length, base);
+
+  // 直接在输出区量化，法线第四分量和索引尾部填充保留初始零值。
+  const offset = out.byteOffset + base;
+  new Float32Array(out.buffer, offset + at.position, count * 3).set(m.positions);
+  const n8 = new Int8Array(out.buffer, offset + at.normal, count * 4);
+  for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++) n8[i * 4 + k] = Math.round(Math.max(-1, Math.min(1, normals[i * 3 + k])) * 127);
+  const half = (start, arr) => {
+    const dst = new Uint16Array(out.buffer, offset + start, count * 2);
+    for (let i = 0; i < arr.length; i++) dst[i] = toHalf(arr[i]);
+  };
+  if (uvMode === 'f16') half(at.uv, m.uv0);
+  else if (uvMode) new Float32Array(out.buffer, offset + at.uv, count * 2).set(m.uv0);
+  if (m.uv1) half(at.uv1, m.uv1);
+  if (skinned) {
+    out.set(m.boneSlots, base + at.bone);
+    for (let i = 0; i < count * 4; i++) out[base + at.weight + i] = Math.round(m.boneWeights[i] * 255);
+  }
+  const IndexArray = index32 ? Uint32Array : Uint16Array;
+  new IndexArray(out.buffer, offset + at.index, m.indices.length).set(m.indices);
   return out;
 }

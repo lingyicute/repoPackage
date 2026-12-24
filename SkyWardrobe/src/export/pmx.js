@@ -90,6 +90,7 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   // 顶点
   w.u32(vertexCount);
   const base = [];
+  const ids = [0, 0, 0, 0], ws = [0, 0, 0, 0];
   let offset = 0;
   // 按部件烘焙并写入，面索引仍从原网格读取，不保留整套顶点副本。
   for (const { mesh } of ordered) {
@@ -102,24 +103,26 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
       w.f32(b.pos[i * 3]); w.f32(b.pos[i * 3 + 1]); w.f32(b.pos[i * 3 + 2]);
       if (b.nrm) { w.f32(b.nrm[i * 3]); w.f32(b.nrm[i * 3 + 1]); w.f32(b.nrm[i * 3 + 2]); } else { w.f32(0); w.f32(1); w.f32(0); }
       w.f32(b.uv ? b.uv[i * 2] : 0); w.f32(b.uv ? b.uv[i * 2 + 1] : 0);
-      const ids = [0, 0, 0, 0], ws = [1, 0, 0, 0];
+      let activeCount = 0, sum = 0;
       if (bi) {
-        let activeCount = 0, sum = 0;
         const base4 = i * 4;
         for (let k = 0; k < 4; k++) {
           const bone = sk.slotToBone[bi[base4 + k]], weight = bw[base4 + k] / 255;
-          if (bone < 0 || weight <= 0) continue;
+          if (bone == null || bone < 0 || weight <= 0) continue;
           let dup = -1;
           for (let u = 0; u < activeCount; u++) if (ids[u] === bone) { dup = u; break; }
           if (dup >= 0) ws[dup] += weight;
           else { ids[activeCount] = bone; ws[activeCount] = weight; activeCount++; }
           sum += weight;
         }
-        if (sum > 0) {
-          for (let k = 0; k < activeCount; k++) ws[k] /= sum;
-          for (let k = activeCount; k < 4; k++) { ids[k] = 0; ws[k] = 0; }
-        }
       }
+      if (!activeCount) {
+        ids[0] = 0;
+        ws[0] = sum = 1;
+        activeCount = 1;
+      }
+      for (let k = 0; k < activeCount; k++) ws[k] /= sum;
+      for (let k = activeCount; k < 4; k++) { ids[k] = 0; ws[k] = 0; }
       w.u8(2);                              // BDEF4
       boneIndex(ids[0]); boneIndex(ids[1]); boneIndex(ids[2]); boneIndex(ids[3]);
       w.f32(ws[0]); w.f32(ws[1]); w.f32(ws[2]); w.f32(ws[3]);

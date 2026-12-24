@@ -2310,3 +2310,66 @@ test('表格切换忽略空白时立即刷新已载入的预览和行列数', ()
   sw.onclick();
   assert.deepEqual(calls, ['A', 'A', 'B', 'compare']);
 });
+
+test('XLSX 公式的空 v 元素与省略缓存一致，保留共享公式和字符串空格', () => {
+  const { node, row, readRows } = worksheet;
+  const formula = (t, value, attrs, text) => node('c', { t }, [node('f', attrs, [], text), node('v', {}, [], value)]);
+  const shared = { t: 'shared', si: '0' };
+  const { rows } = readRows([row('1', formula('b', '', shared, 'A2'), formula('s', '', shared, ''), formula('str', ' ', {}, 'C2'))], ['label']);
+  assert.deepEqual(Array.from(rows[0], c => [c.f, c.v]), [['=A2', ''], ['=B2', ''], ['=C2', ' ']]);
+  assert.throws(() => readRows([row('1', formula('b', 'other', {}, 'A2'))]), /badZip/);
+});
+
+test('语法高亮：长数字标识符与未完成的函数声明不反复回溯', () => {
+  const { detectSyntax, synClasses } = run(between(script('text-compare.html'), 'const SYN={', '/* ===================== state'), 'detectSyntax,synClasses');
+  const digits = '1'.repeat(50000);
+  for (const lang of ['js', 'py', 'sql']) {
+    const cls = synClasses(digits + 'x 12.34 56', lang);
+    assert.equal(cls[0], '');
+    assert.equal(cls.slice(-8).join(''), 'n'.repeat(7));
+    assert.equal(cls.at(-3), '');
+  }
+  assert.equal(synClasses('12.3e-4', 'js').join(''), 'nnnnnnn');
+  assert.equal(detectSyntax('function' + ' '.repeat(50000) + '!'), '');
+  assert.equal(detectSyntax('class ' + digits), '');
+  assert.equal(detectSyntax('function () {}'), 'js');
+  assert.equal(detectSyntax('function $foo () {}'), 'js');
+  assert.equal(detectSyntax('class Foo:'), 'py');
+});
+
+test('image.dilate: 单行、单列和大半径均裁到图内且不改写原掩码', () => {
+  for (const [w, h] of [[1, 1], [1, 9], [11, 1], [7, 5]]) {
+    const mask = new Uint8Array(w * h);
+    mask[0] = mask[mask.length - 1] = 255;
+    const original = mask.slice();
+    for (const r of [1, 3, 30]) {
+      const out = img.dilate(mask, w, h, r);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        assert.equal(out[y * w + x], Number((x <= r && y <= r) || (w - 1 - x <= r && h - 1 - y <= r)));
+      }
+      assert.deepEqual(mask, original);
+    }
+  }
+});
+
+test('图片闪烁：按住 1 再短按 2，松开 2 后继续显示原图', () => {
+  const s = script('image-compare.html');
+  const code = between(s, 'function flickShow', '/* ===================== view / stage') + between(s, 'const releaseKeys=', 'const releasePointers=');
+  const { events, flickShow, releaseKeys } = run(code, 'events,flickShow,releaseKeys', `
+    let heldKeys=[],flickState=1;
+    const S={ mode:'flicker', W:10 }, $=()=>({}), redrawFlicker=()=>{};
+    const events={}, document={addEventListener:(name,cb)=>events[name]=cb};
+  `);
+  const one = { key:'1', code:'Digit1', target:{} }, two = { key:'2', code:'Digit2', target:{} };
+  events.keydown(one);
+  assert.equal(flickShow(), 0);
+  events.keydown(two);
+  assert.equal(flickShow(), 1);
+  events.keyup({ ...two, key:'@' });
+  assert.equal(flickShow(), 0);
+  events.keyup(one);
+  assert.equal(flickShow(), 1);
+  events.keydown(one);
+  releaseKeys();
+  assert.equal(flickShow(), 1);
+});

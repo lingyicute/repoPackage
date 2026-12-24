@@ -614,16 +614,18 @@ function prHTML(it, i){
     '</div></a>';
 }
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41Z"/></svg>';
-function groupHTML(g, gi){
-  const [owner, name] = g.repo.split('/');
+function groupBadges(g){
   const c = {open: 0, merged: 0, closed: 0};
   g.items.forEach(it => { const s = prStatus(it); c[s === 'draft' ? 'open' : s]++; });
-  const mini = ['open', 'merged', 'closed'].filter(k => c[k]).map(k => '<span class="badge b-' + k + '">' + ICON[k] + c[k] + ' ' + STATUS_TXT[k] + '</span>').join('');
+  return ['open', 'merged', 'closed'].filter(k => c[k]).map(k => '<span class="badge b-' + k + '">' + ICON[k] + c[k] + ' ' + STATUS_TXT[k] + '</span>').join('');
+}
+function groupHTML(g, gi){
+  const [owner, name] = g.repo.split('/');
   return '<details class="group" data-repo="' + esc(g.repo) + '"' + (state.collapsed.has(g.repo) ? '' : ' open') + ' style="animation-delay:' + Math.min(gi, 10) * 30 + 'ms">' +
     '<summary>' +
       '<img class="ava" alt="" loading="lazy" src="https://github.com/' + encodeURIComponent(owner) + '.png?size=80">' +
       '<div class="gt"><a class="gname" href="https://github.com/' + esc(g.repo) + '" target="_blank" rel="noopener noreferrer"><span class="owner">' + esc(owner) + '/</span>' + esc(name || '') + '</a>' +
-      '<div class="gsub">' + mini + '</div></div>' +
+      '<div class="gsub">' + groupBadges(g) + '</div></div>' +
       '<span class="count" title="' + g.items.length + ' 个 PR">' + g.items.length + '</span>' + CHEV +
     '</summary>' +
     (state.collapsed.has(g.repo) ? '' : cardsHTML(g)) + '</details>';
@@ -638,20 +640,55 @@ function setGroupsOpen(open){
     d.open = open;
   });
 }
+const renderedGroups = new WeakMap();
+function bindGroup(d, group){
+  renderedGroups.set(d, group);
+  d.addEventListener('toggle', () => {
+    if (!d.isConnected) return;
+    if (d.open) {
+      state.collapsed.delete(d.dataset.repo);
+      if (!d.querySelector('.prs')) d.insertAdjacentHTML('beforeend', cardsHTML(group));
+    } else state.collapsed.add(d.dataset.repo);
+  });
+}
+// 仅在仓库和卡片都保持原有前缀时追加；重排或移除时走完整渲染。
+function appendGroups(box, groups){
+  const nodes = Array.from(box.children);
+  if (!nodes.length || nodes.length > groups.length) return false;
+  const previous = nodes.map(d => renderedGroups.get(d));
+  if (!previous.every((g, i) => g && g.repo === groups[i].repo &&
+      g.items.every((it, j) => it === groups[i].items[j]))) return false;
+
+  previous.forEach((g, i) => {
+    const start = g.items.length, d = nodes[i];
+    if (start === groups[i].items.length) return;
+    g.items = groups[i].items;
+    d.querySelector('.gsub').innerHTML = groupBadges(g);
+    const count = d.querySelector('.count');
+    count.textContent = g.items.length;
+    count.title = g.items.length + ' 个 PR';
+    const cards = d.querySelector('.prs');
+    if (!cards) return; // 首次展开时再生成整组
+    if (!d.open) { cards.remove(); return; }
+    cards.insertAdjacentHTML('beforeend', g.items.slice(start).map((it, j) => prHTML(it, start + j)).join(''));
+  });
+  if (groups.length > nodes.length) {
+    const extra = groups.slice(nodes.length);
+    box.insertAdjacentHTML('beforeend', extra.map(groupHTML).join(''));
+    extra.forEach((g, i) => bindGroup(box.children[nodes.length + i], g));
+  }
+  return true;
+}
 function renderList(){
   cancelScheduledRender();
   const box = $('#list'); if (!box) return;
   box.classList.toggle('no-anim', state.rendered); state.rendered = true;
   const groups = groupedItems();
-  box.innerHTML = groups.length ? groups.map(groupHTML).join('') :
-    '<div class="center">' + (state.items.length ? (state.filter === 'closed-only' && !state.text.trim() ? '没有「只包含 Closed PR」的仓库：每个仓库都至少有一个 Open / Merged 的 PR。' : '没有符合筛选条件的 PR。') : '该用户还没有公开的 PR。') + '</div>';
-  box.querySelectorAll('details.group').forEach((d, i) => d.addEventListener('toggle', () => {
-    if (!d.isConnected) return;
-    if (d.open) {
-      state.collapsed.delete(d.dataset.repo);
-      if (!d.querySelector('.prs')) d.insertAdjacentHTML('beforeend', cardsHTML(groups[i]));
-    } else state.collapsed.add(d.dataset.repo);
-  }));
+  if (!appendGroups(box, groups)) {
+    box.innerHTML = groups.length ? groups.map(groupHTML).join('') :
+      '<div class="center">' + (state.items.length ? (state.filter === 'closed-only' && !state.text.trim() ? '没有「只包含 Closed PR」的仓库：每个仓库都至少有一个 Open / Merged 的 PR。' : '没有符合筛选条件的 PR。') : '该用户还没有公开的 PR。') + '</div>';
+    box.querySelectorAll('details.group').forEach((d, i) => bindGroup(d, groups[i]));
+  }
   const rc = $('#repoCount'); if (rc) rc.textContent = groups.length ? '共 ' + groups.length + ' 个仓库 · ' + groups.reduce((n, g) => n + g.items.length, 0) + ' 个 PR' : '';
   const counts = {...state.counts, all:state.items.length, repo:state.repos.size, 'closed-only':state.closedOnly.size};
   document.querySelectorAll('[data-cnt]').forEach(el => el.textContent = counts[el.dataset.cnt]);
@@ -720,10 +757,12 @@ function fetchPage(user, page, before){
   return gh('/search/issues?q=' + encodeURIComponent(qs) + '&sort=created&order=desc&per_page=' + PER_PAGE + '&page=' + page, {signal: activeSearch.signal});
 }
 function addItems(list){
-  let n = 0;
+  const c = state.crawl;
   list.forEach(it => {
+    // 重扫时已收录的 PR 也决定本段的时间边界。
+    if (!c.oldest || it.created_at < c.oldest) c.oldest = it.created_at;
     if (state.seen.has(it.id)) return;
-    state.seen.add(it.id); state.items.push(it); n++;
+    state.seen.add(it.id); state.items.push(it);
     const repo = repoOf(it), status = prStatus(it);
     state.counts[status === 'draft' ? 'open' : status]++;
     // 仅首次遇到仓库时可加入；出现过非 Closed 的 PR 后不再加入。
@@ -731,10 +770,6 @@ function addItems(list){
     else if (!state.repos.has(repo)) state.closedOnly.add(repo);
     state.repos.add(repo);
   });
-  return n;
-}
-function oldestCreated(){
-  return state.items.reduce((m, it) => it.created_at < m ? it.created_at : m, state.items[0].created_at);
 }
 function retryAfter(err){
   if (err.status !== 403 && err.status !== 429) return null;
@@ -755,7 +790,10 @@ async function countdown(id, sec){
     renderSync();
     await sleep(1000);
   }
-  return id === state.reqId;
+  if (id !== state.reqId) return false;
+  state.sync = {mode: state.crawl ? 'loading' : 'idle'};
+  renderSync();
+  return true;
 }
 // 带自动重试：限流时等待后继续，网络抖动时重试；被新的查询取代时返回 null
 async function fetchRetry(id, page, before){
@@ -789,9 +827,14 @@ function scheduleRender(){
 function renderSync(){
   const el = $('#sync'); if (!el) return;
   const s = state.sync;
+  if (state.loading && !state.crawl) {
+    el.hidden = s.mode !== 'wait';
+    el.textContent = s.msg || '';
+    return;
+  }
   if (s.mode === 'idle') { el.hidden = true; return; }
   const loaded = state.items.length, total = state.total;
-  const pct = total ? Math.min(100, Math.round(loaded / total * 100)) : 0;
+  const pct = total ? Math.min(100, Math.floor(loaded / total * 100)) : 0;
   const prog = '已加载 ' + loaded + ' / ' + total + '（' + pct + '%）';
   el.hidden = false;
   el.className = 'sync' + (s.mode === 'error' ? ' err' : '');
@@ -813,24 +856,26 @@ async function crawl(id){
       while (c.page * PER_PAGE < Math.min(c.winTotal, MAX_RESULTS)) {
         const r = await fetchRetry(id, c.page + 1, c.before);
         if (!r || id !== state.reqId) return;
+        const loaded = state.items.length, total = state.total;
         c.page++;
         c.winTotal = r.data.total_count;
         if (c.before === null) state.total = c.winTotal;
-        c.winAdded += addItems(r.data.items);
+        addItems(r.data.items);
         state.sync = {mode: 'loading'};
-        scheduleRender();
+        if (loaded !== state.items.length || total !== state.total) scheduleRender();
+        else renderSync();
       }
       if (c.winTotal <= MAX_RESULTS) break;
-      if (c.before !== null && c.winAdded === 0) {
-        c.page = 0;
+      if (!c.oldest || (c.before !== null && c.oldest >= c.before)) {
+        c.page = 0; c.oldest = null;
         throw new Error('无法加载更早的 PR。');
       }
-      // 单次查询上限 1000 条：以已获取的最早创建时间为界，开启下一段查询
-      c.before = oldestCreated(); c.page = 0; c.winTotal = MAX_RESULTS; c.winAdded = 0;
+      // 单次查询上限 1000 条：以本段的最早创建时间为界，开启下一段查询
+      c.before = c.oldest; c.page = 0; c.winTotal = MAX_RESULTS; c.oldest = null;
     }
     // 翻页期间结果可能移动，重复项会挤掉其他 PR。继续加载时从头补缺。
     if (state.items.length < state.total) {
-      state.crawl = {before: null, page: 0, winTotal: state.total, winAdded: 0};
+      state.crawl = {before: null, page: 0, winTotal: state.total, oldest: null};
       throw new Error('GitHub 返回的搜索结果不完整。');
     }
     finished = true;
@@ -865,7 +910,7 @@ async function search(user){
     user, items: [], seen: new Set(), total: 0, page: 0, filter: 'all', text: '', collapsed: new Set(), rendered: false, bg: false, sync: {mode: 'idle'}, crawl: null});
   history.replaceState(null, '', '#' + encodeURIComponent(user));
   setLoading(true);
-  $('#out').innerHTML = '<div class="profile" style="visibility:hidden;height:96px"></div><div class="groups">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
+  $('#out').innerHTML = '<div class="sync" id="sync" role="status" hidden></div><div class="profile" style="visibility:hidden;height:96px"></div><div class="groups">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
   try {
     // 并行获取用户资料（头像/简介），失败不影响主流程；但用户不存在时要明确提示
     let userMissing = false;
@@ -878,8 +923,8 @@ async function search(user){
     const profile = await profileP;
     if (id !== state.reqId) return;
     if (userMissing) { showError('找不到该用户。'); return; }
+    state.crawl = {before: null, page: 1, winTotal: r.data.total_count, oldest: null};
     addItems(r.data.items); state.total = r.data.total_count; state.page = 1;
-    state.crawl = {before: null, page: 1, winTotal: r.data.total_count, winAdded: 0};
     renderShell(profile); renderList();
     setLoading(false);
     if (state.items.length < state.total) crawl(id);
