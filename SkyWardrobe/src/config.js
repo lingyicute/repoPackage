@@ -23,7 +23,7 @@ export const ENV_PRESETS = {
   night: { label: '夜晚', bg: 0x0d1122, ambient: 0x384061, ambientInt: 0.38, key: 0x7394ff, keyInt: 0.85, keyPos: [-4, 7, -5], fill: 0x334073, fillInt: 0.25 },
 };
 
-// 角色模型单位是游戏世界的 15 倍；游戏里面朝 +z，转 180° 让正面朝向相机
+// 角色模型单位是游戏世界的 15 倍；模型面朝 -z，正对默认相机
 export const MODEL_SCALE = 1 / 15;
 
 export const FRAME_RATE = 30;

@@ -280,7 +280,7 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   border-radius: 12px;
   box-shadow: 0 12px 40px rgba(0,0,0,.35);
   min-height: 0;
-  transition: transform .26s var(--ease), opacity .2s;
+  transition: transform .26s var(--ease), opacity .2s, visibility .26s;
 }
 .wardrobe-head {
   display: flex; align-items: center; gap: 8px;
@@ -505,6 +505,7 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
 .head-action-btn:hover { background: rgba(232,226,208,.14); border-color: rgba(232,226,208,.35); }
 .hide-panel-btn:hover { background: rgba(178,58,46,.25); border-color: rgba(178,58,46,.5); }
 .wardrobe.is-hidden {
+  visibility: hidden;
   transform: translateX(calc(100% + 24px));
   opacity: 0;
   pointer-events: none;

@@ -41,8 +41,8 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   const [rig, parts] = await Promise.all([loadRig(animInfo), loadParts(meshes)]);
   const sk = buildSkeleton(rig, { withIK: true });
   const scale = 1 / 15;
-  // 顶点在 bakePart 里绕 Y 转了 180°（x、z 取反），骨骼位置必须做同样的变换，权重才对得上
-  const bones = sk.bones.map((b) => ({ ...b, parent: b.parent ?? -1, pos: [-b.pos[0] * scale, b.pos[1] * scale + liftY, -b.pos[2] * scale] }));
+  // PMX 是左手系，正面朝 -z：游戏坐标只镜像 x，面序同时反转。骨骼和顶点必须做同样的变换
+  const bones = sk.bones.map((b) => ({ ...b, parent: b.parent ?? -1, pos: [-b.pos[0] * scale, b.pos[1] * scale + liftY, b.pos[2] * scale] }));
 
   // 材质 + 贴图；同材质的部件必须连续排列，面才能按材质分段
   const textureFiles = new Map(); // texture → 文件名
@@ -100,8 +100,8 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
     const bi = mesh.geometry.getAttribute('boneIndices')?.array;
     const bw = mesh.geometry.getAttribute('boneWeights')?.array;
     for (let i = 0; i < b.count; i++) {
-      w.f32(b.pos[i * 3]); w.f32(b.pos[i * 3 + 1]); w.f32(b.pos[i * 3 + 2]);
-      if (b.nrm) { w.f32(b.nrm[i * 3]); w.f32(b.nrm[i * 3 + 1]); w.f32(b.nrm[i * 3 + 2]); } else { w.f32(0); w.f32(1); w.f32(0); }
+      w.f32(b.pos[i * 3]); w.f32(b.pos[i * 3 + 1]); w.f32(-b.pos[i * 3 + 2]); // bakePart 转过 180°，z 取回原值
+      if (b.nrm) { w.f32(b.nrm[i * 3]); w.f32(b.nrm[i * 3 + 1]); w.f32(-b.nrm[i * 3 + 2]); } else { w.f32(0); w.f32(1); w.f32(0); }
       w.f32(b.uv ? b.uv[i * 2] : 0); w.f32(b.uv ? b.uv[i * 2 + 1] : 0);
       let activeCount = 0, sum = 0;
       if (bi) {
@@ -134,7 +134,9 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   w.u32(indexCount);
   ordered.forEach(({ mesh }, k) => {
     const off = base[k], idx = mesh.geometry.index.array;
-    for (let j = 0; j < idx.length; j++) vertexIndex(off + idx[j]);
+    for (let j = 0; j < idx.length; j += 3) {
+      vertexIndex(off + idx[j]); vertexIndex(off + idx[j + 2]); vertexIndex(off + idx[j + 1]);
+    }
   });
 
   // 贴图表

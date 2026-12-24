@@ -12,7 +12,6 @@ export class Character {
     this.animInfo = animInfo;
     this.group = new THREE.Group();
     this.group.scale.setScalar(MODEL_SCALE);
-    this.group.rotation.y = Math.PI;
     viewer.scene.add(this.group);
 
     this.player = new AnimPlayer(animInfo.slots);

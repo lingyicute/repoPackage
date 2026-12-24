@@ -8,7 +8,7 @@ globalThis.document = {
 };
 const { exportPMX } = await import('../src/export/pmx.js');
 
-async function model(t, counts) {
+async function model(t, counts, vertex = [0, 0, 0]) {
   // 24 个基础骨骼（含 IK）加 104 个附加骨骼，最大下标为 127。
   const bones = Array.from({ length: 104 }, (_, i) => ({ name: `extra${i}`, parent: -1, ibm: new Matrix4().elements }));
   t.mock.method(globalThis, 'fetch', async () => Response.json({ bones }));
@@ -18,6 +18,7 @@ async function model(t, counts) {
   const meshes = counts.map((count) => {
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3));
+    geometry.getAttribute('position').array.set(vertex);
     geometry.setIndex([0, 1, count - 1]);
     if (count === 3) {
       geometry.setAttribute('boneIndices', new BufferAttribute(Uint8Array.of(103, 103, 103, 103, 255, 102, 103, 104, 255, 255, 255, 255), 4));
@@ -48,7 +49,7 @@ for (const [total, width] of [[65536, 2], [65537, 4]]) {
     const faces = first + vertices * (53 + 4 * data[14]); // BDEF4
     assert.equal(data.readUInt32LE(faces), 6);
     const indices = Array.from({ length: 6 }, (_, i) => data.readUIntLE(faces + 4 + i * width, width));
-    assert.deepEqual(indices, [0, 1, total - 4, total - 3, total - 2, total - 1]);
+    assert.deepEqual(indices, [0, total - 4, 1, total - 3, total - 1, total - 2]);
   });
 }
 
@@ -68,7 +69,7 @@ test('PMX 单字节骨骼索引保留最大下标、空父骨、IK 和显示帧'
   for (let i = 0; i < 128; i++) {
     text(); text(); p += 12;
     const parent = data.readInt8(p++);
-    if (!i || i >= 24) assert.equal(parent, -1);
+    if (!i || i >= 22) assert.equal(parent, -1); // 足 IK 不随腰胯移动
     p += 4;
     const flags = data.readUInt16LE(p);
     p += 2 + 12;
@@ -104,4 +105,9 @@ test('PMX 忽略越界骨槽，剩余权重归一化，全部越界时挂到腰'
   assert.deepEqual(vertex(0), [127, 0, 0, 0, 1, 0, 0, 0]);
   assert.deepEqual(vertex(1), [126, 127, 0, 0, 0.5, 0.5, 0, 0]);
   assert.deepEqual(vertex(2), [0, 0, 0, 0, 1, 0, 0, 0]);
+});
+
+test('PMX 只镜像 x，保持左右和正面朝向', async (t) => {
+  const { data, first } = await model(t, [3], [15, 30, 45]);
+  assert.deepEqual([0, 4, 8].map((o) => data.readFloatLE(first + o)), [-1, 2, 3]);
 });

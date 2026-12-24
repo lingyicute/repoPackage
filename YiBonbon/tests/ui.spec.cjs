@@ -342,6 +342,49 @@ const MULBERRY = Core.mulberry32.toString();
     await page.keyboard.press('Escape');
   }
 
+  // 窄屏提示条应使用整行宽度，而不是被 left: 50% 限制在半屏
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.reload();
+  await page.click('#readyBtn');
+  await page.click('#hintBtn');
+  assert.ok(await page.locator('#snack').evaluate(el => el.offsetWidth > innerWidth * .8));
+
+  // theme-color 应立即对应当前主题，不能停在过渡前的旧色
+  for (let i = 0; i < 2; i++) {
+    await page.click('#themeBtn');
+    assert.ok(await page.evaluate(() => document.querySelector('meta[name="theme-color"]').content
+      === getComputedStyle(document.documentElement).getPropertyValue('--surface').trim()));
+  }
+
+  assert.equal(await page.locator('#time').getAttribute('aria-live'), 'off', '计时不应逐秒播报');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await page.locator('.cell').last().evaluate(c => {
+    c.parentElement.classList.add('deal');
+    return getComputedStyle(c).animationDelay;
+  }), '0s', '减弱动态效果时不应逐格延迟');
+  await page.emulateMedia({ reducedMotion: null });
+
+  // 从对话框内拖到遮罩上松手不应关闭；直接点遮罩仍然关闭
+  await page.click('#menuBtn');
+  await page.click('[data-act="help"]');
+  await page.waitForTimeout(350);
+  const heading = await page.locator('#dTitle').boundingBox();
+  await page.mouse.move(heading.x + heading.width / 2, heading.y + heading.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(5, 5);
+  await page.mouse.up();
+  assert.equal(await page.locator('#scrim.open').count(), 1);
+  await page.mouse.click(5, 5);
+  assert.equal(await page.locator('#scrim.open').count(), 0);
+
+  // 还没按提示放糖就再看一次，不应重复扣次数
+  await page.reload();
+  await page.click('#readyBtn');
+  await page.click('#hintBtn');
+  await page.click('#hintBtn');
+  assert.equal(await page.locator('#hintBadge').textContent(), '2');
+
   assert.deepEqual(errors, [], '页面不应有报错');
   await browser.close();
   console.log('ui ok');

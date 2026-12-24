@@ -36,7 +36,7 @@ export function buildSkeleton(rig, { withIK = false } = {}) {
       const link = (n) => ({ bone: index.get(side + n) });
       index.set(side + '足ＩＫ', bones.length);
       bones.push({
-        name: side + '足ＩＫ', parent: index.get('下半身'), pos: [foot[0], foot[1], foot[2]],
+        name: side + '足ＩＫ', parent: null, pos: [foot[0], foot[1], foot[2]],
         ik: { target: index.get(side + '足首'), loop: 40, limit: 2.0,
           links: [{ ...link('ひざ'), min: [-Math.PI, 0, 0], max: [0, 0, 0] }, link('足')] },
       });
