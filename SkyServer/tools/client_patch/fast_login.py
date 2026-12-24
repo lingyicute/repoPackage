@@ -12,8 +12,6 @@ Removes two client-side serialization bottlenecks during login:
 import hashlib
 import struct
 
-from elftools.elf.elffile import ELFFile
-
 
 class FastLoginError(Exception):
     pass

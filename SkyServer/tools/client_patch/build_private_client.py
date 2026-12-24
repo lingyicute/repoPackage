@@ -163,6 +163,7 @@ def build(apk_in: Path, apk_out: Path, host: str, *, dex=None, arsc=None,
     if apk_in.resolve() == apk_out.resolve() or (apk_out.exists() and apk_in.samefile(apk_out)):
         raise patch_bootloader.PatchError("output must differ from source")
     dex_report = None
+    fast_login_report = None
     if patch_host:
         # The account host is BuildConfig.SKY_SERVER_HOSTNAME in classes3.dex
         # (used for REST, WebSocket and the web-login URL).  Patch it in the
@@ -175,6 +176,7 @@ def build(apk_in: Path, apk_out: Path, host: str, *, dex=None, arsc=None,
             replacements["classes3.dex"], dex_report = patch_dex_host.patch_dex_host(dex_bytes, hostname)
         except patch_dex_host.DexPatchError as exc:
             raise patch_bootloader.PatchError(str(exc)) from exc
+        import fast_login
         import private_actions
         levels = private_actions.apk_levels(apk_in)
         with zipfile.ZipFile(apk_in) as archive:
@@ -189,11 +191,14 @@ def build(apk_in: Path, apk_out: Path, host: str, *, dex=None, arsc=None,
         # Use the actual UI-customized library, before host/gameplay edits.
         actions_lib = private_actions.patch(replacements[entry], radio=radio_so is not None)
         actions_lib = room_http.patch(actions_lib)
+        actions_lib, fast_login_report = fast_login.patch(actions_lib)
         replacements[entry], patch_report = patch_bootloader.build_patched_library(actions_lib, host)
 
     report = {"replaced_entries": sorted(replacements)}
     if dex_report:
         report["dex_host"] = dex_report
+    if fast_login_report:
+        report["fast_login"] = fast_login_report
     with TemporaryDirectory(dir=apk_out.parent) as temp:
         staged = Path(temp) / "output.apk"
         if replacements:

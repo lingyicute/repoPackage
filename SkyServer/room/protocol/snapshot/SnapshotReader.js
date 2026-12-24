@@ -8,15 +8,16 @@ import { SNAPSHOT_MAX_DATA_BYTES } from './constants.js'
 // into a 16-entry window; seq == 0 frames are applied but not stored, and
 // seq == base == 0 is invalid. RLE: 0x00 N stands for N zero bytes (N >= 1).
 const MAX_WINDOW = 16
+const EMPTY = Buffer.alloc(0)
+let scratch = Buffer.allocUnsafe(SNAPSHOT_MAX_DATA_BYTES)
 
 export class SnapshotReader {
   constructor ({ maxDataLength = SNAPSHOT_MAX_DATA_BYTES } = {}) {
     this.maxDataLength = maxDataLength
     this.window = new Map()
-    this.order = []
     // run-3 initializes slot zero with seq=1 and length=0 (0x2ab0b20..2c).
     // The first upstream frame normally uses this empty base, not base zero.
-    this.store(1, Buffer.alloc(0))
+    this.store(1, EMPTY, true)
   }
 
   read (input) {
@@ -28,34 +29,33 @@ export class SnapshotReader {
 
     let data
     if (base === 0) {
+      if (payload.length > this.maxDataLength) return { ok: false, reason: 'oversize' }
       data = Buffer.from(payload)
     } else {
       const baseData = this.window.get(base)
       if (!baseData) return { ok: false, reason: 'missing_base' }
       const diff = rleDecode(payload, this.maxDataLength)
       if (!diff) return { ok: false, reason: 'rle' }
-      if (diff.length > this.maxDataLength) return { ok: false, reason: 'oversize' }
       data = Buffer.allocUnsafe(diff.length)
       const shared = Math.min(baseData.length, diff.length)
       for (let i = 0; i < shared; i += 1) data[i] = baseData[i] ^ diff[i]
       if (diff.length > shared) diff.copy(data, shared)
     }
 
-    if (data.length > this.maxDataLength) return { ok: false, reason: 'oversize' }
-    if (seq !== 0) this.store(seq, data)
+    if (seq !== 0) this.store(seq, data, true)
     return { ok: true, data, seq }
   }
 
-  store (seq, data) {
-    if (this.window.has(seq)) this.order = this.order.filter(value => value !== seq)
-    this.window.set(seq, Buffer.from(data))
-    this.order.push(seq)
-    while (this.order.length > MAX_WINDOW) this.window.delete(this.order.shift())
+  store (seq, data, own = false) {
+    if (this.window.has(seq)) this.window.delete(seq)
+    this.window.set(seq, own ? data : Buffer.from(data))
+    if (this.window.size > MAX_WINDOW) this.window.delete(this.window.keys().next().value)
   }
 }
 
 function rleDecode (payload, max) {
-  const out = Buffer.allocUnsafe(max)
+  if (scratch.length < max) scratch = Buffer.allocUnsafe(max)
+  const out = scratch
   let offset = 0
   for (let i = 0; i < payload.length;) {
     const byte = payload[i++]
