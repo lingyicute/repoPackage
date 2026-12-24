@@ -64,7 +64,7 @@ npm test
 ### 部署要点
 
 - **必须提供 HTTPS 443**：客户端固定访问 443 端口且仅信任公共 CA 签发的证书。建议置于反向代理或 Cloudflare Tunnel 之后转发到 `127.0.0.1:29133`（或直接配置 `SKY_TLS_CERT` / `SKY_TLS_KEY` 并监听 443）。不要在公网使用明文 HTTP，控制台和玩家密码都会泄露。
-- **使用 GitHub Actions 托管开服**：运行 **Sky server** 工作流，配置 `CLOUDFLARE_TUNNEL_TOKEN`（或 `secret1`）与 `SKY_ADMIN_PASSWORD`，并将你的域名指向 `http://127.0.0.1:29133`。
+- **使用 GitHub Actions 托管开服**：运行 **Sky server** 工作流，配置 `CLOUDFLARE_TUNNEL_TOKEN`（或 `secret1`）与 `SKY_ADMIN_PASSWORD`，并将你的域名指向 `http://127.0.0.1:29133`。存档用 `SKY_ADMIN_PASSWORD` 加密保存为 Artifact，下次开服自动恢复。
 - **反向代理配置**：将账号、控制台、`/account/ws` 与 `/room/ws` 全部指向同一个 Node.js 进程；WebSocket 路由勿缓存、勿重试、勿修改请求头（需转发 `X-Forwarded-For`、`x-user-id`、`x-session-token`、`X-Radio-Key`）。
 
 ```nginx

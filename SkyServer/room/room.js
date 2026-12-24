@@ -12,6 +12,7 @@ import { AdmissionError } from './errors.js'
 
 const MAX_PLAYERS = 8
 const BAD_PACKET_LIMIT = 8
+const MAX_PENDING_PER_IP = 8 // connections that have not joined yet
 const stamp = level => (fields, msg) => console.log(`[room ${level}]`, msg ?? '', fields?.err?.message ?? (Object.keys(fields).length ? fields : ''))
 export const logger = { info: stamp('info'), warn: stamp('warn'), error: stamp('error'), debug () {} }
 
@@ -126,11 +127,16 @@ export function startRoom ({ allow = () => false, presence = () => {} } = {}) {
     }
   }
 
-  const upgrade = (req, socket, head) => {
+  const upgrade = (req, socket, head, ip) => {
     if (req.url !== '/room/ws' || wss.clients.size >= 32 || req.headers.origin) return socket.destroy()
+    // Anyone can open a socket, so one address must not hold every slot. Joined players don't count:
+    // friends behind one NAT can still fill the room and reconnect.
+    let pending = 0
+    for (const session of sessions) if (!session.player && session.ip === ip) pending++
+    if (pending >= MAX_PENDING_PER_IP) return socket.destroy()
     wss.handleUpgrade(req, socket, head, ws => {
       const now = performance.now()
-      const session = { ws, id: nextSessionId++, player: null, connMagic: null,
+      const session = { ws, ip, id: nextSessionId++, player: null, connMagic: null,
         badPackets: 0, started: now, lastWrite: now, seen: now }
       sessions.add(session)
       const end = () => finalizeSession(session)

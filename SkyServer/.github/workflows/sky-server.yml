@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # download the previous save
 
 concurrency:
   group: sky-server
@@ -49,7 +50,30 @@ jobs:
             echo "- Account + console + room HTTP: cloudflared tunnel (route its public hostname to http://127.0.0.1:29133)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Fail rather than start empty: a new save would take the place of the one that could not be read.
+      - name: Restore save
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Skip artifacts uploaded by runs of forks.
+          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=sky-save&per_page=100" --jq '
+            [.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)]
+            | sort_by(.created_at) | last | .workflow_run.id // empty')
+          if [ -z "$run_id" ]; then
+            echo "没有存档，从空白开始。"
+            exit 0
+          fi
+          gh run download "$run_id" -n sky-save -D "$RUNNER_TEMP/restore"
+          mkdir -p data
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -pass env:SKY_ADMIN_PASSWORD \
+            -in "$RUNNER_TEMP/restore/data.json.enc" -out data/data.json &&
+            node -e 'JSON.parse(require("fs").readFileSync("data/data.json", "utf8"))' ||
+            { echo "::error::无法解密上次的存档，请使用保存时的 SKY_ADMIN_PASSWORD"; exit 1; }
+
       - name: Run server, cloudflared
+        id: serve
+        timeout-minutes: 340 # ends before the job limit, leaving time to upload the save
         run: |
           set -euo pipefail
           mkdir -p logs data
@@ -109,3 +133,22 @@ jobs:
             tail -n 100 "$f" || true
           done
           exit 1
+
+      # The save holds password hashes and the signing secret, and artifacts are not private: encrypt it.
+      - name: Encrypt save
+        if: always() && steps.serve.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          [ -f data/data.json ] || exit 0
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt -pass env:SKY_ADMIN_PASSWORD \
+            -in data/data.json -out "$RUNNER_TEMP/data.json.enc"
+
+      - name: Upload save
+        if: always() && steps.serve.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sky-save
+          path: ${{ runner.temp }}/data.json.enc
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: ignore

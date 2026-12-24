@@ -1005,3 +1005,30 @@ test('admin height/body shape: validated, initializes default outfit when unsync
 })
 
 test.after(() => server.close())
+
+test('one address cannot hold every room slot with idle sockets', async () => {
+  const url = base.replace('http', 'ws') + '/room/ws', sockets = []
+  const open = ip => new Promise(resolve => {
+    const ws = new WebSocket(url, { headers: { 'x-forwarded-for': ip } })
+    sockets.push(ws)
+    ws.once('open', () => resolve(true)).on('error', () => resolve(false))
+  })
+  try {
+    for (let i = 0; i < 8; i++) assert.equal(await open('203.0.113.1'), true)
+    assert.equal(await open('203.0.113.1'), false)
+    assert.equal(await open('203.0.113.2'), true)
+  } finally {
+    for (const ws of sockets) ws.terminate()
+  }
+})
+
+test('parallel password guesses cannot outrun the lockout; concurrent creates keep names unique', async () => {
+  const name = 'burstUser', password = 'secret12'
+  const create = () => admin('POST', 'user', { name, password }, { 'x-forwarded-for': '203.0.113.8' })
+  const created = await Promise.all([create(), create()])
+  assert.deepEqual(created.map(r => r.status).sort(), [200, 400])
+  const extra = { 'x-forwarded-for': '203.0.113.9' }
+  const guesses = Array.from({ length: 12 }, (_, i) => webLogin(name, i === 11 ? password : 'wrong-password', extra))
+  assert.deepEqual(await Promise.all(guesses), Array(12).fill(null))
+  assert.equal(await webLogin(name, password, extra), null)
+})

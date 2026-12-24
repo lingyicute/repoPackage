@@ -125,7 +125,8 @@ class Chat(unittest.TestCase):
                 return data, dict(changes=[], source_sha256='', output_sha256='')
             with patch('nebulove.replacements', return_value={}), patch.object(
                     actions, 'BLOCKS', blocks), patch.object(
-                    builder.room_http, 'patch', side_effect=lambda data: data), patch.object(
+                    builder.room_http, 'patch', side_effect=lambda data: data), patch(
+                    'fast_login.patch', side_effect=lambda data: (data, None)), patch.object(
                     builder.patch_dex_host, 'patch_dex_host', return_value=(b'dex', {})), patch.object(
                     builder.patch_bootloader, 'build_patched_library', host):
                 with self.assertRaisesRegex(ValueError, 'missing RoomHttp'):

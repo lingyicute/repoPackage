@@ -1,0 +1,40 @@
+name: Test
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm test
+
+  client-patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # keystone-engine 0.9.2 imports distutils, which setuptools provides on 3.12.
+      - run: python -m pip install --quiet setuptools keystone-engine==0.9.2 unicorn==2.1.4 capstone==5.0.9 pillow pyelftools fonttools==4.60.1
+
+      - name: Test
+        working-directory: tools/client_patch
+        run: python -m unittest discover -v

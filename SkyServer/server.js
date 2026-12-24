@@ -1,13 +1,13 @@
 // Private Sky 0.35.6 server for a small group of friends.
 // One process runs the account API (HTTP/WS), the admin console and the WebSocket game room.
 import { radio } from './radio.js'
-import { isDeepStrictEqual } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { statueOutfit, validateOutfitInput, parseAdminOutfit, parseBodyShape } from './outfit.js'
 import { magic } from './magic.js'
 import { createServer } from 'node:http'
 import { createServer as createHttps } from 'node:https'
 import { readFileSync, writeFileSync, renameSync, rmSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
-import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import { startRoom } from './room/room.js'
 import { isIP } from 'node:net'
 import { dirname } from 'node:path'
@@ -144,9 +144,11 @@ const sessions = new Map() // session token -> user id; in memory, so clients lo
 
 const hmac = s => createHmac('sha256', db.secret).update(s).digest('hex')
 const roomTokens = new Map()
-const hashPw = (pw, salt = randomBytes(8).toString('hex')) => `${salt}:${scryptSync(pw, salt, 32).toString('hex')}`
+// scrypt runs on the thread pool: a synchronous hash would stall the room relay.
+const scryptAsync = promisify(scrypt)
+const hashPw = async (pw, salt = randomBytes(8).toString('hex')) => `${salt}:${(await scryptAsync(pw, salt, 32)).toString('hex')}`
 const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y) }
-const checkPw = (pw, stored) => { const [salt] = stored.split(':'); return eq(hashPw(pw, salt), stored) }
+const checkPw = async (pw, stored) => { const [salt] = stored.split(':'); return eq(await hashPw(pw, salt), stored) }
 // WebView submissions can overlap. Never replace an in-flight ticket just
 // because a second form arrived. The first completed login revokes all siblings.
 const MAX_PENDING = 4
@@ -174,22 +176,40 @@ function consume (token, use) {
 // Player keys include the IP, so a stranger cannot lock a friend out.
 const bad = new Map() // key -> {n, t: last failure, until}
 const locked = key => (bad.get(key)?.until ?? 0) > Date.now()
+const failures = key => { const o = bad.get(key); return o && o.t > Date.now() - 900_000 ? o.n : 0 }
+const checking = new Map() // key -> password checks still running
+const addChecking = (key, d) => { const n = (checking.get(key) ?? 0) + d; if (n) checking.set(key, n); else checking.delete(key) }
 const strike = (key, max) => {
-  const now = Date.now(), o = bad.get(key), n = (o && o.t > now - 900_000 ? o.n : 0) + 1
+  const now = Date.now(), n = failures(key) + 1
   if (bad.size > 1000) for (const [k, v] of bad) if (v.t < now - 900_000) bad.delete(k) // evict stale entries only, so flooding cannot clear a lock
   bad.set(key, { n, t: now, until: n >= max ? now + 900_000 : 0 })
 }
 const MAX_PW = 128
-const DUMMY = hashPw('x') // unknown names cost the same scrypt time as wrong passwords, so timing does not reveal them
-const login = (name, pw, ip) => {
+const DUMMY = `${'0'.repeat(16)}:${'0'.repeat(64)}` // unknown names cost the same scrypt time as wrong passwords, so timing does not reveal them
+const login = async (name, pw, ip) => {
   if (typeof name !== 'string' || name.length > 32 || typeof pw !== 'string') return null
   name = name.toLowerCase()
-  const key = `u:${name}@${ip}`, ipKey = 'i:' + ip // scrypt blocks the event loop, so each address also has a cap across all names
+  const key = `u:${name}@${ip}`, ipKey = 'i:' + ip // hashing is expensive, so each address also has a cap across all names
   if (locked(key) || locked(ipKey) || pw.length > MAX_PW) return null
+  // Checks still running may all fail: count them, or a parallel burst would slip past the lockout.
+  if (failures(key) + (checking.get(key) ?? 0) >= 5 || failures(ipKey) + (checking.get(ipKey) ?? 0) >= 30) return null
   const u = Object.values(db.users).find(x => x.name.toLowerCase() === name)
-  if (checkPw(pw, u?.pass ?? DUMMY) && u) return bad.delete(key), u
-  strike(key, 5); strike(ipKey, 30)
-  return null
+  const stored = u?.pass
+  let match
+  addChecking(key, 1); addChecking(ipKey, 1)
+  try {
+    match = await checkPw(pw, stored ?? DUMMY)
+  } finally {
+    addChecking(key, -1); addChecking(ipKey, -1)
+  }
+  if (!match || !u) {
+    strike(key, 5); strike(ipKey, 30)
+    return null
+  }
+  bad.delete(key)
+  // The account may have been deleted or its password changed while hashing.
+  const current = db.users[u.id]
+  return current?.pass === stored ? current : null
 }
 
 const outfitOf = u => statueOutfit(u.outfit)
@@ -420,8 +440,8 @@ ROUTES['/account/auth/login'] = ctx => {
   return response
 }
 ROUTES['/account/auth/oauth_signin'] = () => ({ html: loginPage('') })
-ROUTES['/account/auth/sky_signin'] = ctx => {
-  const u = login(ctx.body.username || '', ctx.body.password, ctx.ip)
+ROUTES['/account/auth/sky_signin'] = async ctx => {
+  const u = await login(ctx.body.username || '', ctx.body.password, ctx.ip)
   if (!u) return { status: 401, html: loginPage('账号或密码不正确（连续错误 5 次将锁定 15 分钟）') }
   return { status: 302, headers: { location: `/account/auth/oauth_redirect?type=${LOGIN_TYPE}&code=${issue(u, 'code', 120)}` }, body: {} }
 }
@@ -501,12 +521,21 @@ const ADMIN = {
     if (!isDeepStrictEqual(before, after)) refreshStatues(u)
     return { id: u.id, name: u.name, saved: false, online: false, outfit: after }
   },
-  'POST /admin/api/user': b => {
+  'POST /admin/api/user': async b => {
     if (typeof b.name !== 'string' || !/^[\w.-]{3,32}$/.test(b.name) || !okPw(b.password)) throw new Error('用户名 3-32 位字母数字_.-；密码 8-128 位')
+    const pass = await hashPw(b.password)
+    // Checked after hashing, so concurrent requests cannot both take the name.
     if (Object.values(db.users).some(u => u.name.toLowerCase() === b.name.toLowerCase())) throw new Error('用户名已存在')
-    const id = randomUUID(); db.users[id] = { id, name: b.name, pass: hashPw(b.password), when_created: nowSec() }; ensureUser(db.users[id])
+    const id = randomUUID(); db.users[id] = { id, name: b.name, pass, when_created: nowSec() }; ensureUser(db.users[id])
   },
-  'POST /admin/api/password': b => { requireUser(b.id); if (!okPw(b.password)) throw new Error('参数错误（密码 8-128 位）'); db.users[b.id].pass = hashPw(b.password); revoke(b.id) },
+  'POST /admin/api/password': async b => {
+    requireUser(b.id)
+    if (!okPw(b.password)) throw new Error('参数错误（密码 8-128 位）')
+    const pass = await hashPw(b.password)
+    requireUser(b.id)
+    db.users[b.id].pass = pass
+    revoke(b.id)
+  },
   'DELETE /admin/api/user': b => { requireUser(b.id); revoke(b.id); for (const other of friendsOf(b.id)) { disconnect(b.id, other); refresh(other) } delete db.users[b.id] },
   'POST /admin/api/friend': b => { if (typeof b.a !== 'string' || typeof b.b !== 'string' || b.a === b.b || !db.users[b.a] || !db.users[b.b]) throw new Error('参数错误'); connect(b.a, b.b); refresh(b.a); refresh(b.b) },
   'DELETE /admin/api/friend': b => { requireUser(b.a); requireUser(b.b); disconnect(b.a, b.b); refresh(b.a); refresh(b.b) }
@@ -570,7 +599,7 @@ async function handle (req, res) {
       if (body === null) return send(res, 413, { error: 'body_too_large' })
       if (!body) return send(res, 400, { error: 'bad_request' })
       let out
-      try { out = fn(body, Object.fromEntries(url.searchParams)) } catch (e) { return send(res, e instanceof AdminError ? e.status : 400, { error: e.message }) }
+      try { out = await fn(body, Object.fromEntries(url.searchParams)) } catch (e) { return send(res, e instanceof AdminError ? e.status : 400, { error: e.message }) }
       if (req.method !== 'GET' && path !== '/admin/api/radio') save()
       return send(res, 200, out ?? { ok: true })
     }
@@ -626,7 +655,7 @@ function notify (id, event) {
 server.on('upgrade', (req, sock, head) => {
   sock.on('error', () => {})
   const ip = clientIp(req)
-  if (req.url === '/room/ws') return game.upgrade(req, sock, head)
+  if (req.url === '/room/ws') return game.upgrade(req, sock, head, ip)
   if (parseUrl(req.url)?.pathname !== '/account/ws' || wss.clients.size >= 64 || [...wss.clients].filter(w => w.ip === ip).length >= 8) return sock.destroy()
   // Native handshake (0xf90128): bind the socket to the authenticated account only.
   const uid = sessions.get(req.headers['x-session-token'])
