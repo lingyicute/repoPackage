@@ -26,7 +26,10 @@
 
     <string name="wl_title">App whitelist</string>
     <string name="wl_desc">Show texts only in the selected apps.</string>
-    <string name="wl_count">%1$d apps selected</string>
+    <plurals name="wl_count">
+        <item quantity="one">%1$d app selected</item>
+        <item quantity="other">%1$d apps selected</item>
+    </plurals>
     <string name="wl_choose">Choose apps</string>
     <string name="wl_warn">Grant usage access, otherwise texts stay hidden while the whitelist is on.</string>
     <string name="wl_note">Edit mode ignores the whitelist so you can place texts anywhere.</string>

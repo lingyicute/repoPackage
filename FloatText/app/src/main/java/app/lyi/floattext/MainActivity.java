@@ -247,7 +247,9 @@ public class MainActivity extends Activity {
             wc.addView(gap(10));
             LinearLayout r = new LinearLayout(this);
             r.setGravity(Gravity.CENTER_VERTICAL);
-            TextView cnt = text(getString(R.string.wl_count, Store.wl(this).size()), 14, R.color.md_on_surface, false);
+            int apps = Store.wl(this).size();
+            TextView cnt = text(getResources().getQuantityString(R.plurals.wl_count, apps, apps), 14,
+                    R.color.md_on_surface, false);
             r.addView(cnt, new LinearLayout.LayoutParams(0, -2, 1));
             r.addView(btn(getString(R.string.wl_choose), 1, v -> pickApps()));
             wc.addView(r);

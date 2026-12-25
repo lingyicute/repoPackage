@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs lockdown.sh and cleanup.sh against a fake `flatpak`. Touches nothing real.
+# Runs the scripts against a fake `flatpak`. Touches nothing real.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -9,7 +9,7 @@ export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" LOG="$tmp/calls.log" CLEANUP_
 mkdir -p "$HOME/.var/app/org.a.App/data/locked" "$XDG_RUNTIME_DIR/app/org.a.App/locked" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/tmp/locked" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/xdg-run" "$tmp/bin"
 touch "$HOME/.var/app/org.a.App/data/x" "$HOME/.var/app/org.a.App/data/locked/z" "$XDG_RUNTIME_DIR/app/org.a.App/y" "$XDG_RUNTIME_DIR/app/org.a.App/locked/w" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/.ref" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/tmp/locked/t" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/xdg-run/s"
 mkdir -p "$tmp/shm/flatpak-org.a.App-AbCdEf/locked" "$tmp/shm/other-dir" "$tmp/shm-target"; touch "$tmp/shm/flatpak-org.a.App-AbCdEf/v" "$tmp/shm/flatpak-org.a.App-AbCdEf/locked/u" "$tmp/shm/other-dir/keep" "$tmp/shm-target/keep"; ln -s "$tmp/shm-target" "$tmp/shm/flatpak-link"
-mkdir -p "$tmp/shm/flatpak-backups" "$tmp/shm/flatpak-org.a.App-archive"
+mkdir -p "$tmp/shm/flatpak-backups" "$tmp/shm/flatpak-org.a.App-archive" "$tmp/shm/flatpak-org.a.App-my-old"
 ln -s "$tmp/shm/flatpak-org.a.App-AbCdEf" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/dev-shm"
 mkdir -p "$XDG_RUNTIME_DIR/.flatpak/org.a.App/metadata"
 chmod 0500 "$XDG_RUNTIME_DIR/.flatpak/org.a.App/metadata"
@@ -234,7 +234,7 @@ want 'document-unexport --doc-id -- doc1'
 [ ! -e "$XDG_RUNTIME_DIR/.flatpak/org.a.App/xdg-run" ] || { echo "FAIL: .flatpak xdg-run not wiped"; fail=1; }
 [ ! -L "$XDG_RUNTIME_DIR/.flatpak/org.a.App/dev-shm" ] || { echo "FAIL: .flatpak dev-shm symlink not wiped"; fail=1; }
 [ ! -e "$tmp/shm/flatpak-org.a.App-AbCdEf" ] || { echo "FAIL: per-app dev-shm not wiped"; fail=1; }
-[ -d "$tmp/shm/flatpak-backups" ] && [ -d "$tmp/shm/flatpak-org.a.App-archive" ] || { echo 'FAIL: non-Flatpak shared memory name removed'; fail=1; }
+[ -d "$tmp/shm/flatpak-backups" ] && [ -d "$tmp/shm/flatpak-org.a.App-archive" ] && [ -d "$tmp/shm/flatpak-org.a.App-my-old" ] || { echo 'FAIL: non-Flatpak shared memory name removed'; fail=1; }
 [ -f "$tmp/shm/other-dir/keep" ] && [ -f "$tmp/shm-target/keep" ] || { echo "FAIL: cleanup touched something outside flatpak-* dirs"; fail=1; }
 [ "$(stat -c %a "$XDG_RUNTIME_DIR/.flatpak/org.a.App/metadata")" = 500 ] || { echo 'FAIL: unrelated metadata permissions changed'; fail=1; }
 [ -f "$XDG_RUNTIME_DIR/.flatpak/org.a.App/.ref" ] || { echo "FAIL: .flatpak .ref lockfile removed"; fail=1; }
@@ -242,6 +242,9 @@ want 'document-unexport --doc-id -- doc1'
 # No documents is success; a portal error is partial cleanup, not success.
 : > "$LOG"; FAKE_DOC_IDS='' sh "$root/cleanup.sh" > /dev/null < /dev/null
 ! grep -q '^document-unexport' "$LOG" || { echo 'FAIL: empty document ID unexported'; fail=1; }
+# Flatpak 1.17+ prints a notice on stdout instead of an empty listing.
+: > "$LOG"; FAKE_DOC_IDS='No documents found' sh "$root/cleanup.sh" > /dev/null 2>&1 < /dev/null || { echo 'FAIL: empty document listing reported failure'; fail=1; }
+! grep -q '^document-unexport' "$LOG" || { echo 'FAIL: empty-listing notice unexported'; fail=1; }
 for failure in 'documents --columns=id' doc1; do
     touch "$HOME/.var/app/local-data"; : > "$LOG"
     if out=$(FAKE_FAIL_ON="$failure" FAKE_DOC_IDS=$'doc1\ndoc2' sh "$root/cleanup.sh" 2>&1 < /dev/null); then
@@ -274,11 +277,29 @@ rm -rf "$XDG_RUNTIME_DIR/.flatpak"; ln -s "$tmp/outside2" "$XDG_RUNTIME_DIR/.fla
 
 # A relocated data directory is supported, but a misconfigured root is rejected before cleanup.
 rmdir "$HOME/.var/app"; mkdir "$tmp/relocated-data"; touch "$tmp/relocated-data/local-data"
-ln -s "$tmp/relocated-data" "$HOME/.var/app"; sh "$root/cleanup.sh" > /dev/null < /dev/null
+ln -s "$tmp/relocated-data" "$HOME/.var/app"; out=$(sh "$root/cleanup.sh" < /dev/null)
+[[ "$out" == *' local-data'* ]] || { echo 'FAIL: relocated app data not listed'; fail=1; }
 [ ! -e "$tmp/relocated-data/local-data" ] || { echo 'FAIL: relocated app data not cleaned'; fail=1; }
 rm "$HOME/.var/app"; ln -s "$HOME" "$HOME/.var/app"; : > "$LOG"
 ! sh "$root/cleanup.sh" > /dev/null 2>&1 < /dev/null || { echo 'FAIL: unsafe app data root accepted'; fail=1; }
 [ ! -s "$LOG" ] || { echo 'FAIL: cleanup started before checking its data root'; fail=1; }
+
+# list-overrides prints user then system override files verbatim, without calling flatpak
+mkdir -p "$tmp/user/overrides/.lockdown.tmp" "$tmp/sys/overrides"
+echo 'user-global' > "$tmp/user/overrides/global"
+echo 'staged' > "$tmp/user/overrides/.lockdown.tmp/global"
+echo 'system-app' > "$tmp/sys/overrides/org.b.App"
+: > "$LOG"; out=$(FLATPAK_USER_DIR="$tmp/user" FLATPAK_SYSTEM_DIR="$tmp/sys" bash "$root/list-overrides.sh")
+[ "$out" = "========== $tmp/user/overrides/global ==========
+user-global
+
+========== $tmp/sys/overrides/org.b.App ==========
+system-app" ] || { echo 'FAIL: wrong override listing'; fail=1; }
+[ ! -s "$LOG" ] || { echo 'FAIL: listing called flatpak'; fail=1; }
+out=$(FLATPAK_SYSTEM_DIR="$tmp/none" bash "$root/list-overrides.sh")
+grep -qxF "========== $HOME/.local/share/flatpak/overrides/global ==========" <<< "$out" || { echo 'FAIL: default user overrides not listed'; fail=1; }
+out=$(FLATPAK_USER_DIR="$tmp/none" FLATPAK_SYSTEM_DIR="$tmp/none" bash "$root/list-overrides.sh")
+[ "$out" = '没有任何 override。' ] || { echo 'FAIL: empty listing not reported'; fail=1; }
 
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail

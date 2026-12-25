@@ -20,7 +20,7 @@ flatpak documents --columns=all || echo "(无法连接文档门户或当前无�
 
 echo ""
 echo ">>> ~/.var/app 目录内容"
-ls -la "$app_data_dir" || echo "目录不存在"
+ls -laH "$app_data_dir" || echo "目录不存在"
 
 # Portal 授权（通知、位置、麦克风等）既不在 override 里也不在 ~/.var/app 里，
 # 而是在 ~/.local/share/flatpak/db/（xdg-permission-store）。本脚本未实施删除，
@@ -72,7 +72,8 @@ stop_instances
 documents_ok=true
 if ids=$(LC_ALL=C flatpak documents --columns=id); then
     while IFS= read -r id; do
-        [ -n "$id" ] || continue
+        # Flatpak 1.17+ 在没有文档时向 stdout 打印这句提示，而不是输出空列表
+        case "$id" in ""|"No documents found") continue ;; esac
         flatpak document-unexport --doc-id -- "$id" < /dev/null || documents_ok=false
     done <<EOF
 $ids
@@ -114,7 +115,7 @@ fi
 # 以 per-app-dev-shm 运行过的应用，其 /dev/shm 是宿主机上的 /dev/shm/flatpak-$APP_ID-XXXXXX（内存中，应用可写）。
 # 只处理属于当前用户的真实目录，不跟随符号链接。CLEANUP_SHM_DIR 仅供测试覆盖。
 for shm in "${CLEANUP_SHM_DIR:-/dev/shm}"/flatpak-*.*.*-??????; do
-    case "${shm##*-}" in *[!a-zA-Z0-9]*) continue ;; esac
+    case "${shm##*-}" in *[!a-zA-Z0-9]*) continue ;; ??????) ;; *) continue ;; esac
     [ -d "$shm" ] && [ ! -L "$shm" ] && [ -O "$shm" ] || continue
     find -P "$shm" -type d ! -perm -u=rwx -exec chmod u+rwx -- {} \;
     rm -rf -- "$shm"
@@ -137,7 +138,7 @@ flatpak documents --columns=all || echo "(无法连接文档门户或当前无�
 
 echo ""
 echo ">>> ~/.var/app 目录内容"
-ls -la "$app_data_dir" || echo "目录不存在"
+ls -laH "$app_data_dir" || echo "目录不存在"
 echo "================================="
 echo ""
 

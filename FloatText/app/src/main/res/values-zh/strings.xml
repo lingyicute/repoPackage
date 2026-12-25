@@ -26,7 +26,9 @@
 
     <string name="wl_title">App 白名单</string>
     <string name="wl_desc">仅在选中的 App 中显示文字。</string>
-    <string name="wl_count">已选择 %1$d 个应用</string>
+    <plurals name="wl_count">
+        <item quantity="other">已选择 %1$d 个应用</item>
+    </plurals>
     <string name="wl_choose">选择应用</string>
     <string name="wl_warn">请授予使用情况访问权限，否则白名单开启时文字将不会显示。</string>
     <string name="wl_note">编辑模式下会忽略白名单，方便你在任意界面摆放文字。</string>

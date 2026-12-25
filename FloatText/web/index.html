@@ -551,6 +551,7 @@
     .phone.large { --pw: 222px; --ph: 326px; }
     .phone.landscape.large { --pw: 320px; --ph: 200px; }
     .float-text.ft-main { font-size: 1.08rem; }
+    .float-text.ft-mid { font-size: .875rem; }
     .layer { width: 184px; height: 126px; font-size: .82rem; }
     .palette-wrap { position: static; }
     .palette { right: 4%; top: 64px; width: min(240px, 92vw); }
@@ -1213,7 +1214,7 @@
     // Default layout per slot, in % of the screen (left, top).
     const slots = {
       motto: { 'portrait-small': [10, 17], 'landscape-small': [8, 20], 'portrait-large': [12, 19], 'landscape-large': [10, 22] },
-      todo:  { 'portrait-small': [14, 60], 'landscape-small': [40, 55], 'portrait-large': [16, 56], 'landscape-large': [42, 52] },
+      todo:  { 'portrait-small': [10, 60], 'landscape-small': [40, 55], 'portrait-large': [16, 56], 'landscape-large': [42, 52] },
       video: { 'portrait-small': [30, 60], 'landscape-small': [58, 26], 'portrait-large': [34, 56], 'landscape-large': [62, 24] },
       big:   { 'portrait-small': [18, 38], 'landscape-small': [30, 36], 'portrait-large': [30, 40], 'landscape-large': [52, 30] }
     };
@@ -1221,6 +1222,10 @@
       (el.dataset.orient === 'both' || el.dataset.orient === state.orient) &&
       (el.dataset.screen === 'any' || el.dataset.screen === state.screen);
     const clampPct = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const place = (el, pos) => {
+      el.style.left = pos[0] + '%';
+      el.style.top = pos[1] + '%';
+    };
 
     function applyDemo() {
       demo.dataset.mode = state.mode;
@@ -1232,9 +1237,7 @@
         el.hidden = !show;
         if (!show) return;
         visible += 1;
-        const pos = (slots[el.dataset.id] || {})[slotKey()] || [10, 20];
-        el.style.left = pos[0] + '%';
-        el.style.top = pos[1] + '%';
+        place(el, (slots[el.dataset.id] || {})[slotKey()] || [10, 20]);
       });
       $$('.seg button', demo).forEach(btn => {
         btn.setAttribute('aria-pressed', String(state[btn.dataset.set] === btn.dataset.value));
@@ -1291,6 +1294,8 @@
             Math.round(clampPct(el.offsetLeft / rect.width * 100, 0, 98) * 10) / 10,
             Math.round(clampPct(el.offsetTop / rect.height * 100, 0, 98) * 10) / 10
           ];
+          // Back to percentages, so the text follows the phone when it resizes.
+          place(el, slots[drag.id][slotKey()]);
         }
         el.classList.remove('dragging');
         drag = null;
@@ -1315,8 +1320,7 @@
           Math.round(x / rect.width * 1000) / 10,
           Math.round(y / rect.height * 1000) / 10
         ];
-        el.style.left = x + 'px';
-        el.style.top = y + 'px';
+        place(el, slots[el.dataset.id][slotKey()]);
       });
     });
 

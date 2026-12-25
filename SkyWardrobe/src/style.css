@@ -244,6 +244,8 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   color: rgba(232,226,208,.5); font-size: 10px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* 色值比滑块读数长，用掉色块右侧的空位 */
+.light-row input[type="color"] + .light-val { flex: 1; }
 .light-actions {
   display: flex; gap: 6px; margin-top: 10px;
 }
@@ -300,7 +302,7 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
 .cat-bar {
   display: flex; align-items: center;
   gap: 5px;
-  padding: 4px 10px 8px;
+  padding: 5px 10px 8px;
   overflow-x: auto;
   flex: 0 0 auto;
   scrollbar-width: thin;
@@ -580,7 +582,7 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   -webkit-backdrop-filter: blur(8px) saturate(1.25);
 }
 .stage--portrait .wardrobe-head { padding: 8px 10px 6px; }
-.stage--portrait .cat-bar { padding: 2px 8px 6px; }
+.stage--portrait .cat-bar { padding: 5px 8px 6px; }
 .stage--portrait .search { padding: 2px 8px 6px; }
 .stage--portrait .worn-wrap { max-height: 84px; }
 .stage--portrait .wardrobe.is-hidden {
@@ -619,7 +621,7 @@ button:focus-visible { outline: 2px solid rgba(224,195,157,.65); outline-offset:
   .wardrobe.is-hidden { transform: translateY(calc(100% + 24px)); }
   .wardrobe-head { padding: 8px 10px 6px; }
   .hide-panel-btn { display: inline-flex; }
-  .cat-bar { padding: 2px 8px 6px; }
+  .cat-bar { padding: 5px 8px 6px; }
   .search { padding: 2px 8px 6px; }
   .item-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 5px; min-height: min(96px, 20dvh); }
   .worn-wrap { max-height: min(96px, 18dvh); }

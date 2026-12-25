@@ -50,6 +50,9 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
   const materialOf = new Map();
   const ordered = [];
   let vertexCount = 0, indexCount = 0;
+  // MMD 按材质顺序绘制：镂空和半透明排在不透明之后，否则会挡掉后画的部件。同类按穿搭层次，与换装先后无关。
+  const layer = ({ mat }) => (mat.transparent ? 2 : mat.alphaTest > 0 ? 1 : 0);
+  parts.sort((a, b) => layer(a) - layer(b) || a.mesh.renderOrder - b.mesh.renderOrder);
   for (const { mesh, mat: m, png } of parts) {
     let file = null;
     if (png) {
@@ -150,7 +153,7 @@ export async function exportPMX({ meshes, animInfo, liftY = 0 }) {
     w.str(m.name); w.str(m.name);
     m.color.forEach(w.f32); w.f32(m.alpha);
     w.f32(0); w.f32(0); w.f32(0); w.f32(32);   // 高光色 + 高光强度
-    w.f32(0.5); w.f32(0.5); w.f32(0.5);         // 环境色
+    m.color.forEach((c) => w.f32(c * 0.5));     // 环境色随漫反射，固定灰色会冲淡染色
     w.u8(1);                                    // 双面
     [0, 0, 0, 1, 1].forEach(w.f32);             // 描边色 + 描边粗细
     w.u32(m.file ? texNames.indexOf(m.file) : 0xffffffff);

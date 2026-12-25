@@ -256,7 +256,13 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
   return {
     renderer, scene, camera, controls, invalidate, setLighting, animatedMaterials,
     set tick(fn) { tick = fn; },
-    setGlow(on) { if (on !== wantGlow) { wantGlow = on; invalidate(); } },
+    setGlow(on) {
+      if (on === wantGlow) return;
+      wantGlow = on;
+      // 全屏 MSAA 浮点缓冲很占显存，没有发光部件时不留着。
+      if (!on) { bloom?.dispose(); bloom = null; }
+      invalidate();
+    },
     setSpin(on) { controls.autoRotate = on; invalidate(); },
     resetCamera() {
       const damp = controls.enableDamping, spin = controls.autoRotate;

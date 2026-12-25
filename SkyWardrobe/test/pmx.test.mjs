@@ -117,3 +117,31 @@ test('PMX 只镜像 x，保持左右和正面朝向', async (t) => {
   const { data, first } = await model(t, [3], [15, 30, 45]);
   assert.deepEqual([0, 4, 8].map((o) => data.readFloatLE(first + o)), [-1, 2, 3]);
 });
+
+test('PMX 材质按不透明、镂空、半透明排列，与换装先后无关', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ bones: [{ name: 'M_hip', parent: -1, ibm: new Matrix4().elements }] }));
+  let blob;
+  t.mock.method(URL, 'createObjectURL', (data) => { blob = data; return 'blob:test'; });
+  t.mock.method(globalThis, 'setTimeout', () => {});
+  // 红色分量标记部件；传入顺序模拟先穿斗篷、后换身体。
+  const meshes = [[0.1, true, 0, 7], [0.2, false, 0.5, 0], [0.3, false, 0, 8], [0.4, false, 0, 2]]
+    .map(([red, transparent, alphaTest, renderOrder]) => {
+      const geometry = new BufferGeometry();
+      geometry.setAttribute('position', new BufferAttribute(new Float32Array(9), 3));
+      geometry.setIndex([0, 1, 2]);
+      return { geometry, renderOrder, position: new Vector3(), material: { transparent, uniforms: {
+        uTex: { value: null }, uTint: { value: new Vector3(red, 0, 0) }, uOpacity: { value: 1 }, uAlphaTest: { value: alphaTest },
+      } } };
+    });
+  await exportPMX({ meshes, animInfo: { rig: 'rig.json' } });
+  const zip = Buffer.from(await blob.arrayBuffer());
+  const reds = [0.4, 0.3, 0.2, 0.1].map((red) => {
+    const bytes = Buffer.alloc(16);
+    [red, 0, 0, 1].forEach((v, i) => bytes.writeFloatLE(v, i * 4));
+    return zip.indexOf(bytes);
+  });
+  assert.ok(reds.every((at, i) => at > 0 && (!i || at > reds[i - 1])), String(reds));
+  // 漫反射 16 字节、高光 16 字节之后是环境色。
+  assert.equal(zip.readFloatLE(reds[0] + 32), Math.fround(Math.fround(0.4) * 0.5));
+  assert.equal(zip.readFloatLE(reds[0] + 36), 0);
+});

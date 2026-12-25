@@ -3663,6 +3663,14 @@ def split_bilingual(s: str) -> tuple[str, str]:
     return left, right
 
 
+def _error_halves(e) -> tuple[str, str]:
+    """(en, zh) of an exception quoted inside another bilingual message."""
+    msg = e.code if isinstance(e, SystemExit) else e
+    if isinstance(msg, BiText):
+        return msg.en, msg.zh
+    return str(msg), str(msg)
+
+
 def _why_for_lang(w: str, lang: str) -> str:
     """Render one classify_change() `why` entry in a single language."""
     s = str(w)
@@ -4698,9 +4706,10 @@ def list_tags(reg: Registry, max_pages: int = TAG_LIST_MAX_PAGES) -> list:
                 if attempt == TAG_LIST_RETRIES - 1:
                     # silent truncation here would quietly shorten the build history
                     # and can make `check` pick a wrong baseline, so say so loudly
+                    err_en, err_zh = _error_halves(e)
                     out.warn(T(f"tag list stopped after {attempt + 1} tries at page "
-                          f"{pages_done + 1} ({e}) - history may be incomplete",
-                          f"tag 列表在第 {pages_done + 1} 页重试 {attempt + 1} 次后中止（{e}）"
+                          f"{pages_done + 1} ({err_en}) - history may be incomplete",
+                          f"tag 列表在第 {pages_done + 1} 页重试 {attempt + 1} 次后中止（{err_zh}）"
                           f"——历史记录可能不完整"))
                 else:
                     time.sleep(1.5 * (attempt + 1))
@@ -4747,6 +4756,12 @@ def list_tags(reg: Registry, max_pages: int = TAG_LIST_MAX_PAGES) -> list:
               f"tag 列表在第 {max_pages} 页（共 {len(out)} 个 tag）处被截断——"
               f"可能缺少最新的 tag，历史记录可能不完整"))
     return out
+
+
+class _History(list):
+    """Build records plus whether the signature-tag window cut the walk short."""
+
+    window_cut = False
 
 
 def build_history(reg: Registry, scan: int = 12, days: int = 7,
@@ -4913,7 +4928,8 @@ def build_history(reg: Registry, scan: int = 12, days: int = 7,
             f"is normal and is not counted here)",
             f"遍历历史时有 {len(probe_failures)} 个构建引用无法解析：{shown}{more}"
             f"——此列表可能不完整（悬空的 .sig 标签是正常的，未计入）"))
-    out = sorted(recs.values(), key=lambda r: _image_order(r["image"]), reverse=True)
+    out = _History(sorted(recs.values(), key=lambda r: _image_order(r["image"]), reverse=True))
+    out.window_cut = len(recs) < scan and len(sig_pool) > sig_window
     for i, r in enumerate(out):
         if i + 1 < len(out):
             prev = out[i + 1]
@@ -5922,12 +5938,13 @@ def cmd_check(args):
             # RegistryError is a SystemExit, so a bare `except Exception` let it
             # through: a registry hiccup in this optional scan ended the whole run
             # instead of falling back the way the note below promises.
-            log(T(f"  ! history scan failed: {clip_text(e, 80)}",
-                  f"  ！历史扫描失败：{clip_text(e, 80, lang='zh')}"))
+            err_en, err_zh = _error_halves(e)
+            log(T(f"  ! history scan failed: {clip_text(err_en, 80)}",
+                  f"  ！历史扫描失败：{clip_text(err_zh, 80, lang='zh')}"))
             hist_warnings.append(T(
-                f"the build history could not be scanned ({clip_text(e, 60)}), so the baseline "
+                f"the build history could not be scanned ({clip_text(err_en, 60)}), so the baseline "
                 f"was chosen from the state file / dated tags only",
-                f"无法扫描构建历史（{clip_text(e, 60, lang='zh')}），"
+                f"无法扫描构建历史（{clip_text(err_zh, 60, lang='zh')}），"
                 f"因此基线只能取自状态文件 / 日期标签"))
 
     ref_a, label_a = args.a, args.a
@@ -6172,7 +6189,8 @@ def cmd_check(args):
             uniq.append(r)
         if uniq:
             # --scan can stop short of the last look: the count is then a floor
-            reached = len(hist) < args.scan or any(
+            # Fewer rows than --scan prove nothing if the tag window ran out first.
+            reached = (len(hist) < args.scan and not getattr(hist, "window_cut", False)) or any(
                 (r.get("platform_digest") or r["digest"]) == state_dig
                 or "" < _image_order(r.get("image") or r) <= seen_ord for r in hist)
             floor_en, floor_zh = ("", "") if reached else ("at least ", "至少 ")
