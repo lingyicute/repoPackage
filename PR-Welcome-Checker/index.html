@@ -200,7 +200,6 @@ select.field{padding-right:8px;background:var(--surface)}
   .grouptools .btn{padding:0 8px}
   .profile{margin-top:20px}
   .sync{padding:12px 12px 16px}
-  .sync .btn{width:100%}
   select.field{flex:1}
 }
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
@@ -833,7 +832,7 @@ function render(){
   const a = analyze(d), m = a.merged.length, c = a.closed, done = m + c;
   const rate = done ? m / done : null;
   const durs = a.merged.map(p => p.dur);
-  const verdict = done < 10 ? '样本较少，仅供参考' : rate >= .7 ? '很欢迎外部贡献' : rate >= .4 ? '欢迎度一般' : '合并较谨慎';
+  const verdict = done < 10 ? '样本较少，仅供参考' : rate >= .5 ? '很欢迎外部贡献' : rate >= .3 ? '欢迎度一般' : '合并较谨慎';
   const partial = !d.done;
   const kpi = (title, value, note, cls) => '<div class="kpi ' + (cls || '') + '"><small>' + title + '</small><b>' + value + '</b><span>' + note + '</span></div>';
   $('#kpis').innerHTML =
