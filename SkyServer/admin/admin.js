@@ -116,20 +116,27 @@
   // ---------- State ----------
   let state = { users: [], friends: [] };
   let stateSig = '';
-  let stateBusy = false;
+  let stateLoad = null;
+  let stateAgain = false;
   const userById = id => state.users.find(u => u.id === id);
 
-  async function loadState () {
-    if (stateBusy) return;
-    stateBusy = true;
-    try {
-      const next = await api('GET', 'state');
-      const sig = JSON.stringify(next);
-      if (sig === stateSig) return;
-      stateSig = sig;
-      state = { users: next.users || [], friends: next.friends || [] };
-      renderState();
-    } finally { stateBusy = false; }
+  function loadState () {
+    // A request already in flight may predate the change just made: fetch once more after it.
+    if (stateLoad) { stateAgain = true; return stateLoad; }
+    stateLoad = (async () => {
+      try {
+        do {
+          stateAgain = false;
+          const next = await api('GET', 'state');
+          const sig = JSON.stringify(next);
+          if (sig === stateSig) continue;
+          stateSig = sig;
+          state = { users: next.users || [], friends: next.friends || [] };
+          renderState();
+        } while (stateAgain);
+      } finally { stateLoad = null; }
+    })();
+    return stateLoad;
   }
 
   function chip (text, cls) { return h('span', { class: 'chip' + (cls ? ' ' + cls : '') }, text); }

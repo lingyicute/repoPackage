@@ -12,6 +12,7 @@ export class Player {
     this.netVersion = netVersion
     this.levelHash = levelHash
     this.lvSeq = 0 // Connect clears this counter, JoinGame does not carry it.
+    this.levelUpdated = false // the counter wraps, so 0 alone does not mean "no LevelUpdate yet"
     this.gameKey = null
     this.outbox = []
     this.playerReader = new SnapshotReader({ maxDataLength: PLAYER_STATE_MAX_BYTES })
@@ -30,6 +31,7 @@ export class Player {
   changeLevel (levelId, netVersion = this.netVersion, levelChangeCount = undefined) {
     if (levelId !== this.levelId) this.levelHash = undefined
     this.levelId = levelId
+    this.levelUpdated = true
     this.lvSeq = Number.isFinite(levelChangeCount) ? (levelChangeCount & 0xff) : ((this.lvSeq + 1) & 0xff)
     this.netVersion = netVersion
   }

@@ -363,6 +363,15 @@ const MULBERRY = Core.mulberry32.toString();
     c.parentElement.classList.add('deal');
     return getComputedStyle(c).animationDelay;
   }), '0s', '减弱动态效果时不应逐格延迟');
+  for (const id of ['menu', 'palette']) {
+    await page.click(`#${id}Btn`);
+    assert.equal(await page.locator(`#${id}Pop button:focus`).count(), 1, '减弱动态效果时浮层应获得焦点');
+    await page.keyboard.press('Escape');
+  }
+  await page.click('#menuBtn');
+  await page.click('[data-act="help"]');
+  assert.equal(await page.locator('#dActions button:focus').count(), 1, '减弱动态效果时对话框应获得焦点');
+  await page.keyboard.press('Escape');
   await page.emulateMedia({ reducedMotion: null });
 
   // 从对话框内拖到遮罩上松手不应关闭；直接点遮罩仍然关闭

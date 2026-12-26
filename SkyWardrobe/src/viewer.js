@@ -107,6 +107,8 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
     renderer.setDrawingBufferSize(w, h, ratio);
     bloom?.resize();
     invalidate();
+    // 改尺寸会清空画布。ResizeObserver 排在本帧 rAF 之后，不当场补画就会闪一帧空白。
+    if (!contextLost) render();
   }
 
   function schedule() {
@@ -156,11 +158,7 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
     }
 
     if (dirty) {
-      for (const m of animatedMaterials) {
-        if (m.uniforms.uTime.value !== appliedFxTime) m.uniforms.uTime.value = appliedFxTime;
-      }
-      dirty = false;
-      draw();
+      render();
       fpsFrames++;
     }
 
@@ -187,6 +185,14 @@ export function createViewer(canvas, container, { onFps, onContextRestored, onQu
       slowFrames = 0;
       onFps?.(null); // 休眠
     }
+  }
+
+  function render() {
+    for (const m of animatedMaterials) {
+      if (m.uniforms.uTime.value !== appliedFxTime) m.uniforms.uTime.value = appliedFxTime;
+    }
+    dirty = false;
+    draw();
   }
 
   function draw() {

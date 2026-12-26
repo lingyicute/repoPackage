@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
@@ -308,6 +308,10 @@ test('default old account: CandleSpace (Home) default, all maps, persisted userd
   assert.equal(st2.length, 3); assert.equal(st2.find(x => x.type === 'highest_flight_altitude').value, 15.25)
   const stg = (await call('/account/get_achievement_stats', { headers: as })).json.achievement_stats
   assert.equal(stg.length, 3); assert.equal(stg.find(x => x.type === 'highest_flight_altitude').value, 15.25)
+  const later = Date.now() + 60_000, clock = mock.method(Date, 'now', () => later)
+  const same = (await call('/account/set_achievement_stats', { headers: as, body: { achievement_stats: stg.map(({ type, value }) => ({ type, value })) } })).json.achievement_stats
+  clock.mock.restore()
+  assert.deepEqual(same, stg)
 
   // forge rates: 9 entries, ack only wax and persist
   const fr = (await call('/account/get_forge_rates', { headers: as })).json.forge_rates

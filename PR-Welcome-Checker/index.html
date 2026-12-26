@@ -9,6 +9,7 @@
 <meta name="description" content="检查 GitHub 仓库对外部贡献者 PR 的合并比例与审查周期。">
 <style>
 :root{
+  color-scheme:light;
   --h:265;
   --primary:hsl(var(--h) 45% 40%);
   --on-primary:#fff;
@@ -34,6 +35,7 @@
   font-family:"Roboto","Google Sans","Segoe UI","PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
 }
 :root[data-theme="dark"]{
+  color-scheme:dark;
   --primary:hsl(var(--h) 90% 82%);
   --on-primary:hsl(var(--h) 55% 20%);
   --primary-container:hsl(var(--h) 40% 28%);
@@ -177,7 +179,7 @@ select.field{padding-right:8px;background:var(--surface)}
 .tf .icon-btn{position:absolute;right:2px;top:4px;width:48px;height:48px}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .swatches{display:flex;gap:10px;flex-wrap:wrap}
-.sw{width:40px;height:40px;border-radius:50%;border:3px solid transparent;cursor:pointer;padding:0;outline-offset:2px}
+.sw{position:relative;overflow:hidden;width:40px;height:40px;border-radius:50%;border:3px solid transparent;cursor:pointer;padding:0;outline-offset:2px}
 .sw[aria-pressed="true"]{border-color:var(--on-surface)}
 .status{font-size:13px;margin-top:10px;padding:10px 12px;border-radius:var(--r-m);background:var(--surface-chh);display:none;word-break:break-word;white-space:pre-wrap;line-height:1.5}
 .status.on{display:block}
@@ -190,7 +192,7 @@ select.field{padding-right:8px;background:var(--surface)}
 @media (max-width:600px){
   main{padding:12px 12px 24px}
   .token-badge{display:none}
-  .btn.search-btn span{display:none}
+  .btn.search-btn>span:first-child{display:none}
   .btn.search-btn{padding:0 16px}
   .btn.search-btn .go-ico{display:block}
   .stats{width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(68px,1fr))}.stat{min-width:0;padding:8px 4px}
@@ -289,7 +291,7 @@ td a{color:var(--primary);text-decoration:none}
     </form>
     <div class="opts">
       <label class="sel">时间范围
-        <select class="field" id="range">
+        <select class="field" id="range" autocomplete="off">
           <option value="3">近 3 个月</option>
           <option value="12" selected>近 1 年</option>
           <option value="36">近 3 年</option>
@@ -297,13 +299,13 @@ td a{color:var(--primary);text-decoration:none}
         </select>
       </label>
       <label class="sel">外部判定
-        <select class="field" id="method">
+        <select class="field" id="method" autocomplete="off">
           <option value="smart" selected>智能判定（推荐）</option>
           <option value="head">仅看 PR 源仓库</option>
           <option value="assoc">仅看作者身份</option>
         </select>
       </label>
-      <label><input type="checkbox" id="bots"> 计入机器人</label>
+      <label><input type="checkbox" id="bots" autocomplete="off"> 计入机器人</label>
     </div>
     <div class="examples" id="examples">
       <button type="button" class="chip">lingyicute/StarryPass</button>
@@ -430,7 +432,8 @@ function snack(msg){
   const el = $('#snack'); el.textContent = msg; el.classList.add('on');
   clearTimeout(snack.t); snack.t = setTimeout(() => el.classList.remove('on'), 3200);
 }
-function authToken(){ return state.mode === 'custom' && state.custom ? state.custom : BUILTIN_TOKEN; }
+function usingCustom(){ return state.mode === 'custom' && !!state.custom; }
+function authToken(){ return usingCustom() ? state.custom : BUILTIN_TOKEN; }
 
 /* ---- GitHub API：先用裸请求，额度用光后才用 Token ---- */
 const BASE_HEADERS = {'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
@@ -521,7 +524,7 @@ function explain(err){
     const w = retryAfter(err);
     return '触发 GitHub 速率限制，约 ' + (w > 90 ? Math.ceil(w / 60) + ' 分钟' : w + ' 秒') + '后重试。可在菜单中使用自己的 Token';
   }
-  if (err.status === 401) return state.mode === 'custom' ? '自定义 Token 无效或已过期，请在菜单中检查' : 'Token 无效 (401)';
+  if (err.status === 401) return usingCustom() ? '自定义 Token 无效或已过期，请在菜单中检查' : 'Token 无效 (401)';
   if (err.status === 404) return '找不到该仓库（不存在、拼写有误，或是私有仓库）';
   if (err instanceof TypeError) return '网络错误，无法连接到 GitHub';
   return 'GitHub 返回错误：' + err.message;
@@ -540,8 +543,9 @@ function parseRepo(input){
 }
 function rangeStart(months){
   if (!months) return 0;
-  const d = new Date();
-  d.setMonth(d.getMonth() - months);
+  const d = new Date(), day = d.getDate();
+  d.setMonth(d.getMonth() - months, 1);
+  d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
   return d.getTime();
 }
 function compact(p){
@@ -590,7 +594,7 @@ async function load(d){
   const alive = () => d === state.data && !signal.aborted;
   setLoading(true);
   setSync('load', d);
-  // 限流（短等待）和网络抖动时自动重试
+  // 限流（短等待）、网络抖动和服务端错误时自动重试
   const request = async path => {
     for (let attempt = 0; ; attempt++) {
       try { return await gh(path, {signal}); }
@@ -605,7 +609,7 @@ async function load(d){
           }
           continue;
         }
-        if (err instanceof TypeError && attempt < 2) { await new Promise(r => setTimeout(r, 1500)); continue; }
+        if ((err instanceof TypeError || err.status >= 500) && attempt < 2) { await new Promise(r => setTimeout(r, 1500)); continue; }
         throw err;
       }
     }
@@ -732,11 +736,11 @@ function analyze(d){
 const GRAN = {week: '周', month: '月', quarter: '季度', year: '年'};
 function bucketStart(t, g){
   const d = new Date(t);
-  d.setHours(0, 0, 0, 0);
   if (g === 'week') d.setDate(d.getDate() - (d.getDay() + 6) % 7);
   else if (g === 'month') d.setDate(1);
   else if (g === 'quarter') d.setMonth(d.getMonth() - d.getMonth() % 3, 1);
   else d.setMonth(0, 1);
+  d.setHours(0, 0, 0, 0);
   return d;
 }
 function bucketNext(d, g){
@@ -745,7 +749,7 @@ function bucketNext(d, g){
   else if (g === 'month') n.setMonth(n.getMonth() + 1);
   else if (g === 'quarter') n.setMonth(n.getMonth() + 3);
   else n.setFullYear(n.getFullYear() + 1);
-  return n;
+  return bucketStart(n, g);
 }
 function bucketLabel(d, g){
   const y = d.getFullYear(), m = d.getMonth() + 1;
@@ -790,6 +794,7 @@ function trend(a){
 
 /* ---- 渲染 ---- */
 function renderShell(d){
+  current = null;
   const i = d.info;
   $('#out').innerHTML =
     '<div class="profile"><img src="' + esc(i.owner.avatar_url) + '&s=128" alt="" width="64" height="64">' +
@@ -880,6 +885,7 @@ function renderLine(){
   const el = $('#line');
   if (!el || !current) return;
   const B = current.buckets;
+  const focused = !!el.firstChild && el.firstChild === document.activeElement;
   if (!B.length) { el.innerHTML = '<p class="center">没有已合并的外部 PR，无法绘制趋势</p>'; return; }
   const keys = ['mean', 'median'].filter(k => state.series[k]);
   const max = Math.max(...B.flatMap(b => keys.map(k => b[k] || 0)));
@@ -917,10 +923,12 @@ function renderLine(){
   svg += '<line class="cursor" y1="' + T + '" y2="' + (H - Bm) + '" visibility="hidden"/>';
   el.innerHTML = '<svg class="hit" viewBox="0 0 ' + W + ' ' + H + '" tabindex="0" role="img" aria-label="审查周期趋势折线图，可用左右方向键查看各期数值，完整数据见下方分期明细">' + svg + '</svg><div class="tooltip" hidden></div>';
   const s = el.firstChild, tip = el.lastChild, cur = s.querySelector('.cursor');
-  let idx = B.length - 1;
+  let idx = focused ? B.findIndex(b => b.date.getTime() === +el.dataset.at) : -1;
+  if (idx < 0) idx = B.length - 1;
   const show = i => {
     idx = Math.max(0, Math.min(B.length - 1, i));
     const b = B[idx];
+    el.dataset.at = b.date.getTime();
     cur.setAttribute('x1', x(idx)); cur.setAttribute('x2', x(idx)); cur.setAttribute('visibility', 'visible');
     tip.innerHTML = '<b>' + esc(periodName(b, current.g)) + (b.partial ? '（不完整）' : '') + '</b><br>' +
       (b.n ? '平均 ' + fmtDur(b.mean) + '<br>中位数 ' + fmtDur(b.median) + '<br>合并 ' + b.n + ' 个' : '无合并记录');
@@ -940,6 +948,7 @@ function renderLine(){
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault(); show(idx + (e.key === 'ArrowLeft' ? -1 : 1));
   };
+  if (focused) s.focus({preventScroll: true});
 }
 function periodName(b, g){
   const y = b.date.getFullYear();
@@ -989,13 +998,13 @@ function syncTokenUI(){
       badge.textContent = '裸请求' + (remTxt ? '（IP: ' + remTxt + '）' : '（免 Token）');
       badge.title = '当前使用当前 IP 裸请求（免 Token）。额度用尽后自动使用 Token。';
     } else {
-      const tokName = state.mode === 'custom' ? '自定义' : '内置';
+      const tokName = usingCustom() ? '自定义' : '内置';
       badge.textContent = 'Token：' + tokName;
       badge.title = '正在使用 ' + tokName + ' Token';
     }
   }
 
-  const tokLabel = state.mode === 'custom' ? '自定义 Token' : '内置 Token';
+  const tokLabel = usingCustom() ? '自定义 Token' : '内置 Token';
   const builtinHint = $('#builtinHint');
   if (builtinHint) {
     if (state.useBare) {
@@ -1121,7 +1130,7 @@ $('#rateBtn').onclick = async () => {
     }
 
     if (tokRes.status === 'fulfilled' && tokRes.value) {
-      const tokLabel = state.mode === 'custom' ? '我的 Token' : '内置 Token';
+      const tokLabel = usingCustom() ? '我的 Token' : '内置 Token';
       lines.push('【' + tokLabel + ' 额度】\n' + fmtRate(tokRes.value));
     } else {
       lines.push('【Token 额度】\n查询失败');
@@ -1153,9 +1162,17 @@ $('#range').onchange = e => {
   store.set('range', state.months);
   const d = state.data;
   if (!d) return;
-  // 已读取的数据覆盖新范围时直接重算，否则重新读取
-  const covered = d.done && (!d.months || (state.months && state.months <= d.months));
-  if (covered) render(); else start(d.name);
+  // 缩小范围时沿用已读取的数据，否则重新读取
+  const narrower = !!d.months && !!state.months && state.months <= d.months;
+  if (d.done && (!d.months || narrower)) render();
+  else if (narrower && d.pages) {
+    d.months = state.months;
+    d.start = rangeStart(d.months);
+    if (d.oldest < d.start) d.next = null;
+    render();
+    load(d); // 已停止或出错时接着读，读取中则无操作
+  }
+  else start(d.name);
 };
 $('#method').onchange = e => { state.method = e.target.value; render(); };
 $('#bots').onchange = e => { state.bots = e.target.checked; render(); };

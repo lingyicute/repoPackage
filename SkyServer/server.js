@@ -341,7 +341,8 @@ const ROUTES = {
       const type = typeof item?.type === 'string' ? item.type.slice(0, 128) : '', value = item?.value
       if (!type || typeof value !== 'number' || !Number.isFinite(value)) continue
       const e = list.find(x => x.type === type)
-      if (e) { e.value = value; e.update = now; changed = true }
+      // A new stamp alone would cost an fsync, which stalls the room relay.
+      if (e) { if (e.value !== value) { e.value = value; e.update = now; changed = true } }
       else if (list.length < 1000) { list.push({ type, value, update: now }); changed = true }
     }
     if (changed) save()

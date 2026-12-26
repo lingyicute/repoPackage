@@ -29,6 +29,8 @@ CACHE = HERE / '.cache'
 NEBULOVE_URL = 'https://raw.githubusercontent.com/lingyicute/Nebulove/main/Nebulove.woff2'
 EMOJI_URL = 'https://raw.githubusercontent.com/lingyicute/Yomi-Android/main/assets/Yomi-UI-Emoji.ttf'
 BLOCK_RE = re.compile(r'<style>\s*/\*\s*INLINE_FONTS\s*\*/.*?</style>', re.S)
+# HTML / CSS / JS 注释；行尾注释不含引号才剔除，避免误删字符串里的 //
+COMMENT_RE = re.compile(r'<!--.*?-->|/\*.*?\*/|(?<!\S)//[^\n\'"`]*$', re.S | re.M)
 PUNCT = '：，。！？；‘’“”（）【】—…·《》×＝÷＋－、'
 
 
@@ -65,9 +67,9 @@ def b64(path):
     return base64.b64encode(path.read_bytes()).decode('ascii')
 
 
-def strip_fonts(html):
-    """统计字符时忽略已内嵌的 base64 字体块。"""
-    return BLOCK_RE.sub('', html)
+def visible_source(html):
+    """统计字符时忽略已内嵌的 base64 字体块和不会渲染的注释。"""
+    return COMMENT_RE.sub('', BLOCK_RE.sub('', html))
 
 
 def is_emoji(ch):
@@ -86,7 +88,7 @@ def main():
     html = args.index.read_text(encoding='utf-8')
     if not BLOCK_RE.search(html):
         raise SystemExit(f'错误：{args.index} 中找不到 /* INLINE_FONTS */ 样式块')
-    page = strip_fonts(html)
+    page = visible_source(html)
 
     chars = {c for c in page if not is_emoji(c)}
     chars.update(chr(c) for c in range(32, 127))

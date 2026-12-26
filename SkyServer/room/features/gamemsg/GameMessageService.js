@@ -70,7 +70,7 @@ export class GameMessageService {
     if (!source) return
     // Once LevelUpdate establishes the epoch, a delayed GameMsg must not
     // roll it back or release state under the wrong recipient key.
-    if (source.lvSeq && packet.key !== source.lvSeq) return
+    if (source.levelUpdated && packet.key !== source.lvSeq) return
     this.setGameKey(source, packet.key)
 
     switch (packet.type) {
@@ -154,7 +154,7 @@ export class GameMessageService {
   requestAvatars (target, ack) {
     // Bytes 0..1 are snapshot sequences, NOT Avatar confirmations. Only the
     // WSS adapter appends netIds after a remote Avatar has been reset.
-    if (!target.lvSeq || ack.length <= 2 || ack.length > 2 + 7) return
+    if (!target.levelUpdated || ack.length <= 2 || ack.length > 2 + 7) return
     const requested = ack.subarray(2)
     const now = this.now()
     for (const source of this.players.listInLevel(target.levelId)) {
