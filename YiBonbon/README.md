@@ -8,7 +8,7 @@
 <h1 align="center">YiBonbon</h1>
 <h3 align="center">寻糖 — a logic puzzle where every candy can be deduced.</h3>
 
-<p align="center">A clean, lightweight, and privacy-first candy-hunting puzzle, crafted with Material You and modern web engineering.</p>
+<p align="center">A clean, lightweight, and privacy-first logic puzzle, crafted with Material You and modern web engineering.</p>
 <p align="center">Made with ❤️ by <a href="https://github.com/lingyicute">lingyicute</a>.</p>
 <br>
 <br>
