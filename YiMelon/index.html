@@ -569,7 +569,7 @@
       }
       function saveGame() {
         // 竞速模式不做中途存档；结束的对局不保留。
-        if (!state || isRace() || state.over) return store(STORAGE.game, null);
+        if (!state || isRace() || state.over) return store(STORAGE.game, state?.next ?? null);
         store(STORAGE.game, state);
       }
       function isValidSave(s) {
@@ -599,6 +599,7 @@
       function started() { return state && !state.over && (state.elapsed > 0 || state.cleared > 0 || state.tray.length > 0); }
       function hasProgress() { return state && !state.over && (started() || (isEndless() && state.level > 1)); }
       function requestStart(mode) {
+        if (state.next) return; // 下一关交接中
         const go = () => { closeModal(); mount(newState(mode)); };
         if (!hasProgress()) return go();
         openModal('🤔', '放弃当前对局？',
@@ -647,28 +648,26 @@
         els.tray.replaceChildren(...Array.from({ length: slots }, () => Object.assign(document.createElement('div'), { className: 'slot' })));
         layoutTray();
       }
-      function placeInSlot(node, index) {
-        const slot = els.tray.children[index];
-        if (!slot) return;
-        Object.assign(node.style, {
-          left: `${slot.offsetLeft}px`, top: `${slot.offsetTop}px`,
-          width: `${slot.offsetWidth}px`, height: `${slot.offsetHeight}px`,
-          fontSize: `${slot.offsetWidth * .76}px`
-        });
-      }
       function layoutTray() {
+        // 先取完全部位置再改动，避免多次重排。
+        const boxes = state.tray.map((_, i) => {
+          const slot = els.tray.children[i];
+          return { left: slot.offsetLeft, top: slot.offsetTop, width: slot.offsetWidth, height: slot.offsetHeight };
+        });
         state.tray.forEach((item, i) => {
           let node = trayEls.get(item.id);
-          if (!node) {
+          const fresh = !node;
+          if (fresh) {
             node = document.createElement('div');
             node.className = 'tray-item';
             node.append(emoji(FRUITS[item.t][0]));
             node.setAttribute('role', 'img');
             node.setAttribute('aria-label', FRUITS[item.t][1]);
             trayEls.set(item.id, node);
-            placeInSlot(node, i);
-            els.tray.append(node);
-          } else placeInSlot(node, i);
+          }
+          const { left, top, width, height } = boxes[i];
+          Object.assign(node.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, fontSize: `${width * .76}px` });
+          if (fresh) els.tray.append(node);
         });
       }
       function renderTimer() {
@@ -817,6 +816,8 @@
         const [fruit] = state.tray.splice(at, 1);
         state.fruits.push(fruit);
         state.last = null;
+        // 飞行时间相同：最后一个飞行中的水果就是被撤销的。
+        [...document.querySelectorAll('.flyer')].at(-1)?.remove();
         trayEls.get(fruit.id)?.remove();
         trayEls.delete(fruit.id);
         els.pile.append(makeFruit(fruit));
@@ -836,6 +837,8 @@
         let isRecord = false;
         // 无尽模式的纪录在每次过关时提交；失败不改变已通过的关数。
         if (mode === 'race' || won) isRecord = submitRecord();
+        // 立即备好下一关，刷新页面也能接着玩。
+        if (mode === 'endless' && won) state.next = newState(mode, state.level + 1, state.elapsed);
         const banner = isRecord ? `<p class="record-banner">${emojiHTML('🎉')} 新纪录!</p>` : '';
         const snapshot = { level: state.level, elapsed: state.elapsed, cleared: state.cleared, total: state.total };
 
@@ -849,8 +852,7 @@
               [['再来一局', 'filled', () => { closeModal(); mount(newState('race')); }]]);
           } else if (mode === 'endless' && won) {
             const next = snapshot.level + 1;
-            // 立即备好下一关，刷新页面也能接着玩。
-            mount(newState('endless', next, snapshot.elapsed));
+            mount(state.next);
             openModal('🍉', `第 ${snapshot.level} 关完成`, `下一关：${CONFIGS[levelDifficulty(next)].label}`,
               `<div class="result"><span>累计用时</span><strong>${formatTime(snapshot.elapsed)}</strong></div>${banner}`,
               [['进入下一关', 'filled', closeModal]]);
@@ -895,7 +897,8 @@
       function openModal(icon, title, lead, body, actions) {
         tick();
         closePopovers();
-        if (els.modalLayer.hidden) lastFocus = document.activeElement;
+        // 从菜单打开时，记下菜单的开关。
+        if (els.modalLayer.hidden) lastFocus = document.activeElement.closest('.popover')?.previousElementSibling ?? document.activeElement;
         els.modal.innerHTML = `<div class="modal-icon" aria-hidden="true">${emojiHTML(icon)}</div><h2 id="modalTitle">${title}</h2><p class="modal-lead">${lead}</p>${body}<div class="modal-actions"></div>`;
         const bar = els.modal.querySelector('.modal-actions');
         for (const [label, style, action] of actions) {
@@ -973,7 +976,7 @@
         if (!prefs.sound) return;
         try {
           audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-          if (audio.state === 'suspended') audio.resume();
+          if (audio.state !== 'running') audio.resume();
           const at = audio.currentTime + delay;
           const osc = audio.createOscillator(), gain = audio.createGain();
           osc.type = type;
@@ -1047,6 +1050,7 @@
       $('clearItem').addEventListener('click', confirmClear);
       document.addEventListener('pointerdown', e => { if (!e.target.closest('.popover-wrap')) closePopovers(); });
       document.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.repeat) return e.preventDefault();
         if (e.key === 'Escape') { closePopovers(); closeModal(); return; }
         if (e.key === 'Tab' && !els.modalLayer.hidden) {
           const list = [...els.modal.querySelectorAll('button')], edge = e.shiftKey ? list[0] : list.at(-1);
@@ -1065,6 +1069,11 @@
         } else lastTick = performance.now();
       });
       window.addEventListener('pagehide', saveGame);
+      window.addEventListener('storage', e => {
+        if (e.key !== STORAGE.best && e.key !== null) return;
+        best = load(STORAGE.best) || {};
+        if (state) renderAll();
+      });
       window.addEventListener('resize', () => { if (state) layoutTray(); });
 
       /* ---------- 启动 ---------- */
