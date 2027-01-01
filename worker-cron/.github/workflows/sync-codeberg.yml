@@ -258,7 +258,7 @@ jobs:
             local url=$1 n=1 code wait
             local body="$RUNNER_TEMP/api.body" hdr="$RUNNER_TEMP/api.hdr"
             while :; do
-              code=$(curl -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36" -sS -o "$body" -D "$hdr" -w '%{http_code}' \
+              code=$(curl -sS -o "$body" -D "$hdr" -w '%{http_code}' \
                 -H "$auth_header" "$url") || code=000
               if [ "$code" = 200 ]; then
                 cat "$body"
