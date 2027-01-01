@@ -6,6 +6,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # Never inspect or write overrides in an installation inherited from the caller.
 unset FLATPAK_USER_DIR XDG_DATA_HOME
 export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" LOG="$tmp/calls.log" CLEANUP_SHM_DIR="$tmp/shm"
+# Never detect the host distribution: a secureblue host must not change the results.
+export LOCKDOWN_OS_RELEASE="$tmp/os-release"
 mkdir -p "$HOME/.var/app/org.a.App/data/locked" "$XDG_RUNTIME_DIR/app/org.a.App/locked" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/tmp/locked" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/xdg-run" "$tmp/bin"
 touch "$HOME/.var/app/org.a.App/data/x" "$HOME/.var/app/org.a.App/data/locked/z" "$XDG_RUNTIME_DIR/app/org.a.App/y" "$XDG_RUNTIME_DIR/app/org.a.App/locked/w" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/.ref" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/tmp/locked/t" "$XDG_RUNTIME_DIR/.flatpak/org.a.App/xdg-run/s"
 mkdir -p "$tmp/shm/flatpak-org.a.App-AbCdEf/locked" "$tmp/shm/other-dir" "$tmp/shm-target"; touch "$tmp/shm/flatpak-org.a.App-AbCdEf/v" "$tmp/shm/flatpak-org.a.App-AbCdEf/locked/u" "$tmp/shm/other-dir/keep" "$tmp/shm-target/keep"; ln -s "$tmp/shm-target" "$tmp/shm/flatpak-link"
@@ -24,7 +26,7 @@ case "$1" in
 list) [[ -z "${FAKE_EMPTY_LIST:-}" ]] || exit 0
       [[ -z "${FAKE_BAD_ROW:-}" ]] || { printf 'user\n'; exit 0; }
       printf 'user\torg.a.App/x86_64/stable\nsystem\torg.a.App/x86_64/stable\nsystem (extra)\torg.b.App/x86_64/stable\n'
-      [[ -z "${FAKE_LIST_FLATSEAL:-}" ]] || printf 'user\tcom.github.tchx84.Flatseal/x86_64/stable\n' ;;
+      [[ -n "${FAKE_NO_FLATSEAL:-}" ]] || printf 'user\tcom.github.tchx84.Flatseal/x86_64/stable\n' ;;
 info)
   if [[ "$*" == *--show-metadata* ]]; then printf '[Application]\r\nname=org.a.App\r\n[Session Bus Policy] \r\norg.m.Meta=talk\r\norg.c.Crlf = talk\r\norg.n.None = none\r\n'
   else
@@ -60,7 +62,8 @@ documents) [[ "${2:-}" == "--columns=id" ]] && printf '%s\n' "${FAKE_DOC_IDS-doc
 esac
 exit 0
 EOS
-chmod +x "$tmp/bin/flatpak"; export PATH="$tmp/bin:$PATH"
+printf '#!/bin/bash\necho "ujust $*" >> "$LOG"\nexit "${FAKE_UJUST_STATUS:-0}"\n' > "$tmp/bin/ujust"
+chmod +x "$tmp/bin/flatpak" "$tmp/bin/ujust"; export PATH="$tmp/bin:$PATH"
 
 fail=0
 want() { grep -qxF -- "$1" "$LOG" || { echo "FAIL: missing: $1"; fail=1; }; }
@@ -175,7 +178,7 @@ grep -qxF org.c.App <<< "$out" || { echo "FAIL: per-app override not listed"; fa
 
 # user-granted system bus names in per-app overrides survive re-runs; Flatseal denies are written with its grants
 printf '[System Bus Policy]\r\norg.bluez = talk\r\norg.freedesktop.PackageKit=none\n' > "$HOME/.local/share/flatpak/overrides/org.a.App"
-: > "$LOG"; FAKE_LIST_FLATSEAL=1 bash "$root/lockdown.sh" > /dev/null
+: > "$LOG"; bash "$root/lockdown.sh" > /dev/null
 deny_app org.a.App '--system-no-talk-name=org.bluez'
 want_app org.a.App '--system-no-talk-name=org.freedesktop.PackageKit'
 want_app org.a.App '--system-no-talk-name=org.z.W'
@@ -220,6 +223,33 @@ done
 # Do not silently translate an escaped keyfile element into two different policies.
 : > "$LOG"; ! FAKE_ESCAPED_POLICY=1 bash "$root/lockdown.sh" > /dev/null 2>&1 || { echo 'FAIL: unsupported escaped policy accepted'; fail=1; }
 ! grep -q '^override --user ' "$LOG" || { echo 'FAIL: escaped policy changed overrides'; fail=1; }
+
+# without Flatseal nothing is granted to it, and an override from an earlier run stays visible
+: > "$LOG"; out=$(FAKE_NO_FLATSEAL=1 bash "$root/lockdown.sh")
+! grep -q '^override .*com\.github\.tchx84\.Flatseal' "$LOG" || { echo 'FAIL: absent Flatseal got an override'; fail=1; }
+grep -qxF com.github.tchx84.Flatseal <<< "$out" || { echo 'FAIL: leftover Flatseal override not listed'; fail=1; }
+
+# older than 1.18 warns but still locks down
+for v in 1.16.0 1.17.9 1.18.0 1.20.0; do
+    : > "$LOG"; err=$(FAKE_FLATPAK_VERSION=$v bash "$root/lockdown.sh" 2>&1 > /dev/null)
+    want_global '--nofilesystem=host:reset'
+    case $v in
+        1.16.*|1.17.*) [[ "$err" == *'may be missing security fixes'* ]] || { echo "FAIL: no warning for flatpak $v"; fail=1; } ;;
+        *) [[ "$err" != *'may be missing security fixes'* ]] || { echo "FAIL: warning for flatpak $v"; fail=1; } ;;
+    esac
+done
+
+# ujust harden-flatpak runs last, and only on secureblue
+echo 'ID=fedora' > "$LOCKDOWN_OS_RELEASE"
+: > "$LOG"; bash "$root/lockdown.sh" > /dev/null
+! grep -q '^ujust' "$LOG" || { echo 'FAIL: ujust ran outside secureblue'; fail=1; }
+echo 'ID="secureblue"' > "$LOCKDOWN_OS_RELEASE"
+: > "$LOG"; bash "$root/lockdown.sh" > /dev/null
+[ "$(tail -n1 "$LOG")" = 'ujust harden-flatpak' ] || { echo 'FAIL: ujust harden-flatpak not run last'; fail=1; }
+: > "$LOG"; ! FAKE_UJUST_STATUS=1 bash "$root/lockdown.sh" > /dev/null 2>&1 || { echo 'FAIL: failed ujust ignored'; fail=1; }
+: > "$LOG"; ! FAKE_FAIL_ON='--nodevice=dri' bash "$root/lockdown.sh" > /dev/null 2>&1 || { echo 'FAIL: failed deny ignored'; fail=1; }
+! grep -q '^ujust' "$LOG" || { echo 'FAIL: ujust ran after a failed lockdown'; fail=1; }
+rm -f "$LOCKDOWN_OS_RELEASE"
 
 # cleanup must refuse to delete data if an instance is still running
 : > "$LOG"; ! FAKE_STUCK_PS=1 bash "$root/cleanup.sh" > /dev/null 2>&1 < /dev/null || { echo "FAIL: stuck instance ignored"; fail=1; }
@@ -300,6 +330,42 @@ out=$(FLATPAK_SYSTEM_DIR="$tmp/none" bash "$root/list-overrides.sh")
 grep -qxF "========== $HOME/.local/share/flatpak/overrides/global ==========" <<< "$out" || { echo 'FAIL: default user overrides not listed'; fail=1; }
 out=$(FLATPAK_USER_DIR="$tmp/none" FLATPAK_SYSTEM_DIR="$tmp/none" bash "$root/list-overrides.sh")
 [ "$out" = '没有任何 override。' ] || { echo 'FAIL: empty listing not reported'; fail=1; }
+
+# list-overrides escapes control, bidi and invalid bytes in contents and file names; other UTF-8 stays
+u="$tmp/esc"; mkdir -p "$u/overrides"
+printf '[Environment]\nA=\033[2J\r\302\233\342\200\256\377\000中文\n' > "$u/overrides/"$'org.e\nvil\033'
+out=$(FLATPAK_USER_DIR="$u" FLATPAK_SYSTEM_DIR="$tmp/none" bash "$root/list-overrides.sh")
+grep -qxF 'A=<1B>[2J<0D><C2><9B><E2><80><AE><FF><00>中文' <<< "$out" || { echo 'FAIL: contents not escaped'; fail=1; }
+grep -qF 'org.e<0A>vil<1B> ==========' <<< "$out" || { echo 'FAIL: file name not escaped'; fail=1; }
+[[ "$out" != *$'\033'* ]] || { echo 'FAIL: escape byte reached output'; fail=1; }
+
+# list-overrides folds only a complete, unambiguous lockdown baseline
+u="$tmp/fold"; mkdir -p "$u/overrides"; g="$u/overrides/global"
+baseline() ( # optional argument: extra filesystems entries
+    eval "$(grep '^k[A-Za-z]*=(' "$root/lockdown.sh" | grep -v '^kCommand=')"
+    join() { printf '!%s;' "$@"; }
+    printf '[Context]\nshared=%s\nsockets=%s\ndevices=%s\nfeatures=%s\n' "$(join "${kSharePermissions[@]}")" \
+        "$(join "${kSocketPermissions[@]}")" "$(join "${kDevicePermissions[@]}")" "$(join "${kFeaturePermissions[@]}")"
+    printf 'filesystems=%s%s\n\n[Session Bus Policy]\n' "$(join "${kFilesystemPermissions[@]}" "${kDangerousFilesystemPermissions[@]}")" "${1:-}"
+    printf '%s=none\n' "${kKnownSessionBusNames[@]}"
+    printf '\n[Policy Tracker3]\ndbus:org.freedesktop.Tracker3.Miner.Files=!tracker:Audio;!tracker:Pictures;!tracker:Software;\n'
+    printf '\n[USB Devices]\nhidden-devices=all;\n'
+)
+list() { FLATPAK_USER_DIR="$u" FLATPAK_SYSTEM_DIR="$tmp/none" bash "$root/list-overrides.sh" "$@"; }
+folded() { [[ "$(list)" == *'默认拒绝基线完整'* ]]; }
+baseline '!host-root;xdg-pictures;' > "$g"
+: > "$LOG"; out=$(list)
+[[ "$out" == *'默认拒绝基线完整'*$'\n[Context]\nfilesystems=xdg-pictures;' ]] || { echo 'FAIL: baseline not folded down to the extra grant'; fail=1; }
+[ ! -s "$LOG" ] || { echo 'FAIL: folding called flatpak'; fail=1; }
+[[ "$(list --all)" == *'!wayland;'* ]] || { echo 'FAIL: --all still folded'; fail=1; }
+baseline > "$g"
+! folded || { echo 'FAIL: folded without host-root on 1.17'; fail=1; }
+FAKE_FLATPAK_VERSION=1.16.0 folded || { echo 'FAIL: 1.16 baseline not folded'; fail=1; }
+for edit in 's/!wayland;/wayland;/' 's/!wayland;//' 's/!wayland;/!wayland;wayland;/' 's/;!~\/.ssh;/;!~\/.ssh;~\/.ssh:ro;/' \
+    's/^hidden-devices=all;/&\n[Context]\nsockets=wayland;/' 's/^shared=.*/&\n shared=network;/' 's/^org.gnome.Shell=none/org.gnome.Shell=talk/'; do
+    baseline '!host-root;' | sed "$edit" > "$g"
+    ! folded || { echo "FAIL: folded after: $edit"; fail=1; }
+done
 
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail
