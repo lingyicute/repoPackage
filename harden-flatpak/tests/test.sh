@@ -362,7 +362,8 @@ baseline > "$g"
 ! folded || { echo 'FAIL: folded without host-root on 1.17'; fail=1; }
 FAKE_FLATPAK_VERSION=1.16.0 folded || { echo 'FAIL: 1.16 baseline not folded'; fail=1; }
 for edit in 's/!wayland;/wayland;/' 's/!wayland;//' 's/!wayland;/!wayland;wayland;/' 's/;!~\/.ssh;/;!~\/.ssh;~\/.ssh:ro;/' \
-    's/^hidden-devices=all;/&\n[Context]\nsockets=wayland;/' 's/^shared=.*/&\n shared=network;/' 's/^org.gnome.Shell=none/org.gnome.Shell=talk/'; do
+    's/^hidden-devices=all;/&\n[Context]\nsockets=wayland;/' 's/^shared=.*/&\n shared=network;/' 's/^shared=.*/& /' \
+    's/^org.gnome.Shell=none/org.gnome.Shell=talk/' 's/^org.gnome.Shell=none/org.gnome.Shell=none;/' 's/^org.gnome.Shell=none/org.gnome.Shell=none;talk/'; do
     baseline '!host-root;' | sed "$edit" > "$g"
     ! folded || { echo "FAIL: folded after: $edit"; fail=1; }
 done
@@ -373,6 +374,17 @@ printf '[Context]\n\nsockets=wayland;\n[Context]\nfilesystems=home;\n' > "$u/ove
 out=$(list)
 [[ "$out" != *'不折叠'* && "$out" == *$'[Context]\n\nsockets=wayland;\n[Context]\nfilesystems=home;'* ]] || {
     echo 'FAIL: non-global override without lockdown entries was altered or warned'; fail=1; }
+rm -f "$u/overrides/org.d.App"
+
+# a file with control/invisible bytes in its name is never folded even if its contents are a complete sysbus set
+(
+    eval "$(grep '^kKnownSystemBusNames=' "$root/lockdown.sh")"
+    printf '[System Bus Policy]\n'
+    printf '%s=none\n' "${kKnownSystemBusNames[@]}"
+) > "$u/overrides/"$'org.e\nvil\033'
+out=$(list)
+[[ "$out" == *'⚠'* && "$out" != *'✔'* ]] || {
+    echo 'FAIL: file with escaped name was folded or lacked warning'; fail=1; }
 
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail

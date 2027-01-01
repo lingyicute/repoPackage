@@ -110,11 +110,12 @@ fold_file() {
         /^\[[^][]+\]$/ { sec = substr($0, 2, length($0) - 2); if (seen[sec]++) bad = 1; next }
         {
             eq = index($0, "="); key = substr($0, 1, eq - 1); val = substr($0, eq + 1)
-            if (sec == "" || eq < 2 || key ~ /^[ \t]|[ \t]$/ || dup[sec, key]++) { bad = 1; next }
+            if (sec == "" || eq < 2 || key ~ /^[ \t]|[ \t]$/ || val ~ /^[ \t]|[ \t]$/ || dup[sec, key]++) { bad = 1; next }
             s[n] = sec; k[n] = key
             if (!((sec, key) in keys)) next
             if (index(val, "\\")) bad = 1
-            count = split(val, v, ";")
+            if (sec ~ / Bus Policy$/) { count = 1; v[1] = val }
+            else count = split(val, v, ";")
             for (i = 1; i <= count; i++) {
                 if (v[i] == "") continue
                 if ((sec, key, v[i]) in group) { if (!found[sec, key, v[i]]++) have[group[sec, key, v[i]]]++ }
@@ -143,7 +144,8 @@ fold_file() {
                 if (line[r] ~ /^\[/) { header = line[r]; continue }
                 out = line[r]
                 if (r in k) {
-                    count = split(substr(out, length(k[r]) + 2), v, ";")
+                    if (s[r] ~ / Bus Policy$/) { count = 1; v[1] = substr(out, length(k[r]) + 2) }
+                    else count = split(substr(out, length(k[r]) + 2), v, ";")
                     rest = ""; dropped = 0
                     for (i = 1; i <= count; i++) {
                         if (v[i] == "") continue
@@ -162,14 +164,15 @@ fold_file() {
 }
 
 show() { # 参数：文件、是否为用户级
-    local file=$1 text name status=0
-    [ -r "$file" ] || { echo "错误：无法读取 $(safe "$file")" >&2; exit 1; }
-    echo "${bold}========== $(safe "$file") ==========${reset}"
+    local file=$1 text safe_file name status=0 name_status=0
+    safe_file=$(printf '%s' "$file" | sanitize 1) || name_status=$?
+    [ "$name_status" = 0 ] || [ "$name_status" = 3 ] || exit "$name_status"
+    [ -r "$file" ] || { echo "错误：无法读取 $safe_file" >&2; exit 1; }
+    echo "${bold}========== $safe_file ==========${reset}"
     text=$(sanitize < "$file") || status=$?
-    if [ "$status" = 3 ]; then
+    [ "$status" = 0 ] || [ "$status" = 3 ] || exit "$status"
+    if [ "$status" = 3 ] || [ "$name_status" = 3 ]; then
         echo "${red}⚠ 文件含控制字符、不可见字符或非法 UTF-8，已转义为 <XX>；请人工检查。${reset}"
-    elif [ "$status" != 0 ]; then
-        exit "$status"
     elif [ "$fold" = true ] && [ "$2" = true ]; then
         name=${file##*/}
         local folded
