@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-orange.svg" alt="License: AGPL-3.0"></a>
-  <a href="index.html"><img src="https://img.shields.io/badge/Single%20File-367%20KB-blue" alt="Single File 367 KB"></a>
+  <a href="index.html"><img src="https://img.shields.io/badge/Single%20File-245%20KB-blue" alt="Single File 245 KB"></a>
   <a href="https://github.com/lingyicute/YiMatches"><img src="https://img.shields.io/badge/Dependencies-Zero-brightgreen" alt="Zero Dependencies"></a>
   <a href="https://github.com/lingyicute/YiMatches"><img src="https://img.shields.io/badge/Ads%20%26%20Trackers-Zero-brightgreen" alt="No Ads No Tracking"></a>
   <a href="https://github.com/lingyicute/YiMatches"><img src="https://img.shields.io/github/stars/lingyicute/YiMatches?style=flat&color=yellow" alt="GitHub Stars"></a>
@@ -80,7 +80,7 @@ The matcher is a real 连连看 pathfinder: it walks straight runs, one-turn can
 Boards are laid out so that a solution exists by construction, and the auto-reshuffle on a dead end keeps a run alive instead of forcing a restart — you lose time, never the game, to a badly shuffled board.
 
 ### 3. Zero-Dependency, Zero-Network Architecture
-`index.html` holds markup, styles, the pathfinder, the SVG line overlay and a base64-embedded subset of the "Nebulove" typeface. No framework, no bundler, no CDN, no analytics, **no external requests at all** — so the file runs from disk, from any static host, or on a plane.
+`index.html` holds markup, styles, the pathfinder, the SVG line overlay, a base64-embedded subset of the "Nebulove" typeface and inline WebP emoji images extracted from Yomi-UI-Emoji. No framework, no bundler, no CDN, no analytics, **no external requests at all** — so the file runs from disk, from any static host, or on a plane.
 
 <br>
 
@@ -115,7 +115,14 @@ There is no build step: `index.html` is the source *and* the artifact.
 
 2. **Edit and reload** — the file is split by banner comments (tools, storage, theme, pathfinding, board generation, rendering, dialogs), so the engine and the presentation stay separable.
 
-3. **Ship it** — commit and push; with GitHub Pages enabled, the update is live immediately.
+3. **Regenerate the embedded font and emoji images (optional)** — after changing UI copy or emoji, refresh the inlined typeface subset and WebP emoji rules:
+   ```bash
+   pip install fonttools brotli Pillow
+   python3 scripts/subset_font.py
+   ```
+   The script downloads the source fonts automatically and updates `index.html` in place; pass `--ttf` / `--emoji-ttf` to use local copies.
+
+4. **Ship it** — commit and push; with GitHub Pages enabled, the update is live immediately.
 
 <br>
 

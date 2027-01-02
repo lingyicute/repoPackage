@@ -1,8 +1,8 @@
 name: Font Subset
 
-# 自动维护 index.html 内嵌的 Nebulove（XNN）字体子集。
+# 自动维护 index.html 内嵌的 Nebulove（XNN）字体子集与 Emoji 图片。
 # 触发：页面或子集脚本变化时
-# 只有"字形集合"真的变化才会提交，避免因 fonttools 版本/时间戳不同造成的无意义提交。
+# 只有字体字形或 Emoji 集合真的变化才会提交，避免因编码字节差异造成的无意义提交。
 on:
   push:
     branches: ["main"]
@@ -31,10 +31,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install fonttools + brotli
+      - name: Install fonttools + brotli + Pillow
         run: |
           python -m pip install --upgrade pip
-          pip install fonttools brotli
+          pip install fonttools brotli Pillow
 
       - name: 下载源字体（Nebulove + Yomi-UI-Emoji）
         run: |
@@ -46,7 +46,7 @@ jobs:
       - name: Regenerate font subset
         run: python font_subsetting.py index.html --nebulove "$RUNNER_TEMP/Nebulove.woff2" --emoji "$RUNNER_TEMP/Yomi-UI-Emoji.ttf"
 
-      - name: Compare glyph sets
+      - name: Compare glyph and emoji sets
         id: diff
         env:
           PAGE: index.html
@@ -67,12 +67,15 @@ jobs:
                   sets.append(frozenset(font.getBestCmap()))
               return sets
 
+          def emoji_set(text):
+              return frozenset(re.findall(r'\.e\[data-e="([^"]+)"\] \{ background-image:', text))
+
           old = subprocess.run(["git", "show", "HEAD:" + PAGE], capture_output=True,
                                text=True, encoding="utf-8", check=True).stdout
           with open(PAGE, encoding="utf-8") as f:
               new = f.read()
-          changed = glyph_sets(old) != glyph_sets(new)
-          print("字形集合已变化" if changed else "字形集合未变化（仅字节级差异，不提交）")
+          changed = glyph_sets(old) != glyph_sets(new) or emoji_set(old) != emoji_set(new)
+          print("字体或 Emoji 集合已变化" if changed else "字体与 Emoji 集合未变化（仅字节级差异，不提交）")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write("changed=%s\n" % str(changed).lower())
           PY
@@ -83,7 +86,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -u
-          git commit -m "perf: 更新 Nebulove 字体子集"
+          git commit -m "perf: 更新 Nebulove 子集与 Emoji 图片"
           git pull --rebase origin "${{ github.ref_name }}" || true
           git push
 

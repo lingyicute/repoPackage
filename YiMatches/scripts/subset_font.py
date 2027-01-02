@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Nebulove & Yomi-UI-Emoji 字体子集化与内嵌脚本
+Nebulove 字体子集化与 Yomi-UI-Emoji 图片内嵌脚本
 
-  pip install fonttools brotli
+Emoji 字体是 CBDT 彩色位图，Firefox 等浏览器无法渲染，因此取出位图转成 WebP，
+以 data URI 写进 CSS，页面用 <i class="e" data-e="🍎"></i> 引用。
+
+  pip install fonttools brotli Pillow
 
   python3 scripts/subset_font.py             # 自动拉取原字体并就地更新 index.html
   python3 scripts/subset_font.py --check     # 只报告字形与体积，不写入
@@ -25,6 +28,7 @@ from pathlib import Path
 
 from fontTools.ttLib import TTFont
 from fontTools.subset import Options, Subsetter
+from PIL import Image
 
 NEBULOVE_URL = "https://raw.githubusercontent.com/lingyicute/Nebulove/main/Nebulove.woff2"
 EMOJI_URL = "https://raw.githubusercontent.com/lingyicute/Yomi-Android/main/assets/Yomi-UI-Emoji.ttf"
@@ -34,7 +38,7 @@ DEFAULT_HTML = HERE.parent / "index.html"
 
 ASCII = {chr(c) for c in range(32, 127)}
 PUNCT = set("：，。！？；“”‘’（）【】—…·《》×＝÷＋－←↑→↓「」")
-BLOCK_RE = re.compile(r"<style>\s*(?:/\*\s*INLINE_FONTS\s*\*/\s*)?@font-face.*?</style>", re.S)
+FONT_BLOCK_RE = re.compile(r"/\* FONT:(\w+) \*/.*?/\* /FONT:\1 \*/", re.S)
 JS_TOKEN_RE = re.compile(
     r"""('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)|//[^\r\n]*|/\*.*?\*/""",
     re.S,
@@ -83,9 +87,9 @@ def download(url: str, dest: str, retries: int = 3) -> None:
 
 def subset_font(src_path: str, chars: set[str]) -> tuple[bytes, set[int], int]:
     # 空字符集同样直接走子集化：fontTools 会输出仅剩骨架表的最小字体，
-    # 不能跳过子集化整份回写——否则页面一旦去掉全部 Emoji，
+    # 不能跳过子集化整份回写——否则页面一旦去掉全部文字，
     # 会把上 MB 的原字体原样内嵌进单文件页面
-    with TTFont(src_path) as font:
+    with TTFont(src_path, recalcTimestamp=False) as font:
         opts = Options()
         # 保留必要表，剔除无用 DSIG 以减小体积
         opts.desubroutinize = False
@@ -95,12 +99,55 @@ def subset_font(src_path: str, chars: set[str]) -> tuple[bytes, set[int], int]:
         # 清理 DSIG 并固定时间戳以保证幂等
         if "DSIG" in font:
             del font["DSIG"]
-        font.recalcTimestamp = False
         font.flavor = "woff2"
         buf = io.BytesIO()
         font.save(buf)
         cmap = font.getBestCmap() or {}
         return buf.getvalue(), set(cmap.keys()), font["maxp"].numGlyphs
+
+
+def emoji_block(src_path: str, chars: set[str]) -> tuple[str, int, set[str]]:
+    """把 CBDT 位图转成 WebP 背景图规则；没有收录的字符仍显示系统 Emoji。"""
+    rules, selectors, size, covered = [], [], None, set()
+    with TTFont(src_path) as font:
+        cmap = font.getBestCmap() or {}
+        ppem = font["CBLC"].strikes[0].bitmapSizeTable.ppemY
+        bitmaps = font["CBDT"].strikeData[0]
+        for char in sorted(chars):
+            code = ord(char)
+            # 跳过普通符号与变体选择符。
+            if code < 0x2600 or 0xFE00 <= code <= 0xFE0F or cmap.get(code) not in bitmaps:
+                continue
+            glyph = bitmaps[cmap[code]]
+            glyph.decompile()
+            if size is None:
+                size = glyph.metrics
+            out = io.BytesIO()
+            with Image.open(io.BytesIO(glyph.imageData)) as image:
+                image.convert("RGBA").save(out, "WEBP", quality=90, method=6)
+            b64 = base64.b64encode(out.getvalue()).decode("ascii")
+            selector = f'.e[data-e="{char}"]'
+            selectors.append(selector)
+            rules.append(f'{selector} {{ background-image: url("data:image/webp;base64,{b64}"); }}')
+            covered.add(char)
+    if not rules:
+        raise SystemExit("页面里没有找到任何 Emoji")
+    # 尺寸与基线沿用字体度量，font-size 的含义和使用字体时一致。
+    em = f"{size.width / ppem:.4f}em"
+    base = [f".e {{ display: inline-block; width: {em}; height: {em}; "
+            f"vertical-align: {(size.BearingY - size.height) / ppem:.4f}em; "
+            "background: center / contain no-repeat; font-style: normal; }",
+            ".e::before { content: attr(data-e); font-family: var(--emoji); line-height: 1; }"]
+    lines = base + rules + [",".join(f"{s}::before" for s in selectors) + " { content: none; }"]
+    return "\n".join(["/* FONT:Emoji */", *lines, "/* /FONT:Emoji */"]), len(rules), covered
+
+
+def font_block(data: bytes) -> str:
+    b64 = base64.b64encode(data).decode("ascii")
+    return ("/* FONT:Nebulove */\n"
+            "@font-face { font-family: 'Nebulove'; font-display: swap; "
+            f'src: url("data:font/woff2;base64,{b64}") format("woff2"); }}\n'
+            "/* /FONT:Nebulove */")
 
 
 def main() -> None:
@@ -120,12 +167,16 @@ def main() -> None:
     for label, p in (("Nebulove 字体", args.ttf), ("Emoji 字体", args.emoji_ttf), ("追加字符文件", args.extra_chars)):
         if p and not Path(p).is_file():
             sys.exit(f"找不到{label}：{p}")
-    html = args.html.read_text(encoding="utf-8")
-    if not BLOCK_RE.search(html):
-        sys.exit(f"未在 {args.html} 中找到内联 @font-face 块")
+    original_html = args.html.read_text(encoding="utf-8")
+    for marker in ("/* FONT:Nebulove */", "/* FONT:Emoji */"):
+        if marker not in original_html:
+            sys.exit(f"未在 {args.html} 中找到 {marker} 标记")
+
+    # 先复位旧的内嵌块，避免把 base64 或旧 Emoji 选择器当成页面文字。
+    html = FONT_BLOCK_RE.sub(lambda m: f"/* FONT:{m.group(1)} */", original_html)
 
     extra = args.extra_chars.read_text(encoding="utf-8") if args.extra_chars else ""
-    source_text = BLOCK_RE.sub("", html) if args.all_text else strip_non_render_text(html)
+    source_text = html if args.all_text else strip_non_render_text(html)
 
     chars = (set(source_text) | ASCII | PUNCT | set(extra)) - {"\n", "\r", "\t"}
     emoji_chars = {c for c in chars if is_emoji(c)}
@@ -145,19 +196,19 @@ def main() -> None:
             download(args.emoji_url, emo_src)
 
         neb_data, neb_cov, neb_glyphs = subset_font(neb_src, neb_chars)
-        emo_data, emo_cov, emo_glyphs = subset_font(emo_src, emoji_chars)
+        emoji_css, emoji_count, emoji_cov = emoji_block(emo_src, emoji_chars)
 
     missing_neb = sorted(c for c in neb_chars if ord(c) not in neb_cov)
     # 变体选择符与 ZWJ 不要求独立 cmap 映射，避免 --check 误报缺字
     emoji_base = {c for c in emoji_chars if ord(c) not in (0xFE0F, 0xFE0E, 0x200D)}
-    missing_emo = sorted(c for c in emoji_base if ord(c) not in emo_cov)
+    missing_emo = sorted(c for c in emoji_base if c not in emoji_cov)
 
     print(f"Nebulove 子集：{len(neb_cov)} 字符 / {neb_glyphs} 字形，{len(neb_data)/1024:.2f} KB woff2")
-    print(f"Emoji    子集：{len(emo_cov)} 字符 / {emo_glyphs} 字形，{len(emo_data)/1024:.2f} KB woff2")
+    print(f"Emoji 图片：{emoji_count} 张 WebP / {len(emoji_css.encode())/1024:.2f} KB CSS")
     if missing_neb:
         print("⚠️ Nebulove 未收录字符：" + " ".join(f"{c}(U+{ord(c):04X})" for c in missing_neb))
     if missing_emo:
-        print("⚠️ Yomi-UI-Emoji 未收录字符：" + " ".join(f"{c}(U+{ord(c):04X})" for c in missing_emo))
+        print("⚠️ Yomi-UI-Emoji 未收录 Emoji：" + " ".join(f"{c}(U+{ord(c):04X})" for c in missing_emo))
 
     if args.check:
         print("--check：不写入页面。")
@@ -165,30 +216,19 @@ def main() -> None:
             sys.exit(1)
         return
 
-    neb_b64 = base64.b64encode(neb_data).decode("ascii")
-    emo_b64 = base64.b64encode(emo_data).decode("ascii")
     # 打印哈希便于 CI 校验是否需更新
     print(f"Nebulove sha256: {hashlib.sha256(neb_data).hexdigest()[:12]}")
-    print(f"Emoji sha256:    {hashlib.sha256(emo_data).hexdigest()[:12]}")
-    new_block = (
-        "<style>\n/* INLINE_FONTS */\n"
-        '@font-face{\n  font-family:"Nebulove";\n'
-        f'  src:url("data:font/woff2;charset=utf-8;base64,{neb_b64}") format("woff2");\n'
-        "  font-weight:normal;\n  font-style:normal;\n  font-display:swap;\n}\n"
-        '@font-face{\n  font-family:"Yomi-UI-Emoji";\n'
-        f'  src:url("data:font/woff2;charset=utf-8;base64,{emo_b64}") format("woff2");\n'
-        "  font-weight:normal;\n  font-style:normal;\n  font-display:swap;\n}\n"
-        "</style>"
-    )
-    new_html, n = BLOCK_RE.subn(lambda _: new_block, html, count=1)
-    if new_html == html:
+    print(f"Emoji CSS sha256: {hashlib.sha256(emoji_css.encode()).hexdigest()[:12]}")
+    new_html = html.replace("/* FONT:Nebulove */", font_block(neb_data), 1)
+    new_html = new_html.replace("/* FONT:Emoji */", emoji_css, 1)
+    if new_html == original_html:
         print("页面已经是目标内容，未改动。")
         return
     # 原子写入：先写临时文件再替换
     tmp_html = args.html.with_suffix(args.html.suffix + ".tmp")
     tmp_html.write_text(new_html, encoding="utf-8")
     tmp_html.replace(args.html)
-    print(f"已更新 {args.html}（替换 {n} 处）：{len(html.encode())/1024:.1f} KB → {len(new_html.encode())/1024:.1f} KB")
+    print(f"已更新 {args.html}：{len(original_html.encode())/1024:.1f} KB → {len(new_html.encode())/1024:.1f} KB")
 
 
 if __name__ == "__main__":
